@@ -19,7 +19,9 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import HTMLResponse
 
+from . import registry
 from .actions import ACTIONS
+from .auth import audit
 from .common import require_admin
 from .ui import admin_page, esc
 
@@ -40,15 +42,42 @@ class Connector:
     note: str = ""
 
 
-CONNECTORS: tuple[Connector, ...] = (
-    Connector("postmill", "Postmill", "POSTMILL_BASE_URL", "POSTMILL_PROBE_PATH", "/public/v1/integrations", "raw", token_env="POSTMILL_API_KEY", note="Social publishing and channel analytics; API key uses the raw Authorization value."),
-    Connector("twenty", "Twenty CRM", "TWENTY_BASE_URL", "TWENTY_PROBE_PATH", "/", "bearer", token_env="TWENTY_API_KEY", note="CRM API; probe path is version-dependent and configurable."),
-    Connector("chatwoot", "Chatwoot", "CHATWOOT_BASE_URL", "CHATWOOT_PROBE_PATH", "/api/v1/profile", "chatwoot", token_env="CHATWOOT_API_TOKEN", note="Support inboxes and conversations."),
-    Connector("posthog", "PostHog", "POSTHOG_BASE_URL", "POSTHOG_PROBE_PATH", "/api/health", "none", note="Health probe only; event capture uses a project key in the SDK."),
-    Connector("listmonk", "listmonk", "LISTMONK_BASE_URL", "LISTMONK_PROBE_PATH", "/api/lists?per_page=1", "basic", username_env="LISTMONK_USERNAME", password_env="LISTMONK_PASSWORD", note="Newsletter and subscriber management."),
-    Connector("mautic", "Mautic", "MAUTIC_BASE_URL", "MAUTIC_PROBE_PATH", "/api/contacts?limit=1", "bearer", token_env="MAUTIC_API_TOKEN", note="Lifecycle automation; configure a valid API access token for your Mautic auth mode."),
-    Connector("n8n", "n8n", "N8N_BASE_URL", "N8N_PROBE_PATH", "/api/v1/workflows?limit=1", "n8n", token_env="N8N_API_KEY", note="Workflow orchestration; requires an n8n API key."),
+def _connector_from_entry(entry) -> Connector:
+    """Build a probe connector from one registry entry (R11.2).
+
+    The connector table used to be a second hand-maintained list of the same seven
+    products. Deriving it means a registry edit cannot leave the probe layer behind.
+    """
+    secrets = entry.probe_secret_envs
+    token_env = username_env = password_env = None
+    if entry.probe_auth == "basic" and len(secrets) >= 2:
+        username_env, password_env = secrets[0], secrets[1]
+    elif secrets:
+        token_env = secrets[0]
+    return Connector(
+        key=entry.key,
+        label=entry.label,
+        base_env=entry.base_env,
+        probe_path_env=entry.probe_path_env,
+        default_probe_path=entry.default_probe_path,
+        auth_kind=entry.probe_auth or "bearer",
+        token_env=token_env,
+        username_env=username_env,
+        password_env=password_env,
+        note=entry.purpose,
+    )
+
+
+CONNECTORS: tuple[Connector, ...] = tuple(
+    _connector_from_entry(entry) for entry in registry.PROBEABLE
 )
+
+
+def _build_opener():
+    """The single place outbound requests get an opener, so tests can bind a stub."""
+    return urllib.request.build_opener(_NoCrossHostRedirect)
+
+
 _BY_KEY = {connector.key: connector for connector in CONNECTORS}
 
 
@@ -140,7 +169,7 @@ def _probe(connector: Connector) -> dict[str, Any]:
         return result
     url = base + path
     request = urllib.request.Request(url, headers=headers, method="GET")
-    opener = urllib.request.build_opener(_NoCrossHostRedirect)
+    opener = _build_opener()
     try:
         with opener.open(request, timeout=4) as response:
             result["http_status"] = response.status
@@ -157,7 +186,7 @@ def _probe(connector: Connector) -> dict[str, Any]:
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
         result.update(status="unreachable", detail=f"Could not reach service ({type(exc).__name__}); check service state and URL.")
     except Exception as exc:  # Do not leak response bodies, headers, or exception messages.
-        result.update(status="error", detail=f"Probe failed ({type(exc).__name__}).")
+        result.update(status="probe_error", detail=f"Probe failed ({type(exc).__name__}).")
     return result
 
 
@@ -312,6 +341,14 @@ def integrations_page() -> str:
 _ACTIONS = ACTIONS
 
 
+def _audit_action(provider: str, action: str, status: int) -> None:
+    """Record a write action. Guarded: an audit failure must not fail the action."""
+    try:
+        audit("integration_action", provider + "/" + action, "http_status=" + str(status))
+    except Exception:
+        pass
+
+
 def _action_headers(provider: str) -> tuple[str, dict[str, str]]:
     connector = _BY_KEY[provider]
     base, headers, configured, note = _configured(connector)
@@ -377,9 +414,9 @@ def run_integration_action(provider: str, action: str, payload: dict[str, Any] |
     if method == "GET" and payload:
         raise HTTPException(status_code=422, detail="GET actions do not accept a payload.")
     if method == "POST" and payload_mode == "none":
-        raise HTTPException(status_code=405, detail="This action is read-only.")
+        raise HTTPException(status_code=422, detail="This action is read-only.")
     if method == "GET" and payload_mode != "none":
-        raise HTTPException(status_code=405, detail="This action requires POST.")
+        raise HTTPException(status_code=422, detail="This action requires POST.")
     if provider == "chatwoot":
         account_id = _env("CHATWOOT_ACCOUNT_ID")
         if not account_id.isdigit():
@@ -404,7 +441,7 @@ def run_integration_action(provider: str, action: str, payload: dict[str, Any] |
         clean = _validated_payload(provider, action, payload or {})
         data = json.dumps(clean, separators=(",", ":")).encode("utf-8")
     request = urllib.request.Request(url, data=data, headers=headers, method=method)
-    opener = urllib.request.build_opener(_NoCrossHostRedirect)
+    opener = _build_opener()
     try:
         with opener.open(request, timeout=10) as response:
             raw = response.read(1_000_000)
@@ -412,6 +449,8 @@ def run_integration_action(provider: str, action: str, payload: dict[str, Any] |
                 body = json.loads(raw.decode("utf-8")) if raw else {}
             except (UnicodeDecodeError, json.JSONDecodeError):
                 body = {"text_response": raw.decode("utf-8", errors="replace")[:2000]}
+            if method != "GET":
+                _audit_action(provider, action, response.status)
             return {"provider": provider, "action": action, "ok": 200 <= response.status < 300, "http_status": response.status, "data": body}
     except urllib.error.HTTPError as exc:
         if exc.code in (401, 403):
