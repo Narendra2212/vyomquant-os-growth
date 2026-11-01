@@ -1,0 +1,99 @@
+{
+  "id": "cHpOiDeHjLbBoHnF",
+  "name": "10 Creator payouts (monthly)",
+  "nodes": [
+    {
+      "id": "4b1c8d22-a5d4-4064-88b5-c0cf3dee2c5b",
+      "name": "1st of month 09:00",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        240,
+        300
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 9 1 * *"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "0838fcbc-c9fa-49a2-951e-52ddbce0a1ee",
+      "name": "Compute payouts + statements",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        480,
+        300
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{$env.GROWTH_API_URL}}/payouts/run",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "x-api-key",
+              "value": "={{$env.GROWTH_API_KEY}}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 300000
+        }
+      }
+    },
+    {
+      "id": "575638e0-4fa7-4174-ae2a-f26af441d2ce",
+      "name": "Pay list",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        720,
+        300
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "=https://api.telegram.org/bot{{$env.TELEGRAM_BOT_TOKEN}}/sendMessage",
+        "options": {},
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({chat_id: $env.TELEGRAM_FOUNDER_CHAT_ID, text: `\ud83d\udcb8 Creator payouts ${$json.period}: ${$json.payouts.length} creators, \u20b9${$json.payouts.reduce((s,p)=>s+p.gross-p.tds,0).toFixed(2)} net. Statements in approvals; pay + mark paid: ${$env.GROWTH_PUBLIC_URL}/admin/payouts`, disable_web_page_preview: true}) }}"
+      }
+    }
+  ],
+  "connections": {
+    "1st of month 09:00": {
+      "main": [
+        [
+          {
+            "node": "Compute payouts + statements",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Compute payouts + statements": {
+      "main": [
+        [
+          {
+            "node": "Pay list",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Kolkata"
+  },
+  "active": false
+}

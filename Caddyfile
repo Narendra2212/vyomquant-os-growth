@@ -1,0 +1,8 @@
+# Automatic HTTPS (Let's Encrypt). Point both DNS A records at this server first.
+{$GROWTH_DOMAIN} {
+	reverse_proxy growth-api:8080
+}
+
+{$N8N_DOMAIN} {
+	reverse_proxy n8n:5678
+}

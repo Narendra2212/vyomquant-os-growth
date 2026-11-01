@@ -1,0 +1,485 @@
+{
+  "pbtResults": {},
+  "executionHistory": {
+    "1.1 **[DECISION REQUIRED — STOP]** Resolve Open Question 7: `posthog/capture_event` and catalog rule 1": [
+      {
+        "executionId": "08be0f3f-0216-4c36-807b-9f2585823ddf",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793340968219
+      },
+      {
+        "executionId": "08be0f3f-0216-4c36-807b-9f2585823ddf",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793341031327
+      },
+      {
+        "executionId": "08be0f3f-0216-4c36-807b-9f2585823ddf",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793357236342
+      }
+    ],
+    "1.2 **[DECISION REQUIRED — STOP]** Confirm the `Tier_Linked` credential split and the version-capture ordering": [
+      {
+        "executionId": "08be0f3f-0216-4c36-807b-9f2585823ddf",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793340970632
+      },
+      {
+        "executionId": "08be0f3f-0216-4c36-807b-9f2585823ddf",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793357257372
+      },
+      {
+        "executionId": "08be0f3f-0216-4c36-807b-9f2585823ddf",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793362016932
+      }
+    ],
+    "1.3 **[DECISION REQUIRED — STOP]** Confirm the five remaining open questions": [
+      {
+        "executionId": "08be0f3f-0216-4c36-807b-9f2585823ddf",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793340974432
+      },
+      {
+        "executionId": "08be0f3f-0216-4c36-807b-9f2585823ddf",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793362034533
+      },
+      {
+        "executionId": "08be0f3f-0216-4c36-807b-9f2585823ddf",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793365734663
+      }
+    ],
+    "1.4 Add `hypothesis` to the test dependency list": [
+      {
+        "executionId": "08be0f3f-0216-4c36-807b-9f2585823ddf",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793340978025
+      },
+      {
+        "executionId": "08be0f3f-0216-4c36-807b-9f2585823ddf",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793341038990
+      },
+      {
+        "executionId": "08be0f3f-0216-4c36-807b-9f2585823ddf",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793357246814
+      }
+    ],
+    "2.1 Write the version-capture helper": [
+      {
+        "executionId": "08be0f3f-0216-4c36-807b-9f2585823ddf",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793340981896
+      },
+      {
+        "executionId": "08be0f3f-0216-4c36-807b-9f2585823ddf",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793341047383
+      },
+      {
+        "executionId": "08be0f3f-0216-4c36-807b-9f2585823ddf",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793365790848
+      }
+    ],
+    "2.2 Run the capture against all nineteen products and commit the result": [
+      {
+        "executionId": "08be0f3f-0216-4c36-807b-9f2585823ddf",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793340984881
+      },
+      {
+        "executionId": "02a5bc1c-5552-49cc-97c5-3d07a9b3bd1e",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793366935401
+      },
+      {
+        "executionId": "02a5bc1c-5552-49cc-97c5-3d07a9b3bd1e",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793368220260
+      }
+    ],
+    "3.1 Create `growth_api/app/actions.py`": [
+      {
+        "executionId": "08be0f3f-0216-4c36-807b-9f2585823ddf",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793340986684
+      },
+      {
+        "executionId": "02a5bc1c-5552-49cc-97c5-3d07a9b3bd1e",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793371353443
+      },
+      {
+        "executionId": "a8825e12-7f4b-44d4-bc17-21f9d09159a1",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793379443655
+      },
+      {
+        "executionId": "a8825e12-7f4b-44d4-bc17-21f9d09159a1",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793379459492
+      },
+      {
+        "executionId": "30cbd83c-6f0e-461f-bdb7-2416fe937929",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793402756464
+      }
+    ],
+    "3.2 Rewire `integrations.py` onto the relocated catalog": [
+      {
+        "executionId": "08be0f3f-0216-4c36-807b-9f2585823ddf",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793340987191
+      },
+      {
+        "executionId": "30cbd83c-6f0e-461f-bdb7-2416fe937929",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793402761080
+      },
+      {
+        "executionId": "30cbd83c-6f0e-461f-bdb7-2416fe937929",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793402818607
+      },
+      {
+        "executionId": "30cbd83c-6f0e-461f-bdb7-2416fe937929",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793402828533
+      },
+      {
+        "executionId": "30cbd83c-6f0e-461f-bdb7-2416fe937929",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793420324026
+      }
+    ],
+    "4.2 Implement the registry types and `validate_registry`": [
+      {
+        "executionId": "08be0f3f-0216-4c36-807b-9f2585823ddf",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793340987879
+      },
+      {
+        "executionId": "cb312dc7-8713-4917-94ff-900c7259308e",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793420987317
+      },
+      {
+        "executionId": "cb312dc7-8713-4917-94ff-900c7259308e",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793421061958
+      },
+      {
+        "executionId": "cb312dc7-8713-4917-94ff-900c7259308e",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793421069592
+      },
+      {
+        "executionId": "92bc1e75-4ee1-44b7-b4c7-f6337ba9a56a",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793451015816
+      }
+    ],
+    "4.3 Author the nineteen registry entries and the lookup helpers": [
+      {
+        "executionId": "08be0f3f-0216-4c36-807b-9f2585823ddf",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793340988533
+      }
+    ],
+    "5. Checkpoint — catalog and registry": [
+      {
+        "executionId": "08be0f3f-0216-4c36-807b-9f2585823ddf",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793340989434
+      }
+    ],
+    "6.1 Implement `growth_api/app/safe.py`": [
+      {
+        "executionId": "08be0f3f-0216-4c36-807b-9f2585823ddf",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793340990533
+      },
+      {
+        "executionId": "92bc1e75-4ee1-44b7-b4c7-f6337ba9a56a",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793451017654
+      },
+      {
+        "executionId": "92bc1e75-4ee1-44b7-b4c7-f6337ba9a56a",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793451321277
+      },
+      {
+        "executionId": "92bc1e75-4ee1-44b7-b4c7-f6337ba9a56a",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793451375297
+      },
+      {
+        "executionId": "ec27a6c4-2b6c-4547-8101-7dc09886a92e",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793469171817
+      },
+      {
+        "executionId": "ec27a6c4-2b6c-4547-8101-7dc09886a92e",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793469185126
+      }
+    ],
+    "7.1 Derive `CONNECTORS` from the registry and add the transport seam": [
+      {
+        "executionId": "08be0f3f-0216-4c36-807b-9f2585823ddf",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793340990871
+      }
+    ],
+    "7.2 Rename `status=\"error\"` to `status=\"probe_error\"` at all four sites": [
+      {
+        "executionId": "08be0f3f-0216-4c36-807b-9f2585823ddf",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793340991342
+      }
+    ],
+    "7.3 Implement the action failure-to-status mapping": [
+      {
+        "executionId": "08be0f3f-0216-4c36-807b-9f2585823ddf",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793340991814
+      }
+    ],
+    "7.4 Write audit rows for product write actions": [
+      {
+        "executionId": "08be0f3f-0216-4c36-807b-9f2585823ddf",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793340992366
+      }
+    ],
+    "8.2 Implement the `Readiness` record and the state derivation": [
+      {
+        "executionId": "08be0f3f-0216-4c36-807b-9f2585823ddf",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793340992803
+      }
+    ],
+    "8.4 Implement the cache and the refresh orchestration": [
+      {
+        "executionId": "08be0f3f-0216-4c36-807b-9f2585823ddf",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793340993171
+      }
+    ],
+    "8.5 Add probe logging and the readiness-transition audit row": [
+      {
+        "executionId": "08be0f3f-0216-4c36-807b-9f2585823ddf",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793340993696
+      }
+    ],
+    "9. Checkpoint — readiness and action layer": [
+      {
+        "executionId": "08be0f3f-0216-4c36-807b-9f2585823ddf",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793340994117
+      }
+    ],
+    "10.1 Implement the navigation records": [
+      {
+        "executionId": "08be0f3f-0216-4c36-807b-9f2585823ddf",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793340994599
+      }
+    ],
+    "10.2 Implement `build_nav`, `pending_drafts` and `sidebar_marker`": [
+      {
+        "executionId": "08be0f3f-0216-4c36-807b-9f2585823ddf",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793340995057
+      }
+    ],
+    "11.1 Add the request context to `auth.py`": [
+      {
+        "executionId": "08be0f3f-0216-4c36-807b-9f2585823ddf",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793340995424
+      }
+    ],
+    "12.1 Replace the top nav with the sidebar shell": [
+      {
+        "executionId": "08be0f3f-0216-4c36-807b-9f2585823ddf",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793340995653
+      }
+    ],
+    "12.2 Add the sidebar styles and the disclosure controls": [
+      {
+        "executionId": "08be0f3f-0216-4c36-807b-9f2585823ddf",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793340996106
+      }
+    ],
+    "13. Checkpoint — sidebar and first-party pages": [
+      {
+        "executionId": "08be0f3f-0216-4c36-807b-9f2585823ddf",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793340996756
+      }
+    ],
+    "14.1 Implement `GET /admin/products/{key}`": [
+      {
+        "executionId": "08be0f3f-0216-4c36-807b-9f2585823ddf",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793340997063
+      }
+    ],
+    "14.2 Implement `GET /go/{key}`": [
+      {
+        "executionId": "08be0f3f-0216-4c36-807b-9f2585823ddf",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793340997456
+      }
+    ],
+    "15.1 Implement the readiness page": [
+      {
+        "executionId": "08be0f3f-0216-4c36-807b-9f2585823ddf",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793340997998
+      }
+    ],
+    "15.2 Implement the refresh endpoints": [
+      {
+        "executionId": "08be0f3f-0216-4c36-807b-9f2585823ddf",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793340999019
+      }
+    ],
+    "16.1 Update `main.py`": [
+      {
+        "executionId": "08be0f3f-0216-4c36-807b-9f2585823ddf",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793341000454
+      }
+    ],
+    "17. Checkpoint — full application": [
+      {
+        "executionId": "08be0f3f-0216-4c36-807b-9f2585823ddf",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793341001116
+      }
+    ],
+    "18.1 Rewrite `.gitignore` to the final pattern set": [
+      {
+        "executionId": "08be0f3f-0216-4c36-807b-9f2585823ddf",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793341002713
+      }
+    ],
+    "18.2 **[CONFIRMATION GATE — DO NOT DELETE]** Present the `.bak` removal for approval": [
+      {
+        "executionId": "08be0f3f-0216-4c36-807b-9f2585823ddf",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793341003549
+      }
+    ],
+    "18.3 **[CONFIRMATION GATE — DO NOT DELETE]** Present the nested tree removal and the untracking commands": [
+      {
+        "executionId": "08be0f3f-0216-4c36-807b-9f2585823ddf",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793341005026
+      }
+    ],
+    "19.1 Add the products table, the re-obtain instructions and the scope sentence to `README.md`": [
+      {
+        "executionId": "08be0f3f-0216-4c36-807b-9f2585823ddf",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793341005758
+      }
+    ],
+    "19.2 Add the heavy-products memory table to `README.md`": [
+      {
+        "executionId": "08be0f3f-0216-4c36-807b-9f2585823ddf",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793341007658
+      }
+    ],
+    "19.3 Add the onboarding and secret-handling documentation to `README.md`": [
+      {
+        "executionId": "08be0f3f-0216-4c36-807b-9f2585823ddf",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793341009427
+      }
+    ],
+    "19.4 Regenerate `.env.example` from the registry": [
+      {
+        "executionId": "08be0f3f-0216-4c36-807b-9f2585823ddf",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793341009785
+      }
+    ],
+    "20. Final checkpoint — run the recorded suite": [
+      {
+        "executionId": "08be0f3f-0216-4c36-807b-9f2585823ddf",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793341011245
+      }
+    ],
+    "1. Resolve blocking decisions and add the test dependency": [
+      {
+        "executionId": "08be0f3f-0216-4c36-807b-9f2585823ddf",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793365739271
+      }
+    ],
+    "2. Capture every pinned version before any tree is touched": [
+      {
+        "executionId": "02a5bc1c-5552-49cc-97c5-3d07a9b3bd1e",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793368225523
+      }
+    ],
+    "3. Relocate the product action catalog into `actions.py`": [
+      {
+        "executionId": "30cbd83c-6f0e-461f-bdb7-2416fe937929",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793420327977
+      }
+    ],
+    "4.1 Write `tests/test_prop_registry_validation.py`": [
+      {
+        "executionId": "30cbd83c-6f0e-461f-bdb7-2416fe937929",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793420358010
+      },
+      {
+        "executionId": "cb312dc7-8713-4917-94ff-900c7259308e",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793420931616
+      }
+    ],
+    "3.3 Write the catalog compliance guard test": [
+      {
+        "executionId": "30cbd83c-6f0e-461f-bdb7-2416fe937929",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793420359827
+      },
+      {
+        "executionId": "cb312dc7-8713-4917-94ff-900c7259308e",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793420869787
+      },
+      {
+        "executionId": "cb312dc7-8713-4917-94ff-900c7259308e",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793420876789
+      },
+      {
+        "executionId": "cb312dc7-8713-4917-94ff-900c7259308e",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793420980821
+      }
+    ]
+  }
+}

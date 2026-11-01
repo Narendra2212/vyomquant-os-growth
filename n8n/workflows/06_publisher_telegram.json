@@ -1,0 +1,186 @@
+{
+  "id": "dLhJoOjAcOoJfJaH",
+  "name": "06 Publish approved posts (Telegram)",
+  "nodes": [
+    {
+      "id": "ab5b297c-e0f5-4586-a1a9-6e873b6ea4f6",
+      "name": "Every 2 hours 9-21",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        240,
+        300
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 9-21/2 * * *"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "5e565d0b-e4e2-442f-a885-b1ce1a1a22c2",
+      "name": "Get approved telegram posts",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        480,
+        300
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "={{$env.GROWTH_API_URL}}/content/approved",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "x-api-key",
+              "value": "={{$env.GROWTH_API_KEY}}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 300000
+        },
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "channel",
+              "value": "telegram"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "1252830e-1c5d-482e-85a1-d19f8a3a413f",
+      "name": "Has post?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        720,
+        300
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "loose"
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "leftValue": "={{$json.id}}",
+              "rightValue": "",
+              "operator": {
+                "type": "number",
+                "operation": "exists",
+                "singleValue": true
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "ae7d636f-e443-435c-9167-e835fe75a1c6",
+      "name": "Post to channel",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        960,
+        300
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "=https://api.telegram.org/bot{{$env.TELEGRAM_BOT_TOKEN}}/sendMessage",
+        "options": {},
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({chat_id: $env.TELEGRAM_CHANNEL_ID, text: $json.body, disable_web_page_preview: true}) }}"
+      }
+    },
+    {
+      "id": "e28d9e89-e357-4236-a3b2-96ee093365fc",
+      "name": "Mark published",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1200,
+        300
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{$env.GROWTH_API_URL}}/content/{{$('Has post?').item.json.id}}/published",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "x-api-key",
+              "value": "={{$env.GROWTH_API_KEY}}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 300000
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Every 2 hours 9-21": {
+      "main": [
+        [
+          {
+            "node": "Get approved telegram posts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get approved telegram posts": {
+      "main": [
+        [
+          {
+            "node": "Has post?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has post?": {
+      "main": [
+        [
+          {
+            "node": "Post to channel",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Post to channel": {
+      "main": [
+        [
+          {
+            "node": "Mark published",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Kolkata"
+  },
+  "active": false
+}

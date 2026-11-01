@@ -1,0 +1,145 @@
+{
+  "id": "kEmOjIkGbGiKeMnD",
+  "name": "07 Inbound replies (IMAP)",
+  "nodes": [
+    {
+      "id": "7ed28be4-346d-48c1-8faa-4c2946057f25",
+      "name": "New email in outreach inbox",
+      "type": "n8n-nodes-base.emailReadImap",
+      "typeVersion": 2,
+      "position": [
+        240,
+        300
+      ],
+      "parameters": {
+        "mailbox": "INBOX",
+        "postProcessAction": "read",
+        "options": {}
+      }
+    },
+    {
+      "id": "492c0822-1bfa-4681-b521-707c65d1fc84",
+      "name": "Classify + update CRM",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        480,
+        300
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{$env.GROWTH_API_URL}}/replies/classify",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "x-api-key",
+              "value": "={{$env.GROWTH_API_KEY}}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 300000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({from_email: ($json.from.match(/<(.+)>/)||[null,$json.from])[1], text: $json.textPlain || $json.text || ''}) }}"
+      }
+    },
+    {
+      "id": "9a06d2f5-4ebe-4ec7-b660-9479b9447497",
+      "name": "Interested or question?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        720,
+        300
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "loose"
+          },
+          "combinator": "or",
+          "conditions": [
+            {
+              "leftValue": "={{$json.intent}}",
+              "rightValue": "interested",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            },
+            {
+              "leftValue": "={{$json.intent}}",
+              "rightValue": "question",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "67640305-2bf6-44e8-86f5-f8df670f3329",
+      "name": "Hot lead alert",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        960,
+        300
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "=https://api.telegram.org/bot{{$env.TELEGRAM_BOT_TOKEN}}/sendMessage",
+        "options": {},
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({chat_id: $env.TELEGRAM_FOUNDER_CHAT_ID, text: `\ud83d\udd25 ${$json.intent}: ${$json.summary}\\nReply draft ready: ${$env.GROWTH_PUBLIC_URL}/approvals`, disable_web_page_preview: true}) }}"
+      }
+    }
+  ],
+  "connections": {
+    "New email in outreach inbox": {
+      "main": [
+        [
+          {
+            "node": "Classify + update CRM",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Classify + update CRM": {
+      "main": [
+        [
+          {
+            "node": "Interested or question?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Interested or question?": {
+      "main": [
+        [
+          {
+            "node": "Hot lead alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Kolkata"
+  },
+  "active": false
+}

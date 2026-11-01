@@ -1,0 +1,424 @@
+"""Admin-only connector registry and safe health probes for Growth OS.
+
+This module intentionally does not expose an arbitrary URL proxy. Service URLs and
+credentials come only from process environment variables. It provides read-only
+connection tests; business operations should be added as typed adapter methods.
+"""
+from __future__ import annotations
+
+import base64
+import json
+import os
+import urllib.error
+import urllib.parse
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+from typing import Any
+
+from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import HTMLResponse
+
+from .actions import ACTIONS
+from .common import require_admin
+from .ui import admin_page, esc
+
+router = APIRouter(tags=["integrations"])
+
+
+@dataclass(frozen=True)
+class Connector:
+    key: str
+    label: str
+    base_env: str
+    probe_path_env: str
+    default_probe_path: str
+    auth_kind: str = "bearer"
+    token_env: str | None = None
+    username_env: str | None = None
+    password_env: str | None = None
+    note: str = ""
+
+
+CONNECTORS: tuple[Connector, ...] = (
+    Connector("postmill", "Postmill", "POSTMILL_BASE_URL", "POSTMILL_PROBE_PATH", "/public/v1/integrations", "raw", token_env="POSTMILL_API_KEY", note="Social publishing and channel analytics; API key uses the raw Authorization value."),
+    Connector("twenty", "Twenty CRM", "TWENTY_BASE_URL", "TWENTY_PROBE_PATH", "/", "bearer", token_env="TWENTY_API_KEY", note="CRM API; probe path is version-dependent and configurable."),
+    Connector("chatwoot", "Chatwoot", "CHATWOOT_BASE_URL", "CHATWOOT_PROBE_PATH", "/api/v1/profile", "chatwoot", token_env="CHATWOOT_API_TOKEN", note="Support inboxes and conversations."),
+    Connector("posthog", "PostHog", "POSTHOG_BASE_URL", "POSTHOG_PROBE_PATH", "/api/health", "none", note="Health probe only; event capture uses a project key in the SDK."),
+    Connector("listmonk", "listmonk", "LISTMONK_BASE_URL", "LISTMONK_PROBE_PATH", "/api/lists?per_page=1", "basic", username_env="LISTMONK_USERNAME", password_env="LISTMONK_PASSWORD", note="Newsletter and subscriber management."),
+    Connector("mautic", "Mautic", "MAUTIC_BASE_URL", "MAUTIC_PROBE_PATH", "/api/contacts?limit=1", "bearer", token_env="MAUTIC_API_TOKEN", note="Lifecycle automation; configure a valid API access token for your Mautic auth mode."),
+    Connector("n8n", "n8n", "N8N_BASE_URL", "N8N_PROBE_PATH", "/api/v1/workflows?limit=1", "n8n", token_env="N8N_API_KEY", note="Workflow orchestration; requires an n8n API key."),
+)
+_BY_KEY = {connector.key: connector for connector in CONNECTORS}
+
+
+def _env(name: str | None) -> str:
+    return os.getenv(name, "").strip() if name else ""
+
+
+def _safe_base(raw: str) -> str:
+    """Accept only an origin URL; no embedded credentials, path, query or fragment."""
+    if not raw:
+        return ""
+    try:
+        parsed = urllib.parse.urlsplit(raw)
+        # Force invalid ports to raise ValueError here, not during request construction.
+        _ = parsed.port
+    except ValueError:
+        return ""
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        return ""
+    if parsed.username or parsed.password or parsed.query or parsed.fragment or parsed.path not in ("", "/"):
+        return ""
+    return raw.rstrip("/")
+
+
+class _NoCrossHostRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        old = urllib.parse.urlsplit(req.full_url)
+        new = urllib.parse.urlsplit(newurl)
+        if (old.scheme, old.hostname, old.port) != (new.scheme, new.hostname, new.port):
+            return None
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _configured(connector: Connector) -> tuple[str, dict[str, str], bool, str]:
+    base = _safe_base(_env(connector.base_env))
+    if not base:
+        return "", {}, False, "Set a valid HTTP(S) origin in " + connector.base_env + "."
+
+    headers = {"Accept": "application/json", "User-Agent": "VyomQuant-GrowthOS/1.0"}
+    if connector.auth_kind == "none":
+        return base, headers, True, ""
+
+    token = _env(connector.token_env)
+
+    # Mautic installations may use OAuth2 bearer tokens or Basic authentication.
+    # Default to the existing bearer-token behavior for backward compatibility.
+    if connector.key == "mautic" and _env("MAUTIC_AUTH_MODE").lower() == "basic":
+        username, password = _env("MAUTIC_USERNAME"), _env("MAUTIC_PASSWORD")
+        if username and password:
+            encoded = base64.b64encode(f"{username}:{password}".encode()).decode("ascii")
+            headers["Authorization"] = f"Basic {encoded}"
+        else:
+            return base, {}, False, "Set both MAUTIC_USERNAME and MAUTIC_PASSWORD for Basic authentication."
+    elif connector.auth_kind == "raw" and token:
+        headers["Authorization"] = token
+    elif connector.auth_kind == "bearer" and token:
+        headers["Authorization"] = f"Bearer {token}"
+    elif connector.auth_kind == "chatwoot" and token:
+        headers["api_access_token"] = token
+    elif connector.auth_kind == "n8n" and token:
+        headers["X-N8N-API-KEY"] = token
+    elif connector.auth_kind == "basic":
+        username, password = _env(connector.username_env), _env(connector.password_env)
+        if username and password:
+            encoded = base64.b64encode(f"{username}:{password}".encode()).decode("ascii")
+            headers["Authorization"] = f"Basic {encoded}"
+        else:
+            return base, {}, False, "Set both " + str(connector.username_env) + " and " + str(connector.password_env) + "."
+
+    if connector.auth_kind not in ("none",) and not any(k in headers for k in ("Authorization", "api_access_token", "X-N8N-API-KEY")):
+        return base, {}, False, "Set the required credential variable for this connector."
+    return base, headers, True, ""
+
+
+def _probe(connector: Connector) -> dict[str, Any]:
+    base, headers, configured, config_note = _configured(connector)
+    result: dict[str, Any] = {
+        "key": connector.key, "name": connector.label, "configured": configured,
+        "status": "not_configured", "http_status": None,
+        "detail": config_note or connector.note,
+    }
+    if not configured:
+        return result
+
+    path = _env(connector.probe_path_env) or connector.default_probe_path
+    # Paths are local configuration only. Require a relative path to prevent origin override.
+    if not path.startswith("/") or path.startswith("//") or "\\" in path:
+        result.update(status="configuration_error", detail=f"{connector.probe_path_env} must be a relative path beginning with one slash.")
+        return result
+    url = base + path
+    request = urllib.request.Request(url, headers=headers, method="GET")
+    opener = urllib.request.build_opener(_NoCrossHostRedirect)
+    try:
+        with opener.open(request, timeout=4) as response:
+            result["http_status"] = response.status
+            result["status"] = "connected" if 200 <= response.status < 300 else "http_error"
+            result["detail"] = "Read-only probe succeeded." if result["status"] == "connected" else f"Service returned HTTP {response.status}."
+    except urllib.error.HTTPError as exc:
+        result["http_status"] = exc.code
+        if exc.code in (401, 403):
+            result.update(status="auth_error", detail="Service is reachable but rejected credentials or permissions.")
+        elif exc.code == 404:
+            result.update(status="endpoint_mismatch", detail=f"Service is reachable; verify {connector.probe_path_env} for your installed version.")
+        else:
+            result.update(status="http_error", detail=f"Service returned HTTP {exc.code}.")
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        result.update(status="unreachable", detail=f"Could not reach service ({type(exc).__name__}); check service state and URL.")
+    except Exception as exc:  # Do not leak response bodies, headers, or exception messages.
+        result.update(status="error", detail=f"Probe failed ({type(exc).__name__}).")
+    return result
+
+
+@router.get("/integrations/status", dependencies=[Depends(require_admin)])
+def integration_status() -> dict[str, Any]:
+    """Return connector readiness without revealing configured URLs or credentials."""
+    with ThreadPoolExecutor(max_workers=len(CONNECTORS)) as pool:
+        rows = list(pool.map(_probe, CONNECTORS))
+    return {
+        "connectors": rows,
+        "configured": sum(bool(row["configured"]) for row in rows),
+        "connected": sum(row["status"] == "connected" for row in rows),
+    }
+
+
+@router.post("/integrations/{provider}/test", dependencies=[Depends(require_admin)])
+def test_integration(provider: str) -> dict[str, Any]:
+    connector = _BY_KEY.get(provider)
+    if connector is None:
+        raise HTTPException(status_code=404, detail="Unknown integration")
+    return _probe(connector)
+
+
+@router.get("/admin/integrations", response_class=HTMLResponse, dependencies=[Depends(require_admin)])
+def integrations_page() -> str:
+    payload = integration_status()
+    cards = []
+    for row in payload["connectors"]:
+        status = row["status"].replace("_", " ").title()
+        style = "ok" if row["status"] == "connected" else ("warn" if row["status"] == "not_configured" else "bad")
+        cards.append(
+            '<div class="card"><div class="row" style="justify-content:space-between">'
+            f'<h2 style="margin:0">{esc(row["name"])}</h2><span class="pill {style}">{esc(status)}</span></div>'
+            f'<p class="muted">{esc(row["detail"])}</p>'
+            f'<p class="muted">HTTP status: {esc(row["http_status"] if row["http_status"] is not None else "â€”")}</p>'
+            f'<form method="post" action="/integrations/{esc(row["key"])}/test"><button class="ghost">Test connection</button></form></div>'
+        )
+    body = (
+        '<h1>Integrations</h1><p class="muted">Seven connector slots. Configure service URLs and credentials in the local environment; secrets are never shown here.</p>'
+        + f'<div class="grid"><div class="card"><div class="muted">Configured</div><h2>{payload["configured"]}/7</h2></div>'
+        + f'<div class="card"><div class="muted">Connected</div><h2>{payload["connected"]}/7</h2></div></div>'
+        + ''.join(cards)
+    )
+
+    body += r'''
+    <section class="card" id="vqIntegrationActionsPanel">
+      <h2>Provider actions</h2>
+      <p class="muted">Run only the allow-listed operations supported by each configured provider. Writes are limited by the backend action catalog.</p>
+      <div class="grid">
+        <label>Provider
+          <select id="vqProvider"></select>
+        </label>
+        <label>Action
+          <select id="vqAction"></select>
+        </label>
+      </div>
+      <label for="vqPayload">JSON payload (use {} for list/read actions)</label>
+      <textarea id="vqPayload" rows="7" style="width:100%;font-family:monospace">{}</textarea>
+      <div style="display:flex;gap:.5rem;align-items:center;margin-top:.75rem">
+        <button type="button" class="ghost" id="vqRunAction">Run action</button>
+        <span id="vqActionState" class="muted" role="status" aria-live="polite"></span>
+      </div>
+      <pre id="vqActionResult" style="white-space:pre-wrap;overflow-wrap:anywhere;max-height:24rem;overflow:auto" aria-live="polite"></pre>
+    </section>
+    <script>
+    (() => {
+      const provider = document.getElementById("vqProvider");
+      const action = document.getElementById("vqAction");
+      const payload = document.getElementById("vqPayload");
+      const state = document.getElementById("vqActionState");
+      const result = document.getElementById("vqActionResult");
+      let catalog = {};
+      const setText = (el, value) => { el.textContent = value; };
+      function fillActions() {
+        const names = catalog[provider.value] || [];
+        action.replaceChildren();
+        names.forEach(name => {
+          const option = document.createElement("option");
+          option.value = name;
+          option.textContent = name;
+          action.appendChild(option);
+        });
+      }
+      async function loadCatalog() {
+        state.textContent = "Loading actionsâ€¦";
+        try {
+          const response = await fetch("/integrations/actions", {
+            headers: { "Accept": "application/json" },
+            credentials: "same-origin"
+          });
+          const data = await response.json();
+          if (!response.ok) throw new Error(data.detail || ("HTTP " + response.status));
+          catalog = data.providers || {};
+          provider.replaceChildren();
+          Object.keys(catalog).sort().forEach(name => {
+            const option = document.createElement("option");
+            option.value = name;
+            option.textContent = name;
+            provider.appendChild(option);
+          });
+          fillActions();
+          state.textContent = "Actions loaded.";
+        } catch (error) {
+          state.textContent = "Could not load actions: " + error.message;
+        }
+      }
+      provider.addEventListener("change", fillActions);
+      document.getElementById("vqRunAction").addEventListener("click", async () => {
+        const p = provider.value;
+        const a = action.value;
+        if (!p || !a) { state.textContent = "Choose a provider and action."; return; }
+        let body = {};
+        try {
+          body = JSON.parse(payload.value || "{}");
+          if (!body || Array.isArray(body) || typeof body !== "object") {
+            throw new Error("Payload must be a JSON object.");
+          }
+        } catch (error) { state.textContent = "Invalid JSON: " + error.message; return; }
+        const isRead = a.startsWith("list_");
+        state.textContent = "Running " + p + " / " + a + "â€¦";
+        result.textContent = "";
+        try {
+          const response = await fetch("/integrations/" + encodeURIComponent(p) +
+            "/actions/" + encodeURIComponent(a), {
+              method: isRead ? "GET" : "POST",
+              credentials: "same-origin",
+              headers: isRead ? { "Accept": "application/json" } :
+                { "Accept": "application/json", "Content-Type": "application/json" },
+              ...(isRead ? {} : { body: JSON.stringify(body) })
+            });
+          const text = await response.text();
+          let display = text;
+          try { display = JSON.stringify(JSON.parse(text), null, 2); } catch (_) {}
+          result.textContent = display;
+          state.textContent = response.ok ? "Action completed (HTTP " + response.status + ")." :
+            "Action failed (HTTP " + response.status + ").";
+        } catch (error) {
+          state.textContent = "Request failed: " + error.message;
+        }
+      });
+      loadCatalog();
+    })();
+    </script>
+    '''
+    return admin_page("Integrations", body, "integrations")
+
+
+# ---- Typed, allow-listed service operations (no arbitrary URL proxy) ----
+# The catalog itself lives in actions.py, a leaf module that imports nothing from this package so
+# registry.py can validate against it without an integrations <-> registry cycle. Kept under the
+# original private name here so existing callers and tests need no change.
+_ACTIONS = ACTIONS
+
+
+def _action_headers(provider: str) -> tuple[str, dict[str, str]]:
+    connector = _BY_KEY[provider]
+    base, headers, configured, note = _configured(connector)
+    if not configured:
+        raise HTTPException(status_code=424, detail=note)
+    if provider == "posthog":
+        # Event ingestion uses a project key, not a personal API key.
+        project_key = _env("POSTHOG_PROJECT_KEY")
+        if not project_key:
+            raise HTTPException(status_code=424, detail="Set POSTHOG_PROJECT_KEY for event capture.")
+        headers["Content-Type"] = "application/json"
+        return base, headers
+    headers["Content-Type"] = "application/json"
+    return base, headers
+
+
+def _validated_payload(provider: str, action: str, payload: dict[str, Any]) -> dict[str, Any]:
+    """Reject unknown fields and unsafe implicit sends; this API only creates drafts/records."""
+    if provider == "postmill" and action == "create_post_draft":
+        allowed = {"title", "content", "channelIds", "scheduledAt", "status"}
+        if set(payload) - allowed or not isinstance(payload.get("content"), str) or not payload["content"].strip():
+            raise HTTPException(422, detail="Expected content and optional title, channelIds, scheduledAt, status fields.")
+        # Never silently publish; require explicit draft status regardless of caller input.
+        payload = dict(payload)
+        payload["status"] = "draft"
+        return payload
+    if provider == "twenty" and action == "create_person":
+        if set(payload) - {"name", "email", "jobTitle", "companyId"} or not (payload.get("name") or payload.get("email")):
+            raise HTTPException(422, detail="Expected name and/or email, with optional jobTitle/companyId.")
+        return {"name": payload.get("name", ""), "emails": {"primaryEmail": payload.get("email", "")}, "jobTitle": payload.get("jobTitle", "")}
+    if provider == "posthog" and action == "capture_event":
+        if set(payload) - {"event", "distinct_id", "properties", "timestamp"} or not isinstance(payload.get("event"), str) or not isinstance(payload.get("distinct_id"), str):
+            raise HTTPException(422, detail="Expected event and distinct_id strings; optional properties/timestamp.")
+        return {"api_key": _env("POSTHOG_PROJECT_KEY"), **payload}
+    if provider == "listmonk" and action == "create_subscriber":
+        if set(payload) - {"email", "name", "status", "lists", "attribs"} or not isinstance(payload.get("email"), str) or "@" not in payload["email"]:
+            raise HTTPException(422, detail="A valid email is required; optional name/status/lists/attribs.")
+        return {"email": payload["email"], "name": payload.get("name", ""), "status": payload.get("status", "enabled"), "lists": payload.get("lists", []), "attribs": payload.get("attribs", {})}
+    if provider == "mautic" and action == "create_contact":
+        allowed = {"firstname", "lastname", "email", "company", "tags"}
+        if set(payload) - allowed or not (payload.get("email") or payload.get("firstname")):
+            raise HTTPException(422, detail="Expected email or firstname, with optional firstname/lastname/company/tags.")
+        return payload
+    raise HTTPException(422, detail="This action does not accept a request body.")
+
+
+@router.get("/integrations/actions", dependencies=[Depends(require_admin)])
+def integration_actions_catalog() -> dict[str, Any]:
+    """List supported operations so the UI can render provider-specific controls."""
+    grouped: dict[str, list[str]] = {}
+    for provider, action in _ACTIONS:
+        grouped.setdefault(provider, []).append(action)
+    return {"providers": grouped, "note": "Writes are restricted to record creation and draft creation; no campaign sends or social publishing are exposed here."}
+
+
+@router.api_route("/integrations/{provider}/actions/{action}", methods=["GET", "POST"], dependencies=[Depends(require_admin)])
+def run_integration_action(provider: str, action: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Execute one allow-listed API operation. Does not accept caller-controlled URLs."""
+    spec = _ACTIONS.get((provider, action))
+    if spec is None:
+        raise HTTPException(status_code=404, detail="Unsupported integration action")
+    method, path, payload_mode = spec
+    if method == "GET" and payload:
+        raise HTTPException(status_code=422, detail="GET actions do not accept a payload.")
+    if method == "POST" and payload_mode == "none":
+        raise HTTPException(status_code=405, detail="This action is read-only.")
+    if method == "GET" and payload_mode != "none":
+        raise HTTPException(status_code=405, detail="This action requires POST.")
+    if provider == "chatwoot":
+        account_id = _env("CHATWOOT_ACCOUNT_ID")
+        if not account_id.isdigit():
+            raise HTTPException(status_code=424, detail="Set CHATWOOT_ACCOUNT_ID to your Chatwoot account ID.")
+        path = path.format(account_id=account_id)
+    base, headers = _action_headers(provider)
+    if payload_mode == "posthog_event":
+        # Cloud deployments may use a dedicated ingestion origin (US/EU or self-hosted).
+        # If explicitly configured but invalid, fail closed instead of silently falling back.
+        raw_ingest_base = _env("POSTHOG_INGEST_BASE_URL")
+        ingest_base = _safe_base(raw_ingest_base) if raw_ingest_base else base
+        if not ingest_base:
+            raise HTTPException(
+                status_code=424,
+                detail="POSTHOG_INGEST_BASE_URL must be a valid HTTP(S) origin when set.",
+            )
+        url = ingest_base + path
+    else:
+        url = base + path
+    data = None
+    if method == "POST":
+        clean = _validated_payload(provider, action, payload or {})
+        data = json.dumps(clean, separators=(",", ":")).encode("utf-8")
+    request = urllib.request.Request(url, data=data, headers=headers, method=method)
+    opener = urllib.request.build_opener(_NoCrossHostRedirect)
+    try:
+        with opener.open(request, timeout=10) as response:
+            raw = response.read(1_000_000)
+            try:
+                body = json.loads(raw.decode("utf-8")) if raw else {}
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                body = {"text_response": raw.decode("utf-8", errors="replace")[:2000]}
+            return {"provider": provider, "action": action, "ok": 200 <= response.status < 300, "http_status": response.status, "data": body}
+    except urllib.error.HTTPError as exc:
+        if exc.code in (401, 403):
+            raise HTTPException(status_code=502, detail=f"{provider} rejected credentials or permissions (HTTP {exc.code}).") from None
+        if exc.code == 429:
+            raise HTTPException(status_code=503, detail=f"{provider} rate-limited the request; retry later.") from None
+        raise HTTPException(status_code=502, detail=f"{provider} API returned HTTP {exc.code}.") from None
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        raise HTTPException(status_code=502, detail=f"Could not reach {provider} ({type(exc).__name__}).") from None
+

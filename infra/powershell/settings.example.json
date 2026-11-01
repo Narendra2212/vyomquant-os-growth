@@ -1,0 +1,17 @@
+{
+  "Region": "ap-south-1",
+  "Project": "vyomquant-growth",
+  "GrowthDomain": "auto",
+  "N8nDomain": "auto",
+  "Route53ZoneId": "",
+  "AppUrl": "https://vyomquant.in",
+  "AdminUser": "you@yourcompany.com",
+  "OwnerName": "Narendra",
+  "CompanyLegalName": "VyomQuant Technologies",
+  "CompanyJurisdictionCity": "Your City",
+  "AlertEmail": "",
+  "MonthlyBudgetUsd": 60,
+  "InstanceType": "t4g.medium",
+  "DiskGb": 30,
+  "BackupRetentionDays": 90
+}

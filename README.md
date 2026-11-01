@@ -1,0 +1,139 @@
+# VyomQuant Growth OS — unified connector deployment patch
+
+## What this patch does
+- Adds configuration placeholders for all seven connectors: Postmill, Twenty, Chatwoot, PostHog, listmonk, Mautic, and n8n.
+- Adds a safe PowerShell helper to append missing placeholders to `.env.example` without replacing existing values.
+- Documents a single deployment path: configure secrets in AWS SSM, then run the existing `scripts/aws_deploy.sh`.
+
+## Important boundary
+This is a connector/deployment configuration patch, not a vendor installer. The current Compose stack contains Growth API, PostgreSQL, n8n, Caddy, and a backup container. The seven connector clients call configured service URLs; they do not install Postmill/Twenty/Chatwoot/PostHog/listmonk/Mautic. Those services must already be reachable at the configured URLs, or be deployed as separately sized services. Do not force Chatwoot and PostHog onto the current t4g.medium/4 GB instance without capacity testing.
+
+## Apply (Windows PowerShell)
+1. Extract this ZIP into the repository root `C:\Users\aa\Downloads\vyomquant-growth-os\vq-growth`.
+2. Run:
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File .\scripts\apply_unified_connector_config.ps1
+   ```
+3. Review `.env.example` and add real local values only to your ignored `.env` file (not `.env.example`).
+4. For production, set each secret in AWS SSM Parameter Store under `/<Project>/<KEY>`, for example:
+   ```powershell
+   aws ssm put-parameter --name "/vyomquant-growth/POSTMILL_API_KEY" --type SecureString --value "<value>" --overwrite --region ap-south-1
+   ```
+   Repeat for the relevant keys; use `SecureString` for all credentials/tokens/passwords. Set base URLs as normal SSM String parameters if preferred.
+5. Deploy through the existing pipeline from repo root:
+   ```bash
+   bash scripts/aws_deploy.sh
+   ```
+   This runs Terraform apply and then deploys through SSM. Review the Terraform plan and AWS account/region before approving in production; the current script uses `-auto-approve`.
+6. After deploy, open the Growth OS integrations panel and verify each connector reports configured/healthy. A URL alone is not proof of valid credentials.
+
+## Connector configuration names
+- Postmill: `POSTMILL_BASE_URL`, `POSTMILL_API_KEY`
+- Twenty: `TWENTY_BASE_URL`, `TWENTY_API_KEY`
+- Chatwoot: `CHATWOOT_BASE_URL`, `CHATWOOT_API_TOKEN`, `CHATWOOT_ACCOUNT_ID`
+- PostHog: `POSTHOG_BASE_URL`, `POSTHOG_PROJECT_TOKEN`
+- listmonk: `LISTMONK_BASE_URL`, `LISTMONK_USERNAME`, `LISTMONK_TOKEN`
+- Mautic: `MAUTIC_BASE_URL`, `MAUTIC_AUTH_MODE`, plus Basic or OAuth2 values
+- n8n: `N8N_BASE_URL`, `N8N_API_KEY`
+
+## Important deployment caveat to check before production
+The current remote deploy script starts Compose after generating `.env` from SSM. Ensure all keys required by the connector code are included in the SSM path and verify that the remote deployment image includes the latest `growth_api` integration code. The deployment-context ZIP does not include the Growth API source, so this patch cannot verify the currently committed connector implementation or its tests.
+
+<!-- BEGIN GENERATED PRODUCTS -->
+
+## Integrated products
+
+This repository **configures and connects** products. It does not install them. Every
+product below runs elsewhere and is reached over an origin supplied by an environment
+variable, which is why `docker-compose.yml` has five services and the registry has
+nineteen entries.
+
+Integration depth, per product:
+
+- **Built in** - Growth OS renders the product data on its own page.
+- **Opens in product** - Growth OS shows readiness and hands off to the product UI.
+- **Planned** - recorded in the backlog. No probe, no route, no credential.
+
+| Product | Depth | Pinned version | Vendored directory | Upstream |
+| --- | --- | --- | --- | --- |
+| Chatwoot | Built in | `v4.19.0` | _external_ | [source](https://github.com/chatwoot/chatwoot) |
+| listmonk | Built in | `v7.0.0-beta.1` | `listmonk-master/` | [source](https://github.com/knadh/listmonk) |
+| Mautic | Built in | `7.2.2` | `mautic-7.x/` | [source](https://github.com/mautic/mautic) |
+| n8n | Built in | `2.44.7` | _external_ | [source](https://github.com/n8n-io/n8n) |
+| Postmill | Built in | `1.3.0` | `postmill-app-main/` | [source](https://github.com/postmill-ai/postmill-app) |
+| Twenty CRM | Built in | `0.2.1` | `twenty-main/` | [source](https://github.com/twentyhq/twenty) |
+| PostHog | Opens in product | `untagged-selfhost` | `posthog-master/` | [source](https://github.com/PostHog/posthog) |
+| Activepieces | Planned | `0.93.0` | `activepieces-main/` | [source](https://github.com/activepieces/activepieces) |
+| GlitchTip | Planned | `6.2` | `glitchtip-master/` | [source](https://gitlab.com/glitchtip/glitchtip) |
+| Metabase | Planned | `v0.64.2` | `metabase-master/` | [source](https://github.com/metabase/metabase) |
+| Novu | Planned | `v2.2.0` | `novu-next/` | [source](https://github.com/novuhq/novu) |
+| OpenEnrich | Planned | `0.1.0` | `openenrich-main/` | [source](https://github.com/openenrich/openenrich) |
+| OpenTelemetry Collector | Planned | `v1.70.0` | `opentelemetry-collector-main/` | [source](https://github.com/open-telemetry/opentelemetry-collector) |
+| Plausible analytics | Planned | `v3.2.0` | `analytics-master/` | [source](https://github.com/plausible/analytics) |
+| Postiz | Planned | `1.0.0` | `postiz-app-main/` | [source](https://github.com/gitroomhq/postiz-app) |
+| Sentry | Planned | `26.10.0` | `sentry-master/` | [source](https://github.com/getsentry/sentry) |
+| Temporal | Planned | `v1.31` | `temporal-main/` | [source](https://github.com/temporalio/temporal) |
+| Uptime Kuma | Planned | `3.0.0-beta.0` | `uptime-kuma-master/` | [source](https://github.com/louislam/uptime-kuma) |
+| Windmill | Planned | `1.850.0` | `windmill-main/` | [source](https://github.com/windmill-labs/windmill) |
+
+### Re-obtaining a vendored tree
+
+The vendored trees are excluded from version control. This table is the only record of
+which version each integration targets, so recover a tree with:
+
+```bash
+git clone <upstream-url> <vendored-directory>
+cd <vendored-directory>
+git checkout <pinned-version>
+```
+
+Two entries are marked _external_ and have no tree to recover: Chatwoot was never
+vendored, and the root `n8n/` directory holds first-party generated workflows rather
+than n8n source.
+
+One version is not a version. PostHog is pinned `untagged-selfhost` because
+PostHog does not publish tagged releases for self-hosted deployments; pin a Docker
+image digest instead if you need reproducibility there.
+
+### Heavy products
+
+These five each need a separately sized host. Transcribe the minimum memory from the
+cited page rather than trusting a number copied from here, since upstream changes it:
+
+| Product | Minimum memory | Source |
+| --- | --- | --- |
+| Metabase | _see source_ | <https://www.metabase.com/docs/latest/installation-and-operation/running-metabase-on-docker> |
+| PostHog | _see source_ | <https://posthog.com/docs/self-host> |
+| Sentry | _see source_ | <https://develop.sentry.dev/self-hosted/> |
+| Temporal | _see source_ | <https://docs.temporal.io/self-hosted-guide/deployment> |
+| Windmill | _see source_ | <https://www.windmill.dev/docs/advanced/self_host> |
+
+Do not place any of these on the Growth OS instance without capacity testing.
+
+### Onboarding the next product
+
+1. Read its version out of the tree and record it, before touching the tree.
+2. Add a `RegistryEntry` in `growth_api/app/registry.py`.
+3. For a probe or actions, add the connector and catalog entries.
+4. Run `python scripts/sync_env_example.py` and this script.
+5. Add tests. Startup validation rejects an incomplete entry.
+
+The sidebar needs no edit: it is generated from the registry.
+
+### Secrets
+
+Credentials come only from the process environment. `.env.example` lists every variable
+the registry declares, with empty values. For production put each one in AWS SSM
+Parameter Store under `/<Project>/<KEY>` as a `SecureString`:
+
+```powershell
+aws ssm put-parameter --name "/vyomquant-growth/<KEY>" --type SecureString `
+  --value "<value>" --overwrite --region ap-south-1
+```
+
+Never read a SecureString value back into a terminal or a log. Growth OS renders
+variable *names* when configuration is missing, never values, and never the configured
+base URLs.
+
+<!-- END GENERATED PRODUCTS -->
+

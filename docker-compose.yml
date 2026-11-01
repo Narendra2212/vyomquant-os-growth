@@ -1,0 +1,67 @@
+services:
+  postgres:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: growth
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: growth
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U growth"]
+      interval: 5s
+      retries: 10
+
+  growth-api:
+    build: ./growth_api
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      GROWTH_DB_URL: postgresql://growth:${POSTGRES_PASSWORD}@postgres:5432/growth
+    depends_on:
+      postgres: { condition: service_healthy }
+    expose: ["8080"]
+
+  n8n:
+    image: n8nio/n8n:latest
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      N8N_HOST: ${N8N_DOMAIN}
+      N8N_PROTOCOL: https
+      WEBHOOK_URL: https://${N8N_DOMAIN}/
+      GENERIC_TIMEZONE: Asia/Kolkata
+      N8N_BLOCK_ENV_ACCESS_IN_NODE: "false"
+    expose: ["5678"]
+    volumes:
+      - n8ndata:/home/node/.n8n
+      - ./n8n/workflows:/workflows:ro
+    depends_on: [growth-api]
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    env_file: .env
+    ports: ["80:80", "443:443"]
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddydata:/data
+    depends_on: [growth-api, n8n]
+
+  backup:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+    volumes:
+      - ./backups:/backups
+    # Nightly dump around 02:00 IST, keeps 14 days. Also copy ./backups off the server (rclone/S3).
+    entrypoint: ["/bin/sh", "-c", "while true; do sleep $$(( (86400 + 75600 - $$(date +%s) % 86400) % 86400 )); pg_dump -h postgres -U growth growth | gzip > /backups/growth-$$(date +%F).sql.gz; find /backups -name '*.sql.gz' -mtime +14 -delete; done"]
+    depends_on:
+      postgres: { condition: service_healthy }
+
+volumes:
+  pgdata:
+  n8ndata:
+  caddydata:

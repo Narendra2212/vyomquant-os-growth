@@ -1,0 +1,116 @@
+{
+  "id": "mOfAcMlHdPeMiJeN",
+  "name": "13 Partners + comparison pages (weekly)",
+  "nodes": [
+    {
+      "id": "41e00bb7-fa84-4118-8bf1-640b050c8596",
+      "name": "Tuesday 10:30",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        240,
+        300
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "30 10 * * 2"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "23cd8f78-ffe7-4e1e-bd01-58da4e2ce0d7",
+      "name": "Draft partner pitches",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        480,
+        300
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{$env.GROWTH_API_URL}}/partners/draft",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "x-api-key",
+              "value": "={{$env.GROWTH_API_KEY}}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 300000
+        },
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "limit",
+              "value": "3"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "5c76db42-846e-4854-ba5e-27d6b65f669d",
+      "name": "Draft next comparison page",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        720,
+        300
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{$env.GROWTH_API_URL}}/content/comparison",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "x-api-key",
+              "value": "={{$env.GROWTH_API_KEY}}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 300000
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Tuesday 10:30": {
+      "main": [
+        [
+          {
+            "node": "Draft partner pitches",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Draft partner pitches": {
+      "main": [
+        [
+          {
+            "node": "Draft next comparison page",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Kolkata"
+  },
+  "active": false
+}

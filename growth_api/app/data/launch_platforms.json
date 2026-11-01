@@ -1,0 +1,392 @@
+[
+ {
+  "slug": "startup-india",
+  "name": "Startup India (DPIIT recognition)",
+  "url": "https://www.startupindia.gov.in",
+  "category": "india",
+  "priority": 1,
+  "wave": 0,
+  "needs": "Incorporation docs",
+  "notes": "Credibility + tax benefits; badge useful on site."
+ },
+ {
+  "slug": "crunchbase",
+  "name": "Crunchbase",
+  "url": "https://www.crunchbase.com",
+  "category": "directory",
+  "priority": 1,
+  "wave": 0,
+  "needs": "Logo, description, founders",
+  "notes": "Investors and journalists look you up here."
+ },
+ {
+  "slug": "f6s",
+  "name": "F6S",
+  "url": "https://www.f6s.com",
+  "category": "directory",
+  "priority": 3,
+  "wave": 0,
+  "needs": "Profile",
+  "notes": "Startup programs & deals."
+ },
+ {
+  "slug": "saashub",
+  "name": "SaaSHub",
+  "url": "https://www.saashub.com",
+  "category": "directory",
+  "priority": 1,
+  "wave": 0,
+  "needs": "Logo, screenshots, alternatives list",
+  "notes": "Long-term SEO; add competitor 'alternatives' tags."
+ },
+ {
+  "slug": "alternativeto",
+  "name": "AlternativeTo",
+  "url": "https://alternativeto.net",
+  "category": "competitor_alt",
+  "priority": 1,
+  "wave": 0,
+  "needs": "Logo, screenshots",
+  "notes": "List as alternative to 3Commas, Cryptohopper, Tradetron, Pionex, Bitsgap, QuantConnect."
+ },
+ {
+  "slug": "betalist",
+  "name": "BetaList",
+  "url": "https://betalist.com",
+  "category": "launch",
+  "priority": 1,
+  "wave": 1,
+  "needs": "Pre-launch only, screenshots, one-liner",
+  "notes": "Use BEFORE Product Hunt; strict about 'pre-launch'."
+ },
+ {
+  "slug": "peerlist",
+  "name": "Peerlist Launchpad",
+  "url": "https://peerlist.io",
+  "category": "launch",
+  "priority": 1,
+  "wave": 1,
+  "needs": "Founder profile, demo video",
+  "notes": "Strong Indian builder audience; weekly launches."
+ },
+ {
+  "slug": "indie-hackers",
+  "name": "Indie Hackers",
+  "url": "https://www.indiehackers.com",
+  "category": "community",
+  "priority": 2,
+  "wave": 1,
+  "needs": "Build-in-public post",
+  "notes": "Share the story + numbers, not an ad."
+ },
+ {
+  "slug": "product-hunt",
+  "name": "Product Hunt",
+  "url": "https://www.producthunt.com",
+  "category": "launch",
+  "priority": 1,
+  "wave": 2,
+  "needs": "Gallery 1270x760, thumbnail, 60-char tagline, maker comment, demo video",
+  "notes": "Tue\u2013Thu, 12:01am Pacific (around 12:30\u20131:30pm IST). Line up creators + users to comment genuinely; never buy upvotes."
+ },
+ {
+  "slug": "microlaunch",
+  "name": "Microlaunch",
+  "url": "https://microlaunch.net",
+  "category": "launch",
+  "priority": 2,
+  "wave": 2,
+  "needs": "Tagline, screenshots",
+  "notes": "Friendlier, smaller audience."
+ },
+ {
+  "slug": "uneed",
+  "name": "Uneed",
+  "url": "https://www.uneed.best",
+  "category": "launch",
+  "priority": 2,
+  "wave": 2,
+  "needs": "Tagline, logo",
+  "notes": "Daily launches, dofollow backlink."
+ },
+ {
+  "slug": "fazier",
+  "name": "Fazier",
+  "url": "https://fazier.com",
+  "category": "launch",
+  "priority": 2,
+  "wave": 2,
+  "needs": "Tagline, screenshots",
+  "notes": "Less crowded; AI angle (XGBoost nodes)."
+ },
+ {
+  "slug": "openhunts",
+  "name": "OpenHunts",
+  "url": "https://openhunts.com",
+  "category": "launch",
+  "priority": 3,
+  "wave": 2,
+  "needs": "Tagline",
+  "notes": "Community-driven launches."
+ },
+ {
+  "slug": "show-hn",
+  "name": "Hacker News \u2014 Show HN",
+  "url": "https://news.ycombinator.com/showhn.html",
+  "category": "launch",
+  "priority": 1,
+  "wave": 3,
+  "needs": "Technical write-up; ideally a way to try without signup",
+  "notes": "Lead with the engineering (DAG engine, VectorBT, honest metrics). No upvote requests."
+ },
+ {
+  "slug": "devhunt",
+  "name": "DevHunt",
+  "url": "https://devhunt.org",
+  "category": "launch",
+  "priority": 3,
+  "wave": 3,
+  "needs": "GitHub/dev angle",
+  "notes": "Only if you open-source a component."
+ },
+ {
+  "slug": "launching-next",
+  "name": "Launching Next",
+  "url": "https://www.launchingnext.com",
+  "category": "launch",
+  "priority": 3,
+  "wave": 3,
+  "needs": "",
+  "notes": "Backlink."
+ },
+ {
+  "slug": "startupbase",
+  "name": "StartupBase",
+  "url": "https://startupbase.io",
+  "category": "launch",
+  "priority": 3,
+  "wave": 3,
+  "needs": "",
+  "notes": "Backlink."
+ },
+ {
+  "slug": "sideprojectors",
+  "name": "SideProjectors",
+  "url": "https://www.sideprojectors.com",
+  "category": "launch",
+  "priority": 3,
+  "wave": 3,
+  "needs": "",
+  "notes": "Backlink."
+ },
+ {
+  "slug": "theresanaiforthat",
+  "name": "There's An AI For That",
+  "url": "https://theresanaiforthat.com",
+  "category": "ai_directory",
+  "priority": 2,
+  "wave": 3,
+  "needs": "AI feature framing",
+  "notes": "Pitch ML strategy nodes honestly."
+ },
+ {
+  "slug": "futurepedia",
+  "name": "Futurepedia",
+  "url": "https://www.futurepedia.io",
+  "category": "ai_directory",
+  "priority": 3,
+  "wave": 3,
+  "needs": "",
+  "notes": "AI tools directory."
+ },
+ {
+  "slug": "toolify",
+  "name": "Toolify",
+  "url": "https://www.toolify.ai",
+  "category": "ai_directory",
+  "priority": 3,
+  "wave": 3,
+  "needs": "",
+  "notes": "AI tools directory."
+ },
+ {
+  "slug": "softwaresuggest",
+  "name": "SoftwareSuggest",
+  "url": "https://www.softwaresuggest.com",
+  "category": "directory",
+  "priority": 2,
+  "wave": 3,
+  "needs": "Profile",
+  "notes": "Indian software marketplace."
+ },
+ {
+  "slug": "saasworthy",
+  "name": "SaaSworthy",
+  "url": "https://www.saasworthy.com",
+  "category": "directory",
+  "priority": 3,
+  "wave": 3,
+  "needs": "Profile",
+  "notes": ""
+ },
+ {
+  "slug": "yourstory",
+  "name": "YourStory (submit your story)",
+  "url": "https://yourstory.com",
+  "category": "india",
+  "priority": 2,
+  "wave": 3,
+  "needs": "Founder story, traction numbers",
+  "notes": "Pitch the 'honest algo terminal from India' angle."
+ },
+ {
+  "slug": "inc42",
+  "name": "Inc42 (startup submissions)",
+  "url": "https://inc42.com",
+  "category": "india",
+  "priority": 2,
+  "wave": 3,
+  "needs": "Founder story",
+  "notes": ""
+ },
+ {
+  "slug": "g2",
+  "name": "G2",
+  "url": "https://www.g2.com",
+  "category": "review",
+  "priority": 2,
+  "wave": 4,
+  "needs": "10+ real customer reviews",
+  "notes": "Add in-app review ask after 30 days of paid use."
+ },
+ {
+  "slug": "capterra",
+  "name": "Capterra / GetApp / Software Advice",
+  "url": "https://www.capterra.com",
+  "category": "review",
+  "priority": 2,
+  "wave": 4,
+  "needs": "Reviews",
+  "notes": "One listing feeds the Gartner network."
+ },
+ {
+  "slug": "trustpilot",
+  "name": "Trustpilot",
+  "url": "https://www.trustpilot.com",
+  "category": "review",
+  "priority": 3,
+  "wave": 4,
+  "needs": "Reviews",
+  "notes": "Crypto buyers check Trustpilot."
+ },
+ {
+  "slug": "reddit-algotrading",
+  "name": "r/algotrading",
+  "url": "https://www.reddit.com/r/algotrading",
+  "category": "community",
+  "priority": 2,
+  "wave": 4,
+  "needs": "",
+  "notes": "Strict self-promo rules: share research, not ads."
+ },
+ {
+  "slug": "reddit-cryptoindia",
+  "name": "r/CryptoIndia",
+  "url": "https://www.reddit.com/r/CryptoIndia",
+  "category": "community",
+  "priority": 2,
+  "wave": 4,
+  "needs": "",
+  "notes": "Tax/TDS explainers do well."
+ },
+ {
+  "slug": "reddit-isb",
+  "name": "r/IndianStreetBets",
+  "url": "https://www.reddit.com/r/IndianStreetBets",
+  "category": "community",
+  "priority": 2,
+  "wave": 4,
+  "needs": "",
+  "notes": "Educational posts only; read rules."
+ },
+ {
+  "slug": "reddit-saas",
+  "name": "r/SaaS + r/SideProject",
+  "url": "https://www.reddit.com/r/SaaS",
+  "category": "community",
+  "priority": 2,
+  "wave": 4,
+  "needs": "",
+  "notes": "Build-in-public posts."
+ },
+ {
+  "slug": "tradingview",
+  "name": "TradingView (ideas + open-source scripts)",
+  "url": "https://www.tradingview.com",
+  "category": "community",
+  "priority": 2,
+  "wave": 4,
+  "needs": "",
+  "notes": "Publish free educational Pine scripts + ideas; huge trader audience."
+ },
+ {
+  "slug": "github-oss",
+  "name": "GitHub open-source tool",
+  "url": "https://github.com",
+  "category": "community",
+  "priority": 2,
+  "wave": 4,
+  "needs": "",
+  "notes": "Open-source an Indian crypto cost/tax model for VectorBT: earns stars, backlinks, dev trust."
+ },
+ {
+  "slug": "devto",
+  "name": "Dev.to",
+  "url": "https://dev.to",
+  "category": "community",
+  "priority": 2,
+  "wave": 4,
+  "needs": "",
+  "notes": "Technical articles (DAG engine, backtesting)."
+ },
+ {
+  "slug": "hashnode",
+  "name": "Hashnode",
+  "url": "https://hashnode.com",
+  "category": "community",
+  "priority": 2,
+  "wave": 4,
+  "needs": "",
+  "notes": "Cross-post technical articles."
+ },
+ {
+  "slug": "medium",
+  "name": "Medium",
+  "url": "https://medium.com",
+  "category": "community",
+  "priority": 2,
+  "wave": 4,
+  "needs": "",
+  "notes": "Cross-post; trading publications accept submissions."
+ },
+ {
+  "slug": "quora",
+  "name": "Quora",
+  "url": "https://www.quora.com",
+  "category": "community",
+  "priority": 2,
+  "wave": 4,
+  "needs": "",
+  "notes": "Answer algo/crypto tax questions with substance."
+ },
+ {
+  "slug": "traderji",
+  "name": "Traderji forum",
+  "url": "https://www.traderji.com",
+  "category": "community",
+  "priority": 2,
+  "wave": 4,
+  "needs": "",
+  "notes": "Long-running Indian trading forum."
+ }
+]

@@ -1,0 +1,126 @@
+{
+  "id": "fHdIhPcFeBnDgAiH",
+  "name": "05 Content engine (Mon/Wed/Fri)",
+  "nodes": [
+    {
+      "id": "fb2ea847-53f8-4b2a-b714-9a77baa58977",
+      "name": "Mon/Wed/Fri 08:00",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        240,
+        300
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 8 * * 1,3,5"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d0f502e9-7fc9-4831-9fb7-7536ab6f0f12",
+      "name": "Pick topic",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        480,
+        300
+      ],
+      "parameters": {
+        "jsCode": "const topics = [\n 'Why most crypto backtests lie: overfitting explained with one example',\n 'Fees and slippage: how a profitable-looking backtest turns negative',\n 'How 1% TDS and 30% tax change the math of high-frequency crypto trading in India',\n 'Paper trading first: what a 2-week paper run tells you that a backtest cannot',\n 'Position sizing basics for crypto derivatives traders',\n 'Reading a Signal Trace: why did this strategy take this trade?',\n 'Walk-forward testing vs a single backtest',\n 'What an ML signal (XGBoost) can and cannot do in a trading strategy',\n 'Drawdown is the number that matters: how to read it honestly',\n 'Building a rule-based strategy visually without code',\n 'Using an ML model as a filter, not a crystal ball: XGBoost in a visual strategy',\n 'One strategy, many exchanges: what changes between venues (fees, liquidity, funding)',\n 'API key safety: trade-only keys, IP whitelists and reading your security log',\n 'Risk settings that matter: position size, max exposure, daily drawdown stop',\n 'Strategy marketplaces: how to judge a strategy before you subscribe'];\nconst week = Math.floor(Date.now() / (7*864e5)); const day = new Date().getDay();\nreturn [{json: {topic: topics[(week*3 + day) % topics.length]}}];"
+      }
+    },
+    {
+      "id": "e908f699-1bd9-4430-8c12-3492864c5ab8",
+      "name": "Draft posts",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        720,
+        300
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{$env.GROWTH_API_URL}}/content/draft",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "x-api-key",
+              "value": "={{$env.GROWTH_API_KEY}}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 300000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({topic: $json.topic, channels: ['x','linkedin','telegram','discord','facebook','instagram','threads','youtube_short','reels','reddit','quora']}) }}"
+      }
+    },
+    {
+      "id": "04a6d116-7efa-450c-854d-a333afb60ff4",
+      "name": "Approval ping",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        960,
+        300
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "=https://api.telegram.org/bot{{$env.TELEGRAM_BOT_TOKEN}}/sendMessage",
+        "options": {},
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({chat_id: $env.TELEGRAM_FOUNDER_CHAT_ID, text: `New content drafts: ${$env.GROWTH_PUBLIC_URL}/approvals`, disable_web_page_preview: true}) }}"
+      }
+    }
+  ],
+  "connections": {
+    "Mon/Wed/Fri 08:00": {
+      "main": [
+        [
+          {
+            "node": "Pick topic",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Pick topic": {
+      "main": [
+        [
+          {
+            "node": "Draft posts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Draft posts": {
+      "main": [
+        [
+          {
+            "node": "Approval ping",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Kolkata"
+  },
+  "active": false
+}

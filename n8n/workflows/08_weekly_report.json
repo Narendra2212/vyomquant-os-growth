@@ -1,0 +1,99 @@
+{
+  "id": "dGhGoBlOhFlKeDiK",
+  "name": "08 Weekly growth report",
+  "nodes": [
+    {
+      "id": "ce1e2933-4733-4d86-99c4-71b0f05da6cb",
+      "name": "Monday 08:30",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        240,
+        300
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "30 8 * * 1"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "78f6e12c-45d8-4535-955b-30e6da5b266f",
+      "name": "Compute + write report",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        480,
+        300
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{$env.GROWTH_API_URL}}/report/weekly",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "x-api-key",
+              "value": "={{$env.GROWTH_API_KEY}}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 300000
+        }
+      }
+    },
+    {
+      "id": "a3c930ea-76d7-4aad-b13e-a8e717d34ff0",
+      "name": "Send to founder",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        720,
+        300
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "=https://api.telegram.org/bot{{$env.TELEGRAM_BOT_TOKEN}}/sendMessage",
+        "options": {},
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({chat_id: $env.TELEGRAM_FOUNDER_CHAT_ID, text: `\ud83d\udcca Weekly growth brief\\n\\n${$json.narrative}`, disable_web_page_preview: true}) }}"
+      }
+    }
+  ],
+  "connections": {
+    "Monday 08:30": {
+      "main": [
+        [
+          {
+            "node": "Compute + write report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Compute + write report": {
+      "main": [
+        [
+          {
+            "node": "Send to founder",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Kolkata"
+  },
+  "active": false
+}

@@ -1,0 +1,8 @@
+region                    = "ap-south-1"
+growth_domain             = "growth.vyomquant.in"
+n8n_domain                = "n8n.vyomquant.in"
+route53_zone_id           = ""            # e.g. Z0123456789ABC if vyomquant.in is in Route53
+company_legal_name        = "VyomQuant Technologies"
+company_jurisdiction_city = "Your City"
+admin_user                = "narendra"
+alert_email               = "you@vyomquant.in"

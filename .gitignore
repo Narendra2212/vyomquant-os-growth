@@ -1,0 +1,47 @@
+# ---- secrets and local state ----
+.env
+
+# ---- python and tooling ----
+.venv/
+__pycache__/
+.pytest_cache/
+.hypothesis/
+
+# ---- node ----
+node_modules/
+
+# ---- editor-era snapshots: never commit these ----
+*.bak
+# Two snapshots were named integrations.py.bak-20261027-221435, which *.bak does not match.
+*.bak-*
+
+# ---- local operational output ----
+backups/
+infra/powershell/settings.json
+
+# ---- vendored third-party product trees (17) ----
+# Excluded from version control and pinned by version in growth_api/app/registry.py.
+# See README for how to re-obtain each one. Note n8n/ is NOT listed: that directory holds
+# first-party generated workflows, not vendored n8n source.
+activepieces-main/
+analytics-master/
+glitchtip-master/
+listmonk-master/
+mautic-7.x/
+metabase-master/
+novu-next/
+openenrich-main/
+opentelemetry-collector-main/
+posthog-master/
+postiz-app-main/
+postmill-app-main/
+sentry-master/
+temporal-main/
+twenty-main/
+uptime-kuma-master/
+windmill-main/
+
+# ---- nested product set, 1.37 GB, five products absent from this tree ----
+# Not a duplicate: holds chatwoot-develop, cal.diy-main, flagsmith-main, flexprice-main,
+# growthbook-main. Excluded from git because of size; its fate is an open decision.
+vq-growth/

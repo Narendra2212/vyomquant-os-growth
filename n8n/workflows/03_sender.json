@@ -1,0 +1,70 @@
+{
+  "id": "cHjIgOnHjHiMoPaO",
+  "name": "03 Send approved emails (hourly, capped)",
+  "nodes": [
+    {
+      "id": "5aee48e7-1f87-46f9-af53-bdf02e61e884",
+      "name": "Hourly 10-18 weekdays",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        240,
+        300
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 10-18 * * 1-5"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "a7f5df12-478b-4d91-a3bb-8310f8ab64c0",
+      "name": "Send approved",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        480,
+        300
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{$env.GROWTH_API_URL}}/send/approved",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "x-api-key",
+              "value": "={{$env.GROWTH_API_KEY}}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 300000
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Hourly 10-18 weekdays": {
+      "main": [
+        [
+          {
+            "node": "Send approved",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Kolkata"
+  },
+  "active": false
+}

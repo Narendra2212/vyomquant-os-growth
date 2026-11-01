@@ -1,0 +1,246 @@
+"""Non-disclosure layer for operator-facing failure text.
+
+Requirements 8.2, 8.3 and 8.4. The guarantee is structural, not cosmetic: safe_detail cannot
+be handed a secret, an origin, a response body or a response header, because it accepts no
+free-form string at all. Its only text input is a Reason drawn from a closed enum, each member
+mapping to a fixed sentence. Everything else it takes is a type that cannot carry a credential:
+an exception class, an integer status, and configuration variable NAMES validated against the
+registry.
+
+Variable names are safe to render because they are declared in source and already public.
+Values never are.
+
+RedactingFilter covers the log path, which safe_detail cannot reach: a caller may log a request
+header or an environment value without going through this module, so the filter scrubs those
+values from every record regardless of which handler emits it.
+"""
+from __future__ import annotations
+
+import logging
+import os
+import re
+from collections.abc import Sequence
+from enum import Enum
+
+from . import registry
+
+#: Shape of an environment variable name. Used while the registry is still empty.
+_ENV_NAME = re.compile(r"^[A-Z][A-Z0-9_]*$")
+
+#: Request headers whose values must never reach a log record (R8.4). Case-insensitive.
+SENSITIVE_HEADERS: frozenset[str] = frozenset(
+    {"authorization", "api_access_token", "x-n8n-api-key"}
+)
+
+#: Replacement for a redacted value. Fixed, so it can be grepped for.
+REDACTED = "[redacted]"
+
+#: Shortest environment value worth redacting. Two characters would match ordinary log text.
+_MIN_REDACTABLE = 6
+
+
+class Reason(str, Enum):
+    """Closed vocabulary of operator-facing failure reasons.
+
+    The closure is the point: a caller cannot phrase its own message, so no caller can
+    interpolate a URL or a token into user-visible text.
+    """
+
+    NOT_CONFIGURED = "not_configured"
+    CONFIGURATION_ERROR = "configuration_error"
+    AUTH_REJECTED = "auth_error"
+    ENDPOINT_MISMATCH = "endpoint_mismatch"
+    HTTP_ERROR = "http_error"
+    UNREACHABLE = "unreachable"
+    PROBE_ERROR = "probe_error"
+    RATE_LIMITED = "rate_limited"
+    NOT_IN_CATALOG = "not_in_catalog"
+    PAYLOAD_REJECTED = "payload_rejected"
+    DEPENDENCY_MISSING = "dependency_missing"
+
+
+_TEMPLATES: dict[Reason, str] = {
+    Reason.NOT_CONFIGURED: "Not configured.",
+    Reason.CONFIGURATION_ERROR: "A configured value is not usable.",
+    Reason.AUTH_REJECTED: "The product rejected the configured credential.",
+    Reason.ENDPOINT_MISMATCH: "The product returned 404 for the configured path.",
+    Reason.HTTP_ERROR: "The product returned an unexpected status.",
+    Reason.UNREACHABLE: "The product could not be reached.",
+    Reason.PROBE_ERROR: "The probe failed unexpectedly.",
+    Reason.RATE_LIMITED: "The product rate-limited the request. Try again later.",
+    Reason.NOT_IN_CATALOG: "That operation is not in the action catalog.",
+    Reason.PAYLOAD_REJECTED: "The submitted fields were rejected.",
+    Reason.DEPENDENCY_MISSING: "A required configuration value is missing.",
+}
+
+
+class UnsafeDetail(ValueError):
+    """Raised when a caller passes something that is not a configuration variable name."""
+
+
+def _permitted_names() -> frozenset[str]:
+    """Variable names the registry declares, or an empty set before task 4.3 fills it."""
+    try:
+        return registry.declared_env_names()
+    except Exception:
+        return frozenset()
+
+
+def _check_var(name: str) -> str:
+    """Admit a configuration variable NAME; reject anything that could carry a value.
+
+    While the registry is empty this falls back to the name shape, so the module is usable
+    now. Once the registry holds entries the membership test applies and the check tightens
+    with no edit here.
+    """
+    if not isinstance(name, str):
+        raise UnsafeDetail("check_vars takes variable names, got " + type(name).__name__)
+    permitted = _permitted_names()
+    if permitted:
+        if name not in permitted:
+            raise UnsafeDetail(
+                repr(name) + " is not a variable name declared in the registry; "
+                "safe_detail renders names, never values"
+            )
+        return name
+    if not _ENV_NAME.match(name):
+        raise UnsafeDetail(
+            repr(name) + " is not a valid environment variable name; "
+            "safe_detail renders names, never values"
+        )
+    return name
+
+
+def safe_detail(
+    reason: Reason,
+    *,
+    exception: BaseException | type[BaseException] | None = None,
+    http_status: int | None = None,
+    check_vars: Sequence[str] = (),
+) -> str:
+    """Build operator-facing failure text that cannot contain a secret or an origin.
+
+    There is deliberately no message parameter. reason selects a fixed sentence, exception
+    contributes only a type name, http_status only an integer, and check_vars only variable
+    names. Serves R8.2 and R8.3.
+    """
+    if not isinstance(reason, Reason):
+        raise UnsafeDetail("reason must be a Reason member, not free text")
+    parts = [_TEMPLATES[reason]]
+    if http_status is not None:
+        if isinstance(http_status, bool) or not isinstance(http_status, int):
+            raise UnsafeDetail("http_status must be an int")
+        parts.append("Status " + str(http_status) + ".")
+    if exception is not None:
+        kind = exception if isinstance(exception, type) else type(exception)
+        if not (isinstance(kind, type) and issubclass(kind, BaseException)):
+            raise UnsafeDetail("exception must be an exception or exception class")
+        parts.append("(" + kind.__name__ + ")")
+    names = sorted({_check_var(n) for n in check_vars})
+    if names:
+        parts.append("Check: " + ", ".join(names) + ".")
+    return " ".join(parts)
+
+
+def safe_http_exception(
+    status_code: int,
+    reason: Reason,
+    *,
+    exception: BaseException | type[BaseException] | None = None,
+    http_status: int | None = None,
+    check_vars: Sequence[str] = (),
+):
+    """An HTTPException whose detail came from safe_detail.
+
+    Exists so the HTTP path cannot format its own detail and sidestep the guarantee.
+    """
+    from fastapi import HTTPException
+
+    return HTTPException(
+        status_code=status_code,
+        detail=safe_detail(
+            reason,
+            exception=exception,
+            http_status=http_status,
+            check_vars=check_vars,
+        ),
+    )
+
+
+def _secret_values() -> tuple[str, ...]:
+    """Current values of every credential variable the registry declares.
+
+    Read per call rather than cached: the registry grows when task 4.3 lands, and a deployment
+    may rotate a credential without restarting. Longest first, so a value containing another
+    is redacted whole.
+    """
+    values = set()
+    try:
+        names = registry.secret_env_names()
+    except Exception:
+        names = frozenset()
+    for name in names:
+        value = os.environ.get(name) or ""
+        if len(value) >= _MIN_REDACTABLE:
+            values.add(value)
+    return tuple(sorted(values, key=len, reverse=True))
+
+
+_HEADER_VALUE = re.compile(
+    "(?i)(" + "|".join(re.escape(h) for h in sorted(SENSITIVE_HEADERS)) + ")"
+    r"(\s*[:=]\s*|\s+)"
+    r"(?:(bearer|basic|token|apikey)(\s+))?"
+    r"([^\s,;]+)"
+)
+
+
+def _mask_header(m: re.Match) -> str:
+    """Keep the header name and any auth scheme; redact the credential itself.
+
+    The scheme matters: without consuming it, a header like "Authorization: Bearer abc123"
+    would have its value group match only "Bearer" and leave the real token in the record.
+    The scheme is not a secret, so it stays, which keeps the line useful for debugging.
+    """
+    scheme = m.group(3) or ""
+    gap = m.group(4) or ""
+    return m.group(1) + m.group(2) + scheme + gap + REDACTED
+
+
+def scrub(text: str) -> str:
+    """Remove sensitive header values and declared credential values from text."""
+    if not text:
+        return text
+    cleaned = _HEADER_VALUE.sub(_mask_header, text)
+    for value in _secret_values():
+        if value in cleaned:
+            cleaned = cleaned.replace(value, REDACTED)
+    return cleaned
+
+
+class RedactingFilter(logging.Filter):
+    """Scrub credential values from every log record (R8.4).
+
+    A filter rather than a formatter, so it applies whichever handler emits the record.
+    Installed once in the application lifespan.
+
+    The record is rendered first and its args then cleared. Scrubbing msg and args separately
+    looks cheaper but corrupts the record: redacting a value that sits next to a %s can remove
+    the placeholder while leaving args populated, and the record then raises at emit time.
+    Rendering once also means a credential passed as an argument is scrubbed in context.
+
+    It never raises. A logging filter that throws destroys the ability to report anything at
+    all, which is worse than one unredacted line, so every step is guarded and the record
+    always passes.
+    """
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        try:
+            try:
+                rendered = record.getMessage()
+            except Exception:
+                rendered = str(record.msg)
+            record.msg = scrub(rendered)
+            record.args = ()
+        except Exception:
+            pass
+        return True

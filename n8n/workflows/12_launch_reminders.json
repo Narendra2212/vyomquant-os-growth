@@ -1,0 +1,132 @@
+{
+  "id": "nBjOfAfEgNlOiDpE",
+  "name": "12 Launch platforms reminder (weekly)",
+  "nodes": [
+    {
+      "id": "2b9185c5-dbf4-480e-8d1e-36c964c95fdd",
+      "name": "Monday 09:15",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        240,
+        300
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "15 9 * * 1"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "f279d679-d360-45dc-9f32-d7935d8e9904",
+      "name": "Next platforms",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        480,
+        300
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "={{$env.GROWTH_API_URL}}/launch/next",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "x-api-key",
+              "value": "={{$env.GROWTH_API_KEY}}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 300000
+        },
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "limit",
+              "value": "6"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "7b5d0c0b-e1bf-499b-a023-9292246d660f",
+      "name": "Format list",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        720,
+        300
+      ],
+      "parameters": {
+        "jsCode": "const items = $input.all().map(i => i.json).filter(x => x.slug);\nreturn [{json: {text: items.length ? '\ud83d\ude80 Launch tasks this week:\n' + items.map(x => `\u2022 ${x.name} (${x.category}) ${x.url}${x.needs ? ' \u2014 needs: ' + x.needs : ''}`).join('\n') : '\ud83d\ude80 Launch list complete'}}];"
+      }
+    },
+    {
+      "id": "fef67de4-89b6-4e12-828d-e26370d4ff30",
+      "name": "Send list",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        960,
+        300
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "=https://api.telegram.org/bot{{$env.TELEGRAM_BOT_TOKEN}}/sendMessage",
+        "options": {},
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({chat_id: $env.TELEGRAM_FOUNDER_CHAT_ID, text: $json.text + `\nTracker + copy kit: ${$env.GROWTH_PUBLIC_URL}/admin/launch`, disable_web_page_preview: true}) }}"
+      }
+    }
+  ],
+  "connections": {
+    "Monday 09:15": {
+      "main": [
+        [
+          {
+            "node": "Next platforms",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Next platforms": {
+      "main": [
+        [
+          {
+            "node": "Format list",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format list": {
+      "main": [
+        [
+          {
+            "node": "Send list",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Kolkata"
+  },
+  "active": false
+}

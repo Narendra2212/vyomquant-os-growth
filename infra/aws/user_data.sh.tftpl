@@ -1,0 +1,16 @@
+#!/bin/bash
+# First boot: install Docker + AWS CLI, then run the same deploy script used for every later release.
+set -euxo pipefail
+exec > /var/log/vq-bootstrap.log 2>&1
+export DEBIAN_FRONTEND=noninteractive
+apt-get update -y
+apt-get install -y unzip rsync python3 curl ca-certificates
+curl -fsSL https://get.docker.com | sh
+systemctl enable --now docker
+snap install aws-cli --classic || true
+export PATH=$PATH:/snap/bin
+mkdir -p /opt/vq
+aws s3 cp "s3://${bucket}/${release_key}" /tmp/bootstrap.zip --region ${region}
+unzip -q -o /tmp/bootstrap.zip -d /tmp/bootstrap
+install -m 755 "$(find /tmp/bootstrap -name remote_deploy.sh | head -1)" /opt/vq/remote_deploy.sh
+/opt/vq/remote_deploy.sh ${region} ${ssm_path} ${bucket} ${release_key}

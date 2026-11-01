@@ -1,0 +1,5 @@
+.terraform/
+.build/
+terraform.tfstate*
+terraform.tfvars
+.terraform.lock.hcl

@@ -1,0 +1,41 @@
+---
+inclusion: always
+---
+# VyomQuant Growth OS: project rules
+
+This repo is the business-automation system for VyomQuant (an algorithmic crypto trading SaaS):
+creator discovery + outreach, a zero-upfront creator revenue-share program (20-40%), a user referral
+program, lifecycle emails, multi-platform content, launch-platform tracking and partnerships.
+
+Architecture: n8n (schedules/integrations only) → growth-api (FastAPI, all business logic) →
+PostgreSQL. Claude API drafts and scores. Every outbound message passes `compliance.check()` and
+human approval at `/approvals`.
+
+## Non-negotiable rules
+- Admin pages require a signed-in user with the right role (`require_role` in `auth.py`). Never add an admin page
+  or form handler without a role dependency, and never weaken password hashing, throttling or the same-origin check.
+- Never bypass, weaken or skip the compliance gate (`growth_api/app/compliance.py`) or the approval step.
+- Never add claims about VyomQuant that are not in `growth_api/app/data/product_facts.json`.
+  Never add any profit, return or win-rate claim anywhere.
+- Money logic (`affiliates.py`, `referrals.py`) changes require new or updated tests in `tests/` covering
+  the change, including refunds and duplicates.
+- Never print, log, echo or commit secrets or `.env`. Never read values back from SSM SecureString
+  parameters into chat output.
+- Schema changes go in a new numbered, idempotent file in `growth_api/app/sql/`; never edit an applied file's
+  meaning, and never rely on docker-entrypoint init scripts (they only run on an empty volume).
+- After editing `scripts/build_workflows.py`, regenerate with `python scripts/build_workflows.py`.
+- Run the test suite before declaring any task done:
+  `docker run -d --rm --name vqpg -e POSTGRES_USER=growth -e POSTGRES_PASSWORD=growth -e POSTGRES_DB=vqtest -p 5433:5432 postgres:16`
+  then `GROWTH_DB_URL=postgresql://growth:growth@127.0.0.1:5433/vqtest pytest tests/ -q` (bash), or in Windows PowerShell:
+  `$env:GROWTH_DB_URL='postgresql://growth:growth@127.0.0.1:5433/vqtest'; pytest tests/ -q`. Tables are created by the tests.
+  Scope to `tests/`: a bare `pytest -q` walks the vendored product trees and
+  dies with 37 collection errors after about 19 minutes.
+  Use 127.0.0.1, not localhost: a separate Windows PostgreSQL may already hold port 5432.
+  If Docker is unavailable, PostgreSQL inside WSL works, started with
+  `wsl -d Ubuntu-24.04 -u root -- systemctl start postgresql`, and the distro must
+  stay alive for the whole run.
+  If a run is interrupted, recreate the database first:
+  `dropdb vqtest && createdb -O growth vqtest`.
+  Install deps first: `pip install -r growth_api/requirements.txt pytest httpx hypothesis`.
+  Test-only deps (`pytest`, `httpx`, `hypothesis`) stay on this line and out of `growth_api/requirements.txt`,
+  which the Dockerfile installs into the runtime image.

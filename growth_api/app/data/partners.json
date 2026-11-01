@@ -1,0 +1,107 @@
+[
+ {
+  "slug": "delta-exchange",
+  "name": "Delta Exchange India",
+  "url": "https://www.delta.exchange",
+  "type": "exchange",
+  "angle": "API/broker partnership, co-marketing; also runs its own Algo Marketplace (competitor + channel)"
+ },
+ {
+  "slug": "coindcx",
+  "name": "CoinDCX",
+  "url": "https://coindcx.com",
+  "type": "exchange",
+  "angle": "API partner / affiliate program, co-marketing to futures traders"
+ },
+ {
+  "slug": "pi42",
+  "name": "Pi42",
+  "url": "https://pi42.com",
+  "type": "exchange",
+  "angle": "Derivatives-focused; API partner + co-marketing"
+ },
+ {
+  "slug": "coinswitch",
+  "name": "CoinSwitch PRO",
+  "url": "https://coinswitch.co",
+  "type": "exchange",
+  "angle": "API trading partner"
+ },
+ {
+  "slug": "mudrex",
+  "name": "Mudrex",
+  "url": "https://mudrex.com",
+  "type": "exchange",
+  "angle": "Futures API partner"
+ },
+ {
+  "slug": "bybit",
+  "name": "Bybit (broker program)",
+  "url": "https://www.bybit.com",
+  "type": "exchange",
+  "angle": "Broker/affiliate revenue share on users who connect via VyomQuant"
+ },
+ {
+  "slug": "binance",
+  "name": "Binance (broker / link program)",
+  "url": "https://www.binance.com",
+  "type": "exchange",
+  "angle": "Broker revenue share; check availability for Indian users"
+ },
+ {
+  "slug": "okx",
+  "name": "OKX (broker program)",
+  "url": "https://www.okx.com",
+  "type": "exchange",
+  "angle": "Broker revenue share"
+ },
+ {
+  "slug": "koinx",
+  "name": "KoinX",
+  "url": "https://www.koinx.com",
+  "type": "tool",
+  "angle": "Crypto tax tool: integration/co-content on TDS + 30% tax"
+ },
+ {
+  "slug": "algotest",
+  "name": "AlgoTest",
+  "url": "https://algotest.in",
+  "type": "platform",
+  "angle": "Competitor; watch only, don't pitch"
+ },
+ {
+  "slug": "coingape",
+  "name": "CoinGape",
+  "url": "https://coingape.com",
+  "type": "media",
+  "angle": "India-founded crypto media: guest articles / sponsored later"
+ },
+ {
+  "slug": "coinpedia",
+  "name": "Coinpedia",
+  "url": "https://coinpedia.org",
+  "type": "media",
+  "angle": "Crypto media: guest articles / PR"
+ },
+ {
+  "slug": "tradingview-brokers",
+  "name": "TradingView",
+  "url": "https://www.tradingview.com",
+  "type": "platform",
+  "angle": "Webhook integration story; publish scripts; later broker integration"
+ },
+ {
+  "slug": "ccxt",
+  "name": "CCXT (open-source exchange library)",
+  "url": "https://github.com/ccxt/ccxt",
+  "type": "community",
+  "angle": "Your 110+ exchange support runs on CCXT: sponsor/contribute, get listed among projects using it, dev credibility"
+ },
+ {
+  "slug": "vectorbt",
+  "name": "VectorBT",
+  "url": "https://github.com/polakowo/vectorbt",
+  "type": "community",
+  "angle": "Built on VectorBT: tutorials, contributions, showcase listing"
+ }
+]
