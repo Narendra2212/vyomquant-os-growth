@@ -198,7 +198,7 @@ def unsubscribe(e: str, t: str):
     return "You're unsubscribed. You won't hear from us again."
 
 
-# ---------------- 5. Product events â†’ lifecycle nudges ----------------
+# ---------------- 5. Product events → lifecycle nudges ----------------
 
 @app.post("/events")
 async def product_event(request: Request, x_signature: str = Header(default="")):

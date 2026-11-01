@@ -221,7 +221,7 @@ def integrations_page() -> str:
             '<div class="card"><div class="row" style="justify-content:space-between">'
             f'<h2 style="margin:0">{esc(row["name"])}</h2><span class="pill {style}">{esc(status)}</span></div>'
             f'<p class="muted">{esc(row["detail"])}</p>'
-            f'<p class="muted">HTTP status: {esc(row["http_status"] if row["http_status"] is not None else "â€”")}</p>'
+            f'<p class="muted">HTTP status: {esc(row["http_status"] if row["http_status"] is not None else "—")}</p>'
             f'<form method="post" action="/integrations/{esc(row["key"])}/test"><button class="ghost">Test connection</button></form></div>'
         )
     body = (
@@ -271,7 +271,7 @@ def integrations_page() -> str:
         });
       }
       async function loadCatalog() {
-        state.textContent = "Loading actionsâ€¦";
+        state.textContent = "Loading actions…";
         try {
           const response = await fetch("/integrations/actions", {
             headers: { "Accept": "application/json" },
@@ -306,7 +306,7 @@ def integrations_page() -> str:
           }
         } catch (error) { state.textContent = "Invalid JSON: " + error.message; return; }
         const isRead = a.startsWith("list_");
-        state.textContent = "Running " + p + " / " + a + "â€¦";
+        state.textContent = "Running " + p + " / " + a + "…";
         result.textContent = "";
         try {
           const response = await fetch("/integrations/" + encodeURIComponent(p) +
