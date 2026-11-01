@@ -60,6 +60,9 @@ def login(request: Request, login: str = Form(...), password: str = Form(...), n
 
 @router.post("/logout")
 def logout(request: Request):
+    signed_in = auth.session_user(request)
+    if signed_in:
+        audit("logout", signed_in["email"], user=signed_in)   # R12.1
     auth.end_session(request)
     resp = RedirectResponse("/login", status_code=303)
     resp.delete_cookie(auth.SESSION_COOKIE, path="/")

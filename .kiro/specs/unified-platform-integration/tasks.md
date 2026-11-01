@@ -92,15 +92,15 @@ rather than guessing.
       `tests/test_integration_actions.py` and every existing import keep working unchanged
     - _Requirements: 6.2_
 
-  - [~]* 3.3 Write the catalog compliance guard test
+  - [x]* 3.3 Write the catalog compliance guard test
     - Assert `catalog_violations() == []`, and assert every member of `WRITE_KEYS` is a record-creation or
       draft-creation action
     - Encode the task 1.1 decision: either the renamed key, the recorded exemption list, or the widened rule
     - _Requirements: 6.7, 7.7_
 
-- [ ] 4. Build the product registry, test first
+- [x] 4. Build the product registry, test first
 
-  - [~]* 4.1 Write `tests/test_prop_registry_validation.py`
+  - [x]* 4.1 Write `tests/test_prop_registry_validation.py`
     - **Property 4: Registry keys unique and every entry satisfies its tier's field set**
     - Generate lists of entries with `st.lists(st.builds(...))`, `st.text` for keys so duplicates are
       reachable, `st.sampled_from` for the tier, and dictionaries with required keys deliberately dropped
@@ -125,7 +125,7 @@ rather than guessing.
     - Return entries in canonical sort order
     - _Requirements: 1.2, 1.3, 1.4, 1.5, 1.8, 1.9, 13.2, 13.3, 13.7_
 
-  - [~] 4.3 Author the nineteen registry entries and the lookup helpers
+  - [x] 4.3 Author the nineteen registry entries and the lookup helpers
     - Six `Tier_Native` (Postmill, Twenty, Chatwoot, listmonk, Mautic, n8n), one `Tier_Linked` (PostHog),
       twelve `Tier_Declared`; versions copied verbatim from `docs/pinned-versions.md` produced by task 2.2
     - Record the `Overlap_Group` memberships exactly: `error_tracking` for Sentry and GlitchTip,
@@ -136,16 +136,16 @@ rather than guessing.
       `secret_env_names()`
     - _Requirements: 1.1, 1.2, 1.6, 1.7, 10.6, 13.5, 13.6_
 
-  - [ ]* 4.4 Write the registry import-purity and startup-failure tests
+  - [x]* 4.4 Write the registry import-purity and startup-failure tests
     - Importing `registry.py` opens no database connection and performs no socket operation
     - A duplicate key and a tier-required field omission each raise `RegistryError` at import, so the app
       fails startup instead of serving a partially rendered sidebar
     - _Requirements: 1.10, 9.8, 13.8_
 
-- [~] 5. Checkpoint — catalog and registry
+- [x] 5. Checkpoint — catalog and registry
   - Ensure all tests pass, ask the user if questions arise.
 
-- [ ] 6. Add the non-disclosure layer
+- [x] 6. Add the non-disclosure layer
 
   - [x] 6.1 Implement `growth_api/app/safe.py`
     - `safe_detail` accepting exactly three input kinds — an exception type name, a product HTTP status code,
@@ -157,16 +157,16 @@ rather than guessing.
       `X-N8N-API-KEY` from log records
     - _Requirements: 8.2, 8.3, 8.4_
 
-  - [ ]* 6.2 Write unit tests for `safe.py`
+  - [x]* 6.2 Write unit tests for `safe.py`
     - `safe_detail` rejects a URL, a response body and an environment value; accepts a variable name from
       `registry.declared_env_names()`
     - `RedactingFilter` removes each of the three header values from a record while leaving the rest of the
       message intact
     - _Requirements: 8.2, 8.3, 8.4_
 
-- [ ] 7. Change the integration layer
+- [x] 7. Change the integration layer
 
-  - [~] 7.1 Derive `CONNECTORS` from the registry and add the transport seam
+  - [x] 7.1 Derive `CONNECTORS` from the registry and add the transport seam
     - Build `CONNECTORS` from `REGISTRY` so a product is addressed through the registry's `base_env` origin
       rather than a hand-maintained table
     - Add the injectable `_build_opener` seam as the single way the probe and action paths reach the network,
@@ -175,13 +175,13 @@ rather than guessing.
       keep `Action_Timeout` and `Response_Read_Cap` enforced
     - _Requirements: 4.11, 6.8, 11.2_
 
-  - [~] 7.2 Rename `status="error"` to `status="probe_error"` at all four sites
+  - [x] 7.2 Rename `status="error"` to `status="probe_error"` at all four sites
     - The `_probe` catch-all branch, `integration_status()`, the status-pill rendering on the integrations
       page, and any test asserting on `"error"`
     - Check the pill mapping last: a missing mapping renders an unstyled pill rather than failing a test
     - _Requirements: 4.10_
 
-  - [~] 7.3 Implement the action failure-to-status mapping
+  - [x] 7.3 Implement the action failure-to-status mapping
     - 404 for a provider/action pair absent from the catalog; 422 naming the accepted fields for a field
       outside the allow-list, for a missing or empty required field, and for a payload submitted to a
       read-only action (today's 405 becomes 422); 424 naming the missing variable for a missing service
@@ -191,7 +191,7 @@ rather than guessing.
     - Route every detail string through `safe_detail` / `safe_http_exception`
     - _Requirements: 6.3, 6.4, 6.5, 6.6, 6.9, 6.10, 6.11, 6.12_
 
-  - [~] 7.4 Write audit rows for product write actions
+  - [x] 7.4 Write audit rows for product write actions
     - On completion, record the acting user identifier, the provider, the action name and the resulting HTTP
       status; on failure, record the provider, the action name and the failure status code
     - Use the existing `(actor, action, target, detail, created_at)` row shape with the product key in
@@ -199,7 +199,7 @@ rather than guessing.
     - Keep `require_role` at minimum role `admin` on every product action endpoint
     - _Requirements: 6.13, 6.14, 12.1, 12.2, 12.6_
 
-  - [ ]* 7.5 Write `tests/test_prop_action_payloads.py`
+  - [x]* 7.5 Write `tests/test_prop_action_payloads.py`
     - **Property 11: Action payload validation rejects everything outside the allow-list**
     - Generate a catalog `(provider, action)` pair plus a payload built from the action's allowed fields with
       extra keys, wrong types and empty required values; bind a stub opener through `_build_opener`
@@ -208,16 +208,16 @@ rather than guessing.
     - **Validates: Requirements 6.2, 6.3, 6.4, 6.5, 6.12**
     - _Requirements: 6.2, 6.3, 6.4, 6.5, 6.12_
 
-  - [ ]* 7.6 Write `tests/test_prop_postmill_draft.py`
+  - [x]* 7.6 Write `tests/test_prop_postmill_draft.py`
     - **Property 12: Postmill creation always produces a draft**
     - Generate Postmill payloads with status drawn from `["draft", "published", "live", None]` plus free text
       for the other fields; assert the serialised payload always carries `status == "draft"`
     - **Validates: Requirements 6.6**
     - _Requirements: 6.6_
 
-- [ ] 8. Build the readiness layer, test first
+- [x] 8. Build the readiness layer, test first
 
-  - [ ]* 8.1 Write `tests/test_prop_readiness_states.py`
+  - [x]* 8.1 Write `tests/test_prop_readiness_states.py`
     - **Property 6: Readiness never reports connected without a successful authenticated probe**
     - Generate a connector configuration (base URL string, probe path string, credential presence flag) and a
       transport outcome from `{2xx, 401, 403, 404, other 4xx, 5xx, timeout, transport error, unexpected
@@ -227,7 +227,7 @@ rather than guessing.
     - **Validates: Requirements 4.1, 4.2, 4.3, 4.4, 4.5, 4.6, 4.7, 4.8, 4.9, 4.10**
     - _Requirements: 4.1, 4.2, 4.3, 4.4, 4.5, 4.6, 4.7, 4.8, 4.9, 4.10_
 
-  - [~] 8.2 Implement the `Readiness` record and the state derivation
+  - [x] 8.2 Implement the `Readiness` record and the state derivation
     - `growth_api/app/readiness.py`: the frozen `Readiness` dataclass with `key`, `state`, `http_status`,
       `detail`, `checked_at` on the monotonic clock, and `age_seconds` computed on read
     - Derive the eight states in the design's evaluation order so a misconfigured product generates no
@@ -238,7 +238,7 @@ rather than guessing.
       `safe_detail`; apply `Probe_Timeout` of 4 s
     - _Requirements: 4.1, 4.2, 4.3, 4.4, 4.5, 4.6, 4.7, 4.8, 4.9, 4.10, 4.11, 11.5_
 
-  - [ ]* 8.3 Write `tests/test_prop_readiness_cache.py`
+  - [x]* 8.3 Write `tests/test_prop_readiness_cache.py`
     - **Property 8: Readiness staleness bounded and the sidebar makes no network call**
     - Generate inter-arrival gaps with `st.lists(st.integers(min_value=0, max_value=300))`, a connector key
       and an explicit-refresh flag; inject a controllable monotonic clock and a call-counting stub opener
@@ -248,7 +248,7 @@ rather than guessing.
     - **Validates: Requirements 4.12, 4.13, 4.14, 2.9**
     - _Requirements: 2.9, 4.12, 4.13, 4.14_
 
-  - [~] 8.4 Implement the cache and the refresh orchestration
+  - [x] 8.4 Implement the cache and the refresh orchestration
     - A module-level `dict[str, Readiness]` guarded by a lock, with `Staleness_Bound = 60`
     - `get_cached` serving the stored record and never probing; `get_or_refresh` probing only past the bound;
       `refresh_one` replacing one key's record; `refresh_all` probing the `PROBEABLE` entries concurrently
@@ -256,19 +256,19 @@ rather than guessing.
     - Serve every state with its age in whole seconds
     - _Requirements: 4.12, 4.13, 4.14, 4.15, 12.7_
 
-  - [~] 8.5 Add probe logging and the readiness-transition audit row
+  - [x] 8.5 Add probe logging and the readiness-transition audit row
     - One log record per probe carrying the `Registry_Key`, the resulting state, the product HTTP status and
       the probe duration in milliseconds, with no credential or origin value in the record
     - An `audit_log` row when a key's state changes from `connected` to any other value, recording the key,
       the previous state and the new state in the existing row shape
     - _Requirements: 9.7, 12.1, 12.2, 12.5_
 
-- [~] 9. Checkpoint — readiness and action layer
+- [x] 9. Checkpoint — readiness and action layer
   - Ensure all tests pass, ask the user if questions arise.
 
-- [ ] 10. Build the sidebar derivation in `nav.py`
+- [x] 10. Build the sidebar derivation in `nav.py`
 
-  - [~] 10.1 Implement the navigation records
+  - [x] 10.1 Implement the navigation records
     - `growth_api/app/nav.py`: the frozen `PageEntry`, `NavItem` and `NavGroup` dataclasses, with
       `href = None` on a `Tier_Declared` item so it can never render as a link
     - `FIRST_PARTY` with the eleven records — the eight `Legacy_Nav` pages and the three
@@ -277,7 +277,7 @@ rather than guessing.
       against the registry's `(1, 0, tier_rank, label.casefold(), key)`
     - _Requirements: 2.1, 2.10, 3.1_
 
-  - [~] 10.2 Implement `build_nav`, `pending_drafts` and `sidebar_marker`
+  - [x] 10.2 Implement `build_nav`, `pending_drafts` and `sidebar_marker`
     - The seven-step pipeline: candidates from `FIRST_PARTY` plus the registry; role filter on
       `ROLE_RANK[role] >= ROLE_RANK[min_role]` using `entry.sidebar_min_role` for products; bucket by group
       and emit in `GROUP_ORDER`, omitting an empty bucket; sort within a bucket by the total sort key; mark
@@ -290,9 +290,9 @@ rather than guessing.
     - Keep the function pure and free of outbound HTTP
     - _Requirements: 2.1, 2.2, 2.3, 2.5, 2.6, 2.7, 2.8, 2.9, 3.2, 9.1, 9.4, 12.7, 13.1_
 
-- [ ] 11. Carry the request path and nav cookie into the renderer
+- [x] 11. Carry the request path and nav cookie into the renderer
 
-  - [~] 11.1 Add the request context to `auth.py`
+  - [x] 11.1 Add the request context to `auth.py`
     - Add the frozen `RequestCtx(path, nav_collapsed)` and the `REQUEST_CTX` contextvar, and set it on one
       added line in `require_role`'s dependency, after the existing `CURRENT_USER.set(user)`
     - Add `_nav_collapsed`, which intersects the `vq_nav` cookie with `GROUP_ORDER` so no
@@ -301,14 +301,14 @@ rather than guessing.
       check, the rank comparison, the scrypt parameters and the login throttling limits stay as they are
     - _Requirements: 2.7, 5.1, 5.2, 5.5, 5.6, 5.7, 5.8, 5.9, 5.10_
 
-  - [ ]* 11.2 Write tests for the request context and the unchanged guard
+  - [x]* 11.2 Write tests for the request context and the unchanged guard
     - A cookie value outside `GROUP_ORDER` is ignored; an unauthenticated GET still gets 303 to `/login`
       carrying `next`, an unauthenticated non-GET still gets 401, and an under-ranked session still gets 403
     - _Requirements: 5.7, 5.8, 5.9, 5.10_
 
-- [ ] 12. Render the sidebar from `ui.py`
+- [x] 12. Render the sidebar from `ui.py`
 
-  - [~] 12.1 Replace the top nav with the sidebar shell
+  - [x] 12.1 Replace the top nav with the sidebar shell
     - Delete `NAV`; keep `admin_page(title, body, active="", pending=None)`'s signature byte-identical so the
       twelve existing call sites stay untouched
     - Render the groups returned by `nav.build_nav`, reading the path and collapse set from `REQUEST_CTX`,
@@ -320,7 +320,7 @@ rather than guessing.
     - HTML-escape every label, group name, marker and href taken from the registry
     - _Requirements: 2.1, 2.2, 2.7, 2.8, 2.10, 2.12, 2.13, 3.2, 13.1_
 
-  - [~] 12.2 Add the sidebar styles and the disclosure controls
+  - [x] 12.2 Add the sidebar styles and the disclosure controls
     - Extend `STYLE` with the sidebar grid, the sticky column, the group `<details>`/`<summary>` rules, the
       active-item rules and the `.whoami` block
     - Add the `@media (max-width:899px)` rules that collapse the sidebar behind a control labelled `Menu`,
@@ -330,7 +330,7 @@ rather than guessing.
       that decision drops persistence, omit the listener and keep collapse client-side
     - _Requirements: 2.2, 2.11_
 
-  - [ ]* 12.3 Write `tests/test_prop_nav_regression.py`
+  - [x]* 12.3 Write `tests/test_prop_nav_regression.py`
     - **Property 2: No navigation regression against Legacy_Nav**
     - Generate a role and a valid registry; assert `legacy_hrefs_for(role)` is a subset of
       `rendered_hrefs_for(role)`, every shared href keeps its `Legacy_Nav` label, and the rendered entry
@@ -338,7 +338,7 @@ rather than guessing.
     - **Validates: Requirements 2.4, 2.5, 2.6**
     - _Requirements: 2.4, 2.5, 2.6_
 
-  - [ ]* 12.4 Write `tests/test_prop_sidebar_roles.py`
+  - [x]* 12.4 Write `tests/test_prop_sidebar_roles.py`
     - **Property 1: Sidebar entries are a subset of what the role permits**
     - Generate a valid registry, a role from `{viewer, editor, admin, owner}` and a request path; assert
       `Role_Rank[role] >= Role_Rank[entry.min_role]` for every rendered entry, and that an `owner` sees all
@@ -346,7 +346,7 @@ rather than guessing.
     - **Validates: Requirements 2.3, 2.5, 2.6, 5.3**
     - _Requirements: 2.3, 2.5, 2.6, 5.3_
 
-  - [ ]* 12.5 Write `tests/test_prop_sidebar_determinism.py`
+  - [x]* 12.5 Write `tests/test_prop_sidebar_determinism.py`
     - **Property 13: Sidebar rendering is order-independent and idempotent**
     - Generate permutations of the registry entry list and a role; assert the rendered set of
       `(group, label, href)` triples is identical across permutations, that within-group order is independent
@@ -354,7 +354,7 @@ rather than guessing.
     - **Validates: Requirements 2.1, 2.2**
     - _Requirements: 2.1, 2.2_
 
-  - [ ]* 12.6 Write `tests/test_prop_label_escaping.py`
+  - [x]* 12.6 Write `tests/test_prop_label_escaping.py`
     - **Property 10: Label escaping round trip**
     - Generate labels, group names and backlog reasons over an alphabet seeded with `<`, `>`, `&`, `"`, `'`
       and non-ASCII code points; assert that parsing the rendered sidebar and reading the entry's text
@@ -363,18 +363,18 @@ rather than guessing.
     - **Validates: Requirements 2.12**
     - _Requirements: 2.12_
 
-  - [ ]* 12.7 Write the first-party page smoke test
+  - [x]* 12.7 Write the first-party page smoke test
     - Assert each of the twelve `admin_page` call sites still renders 200 with its existing `active` key for a
       sufficiently ranked session, and that `/admin`, `/approvals`, `/admin/studio`, `/admin/manual`,
       `/admin/affiliates`, `/admin/launch` and `/admin/team` serve 200 while every entry is `not_configured`
     - _Requirements: 2.13, 9.4_
 
-- [~] 13. Checkpoint — sidebar and first-party pages
+- [x] 13. Checkpoint — sidebar and first-party pages
   - Ensure all tests pass, ask the user if questions arise.
 
-- [ ] 14. Add the product pages and the hand-off route
+- [x] 14. Add the product pages and the hand-off route
 
-  - [~] 14.1 Implement `GET /admin/products/{key}`
+  - [x] 14.1 Implement `GET /admin/products/{key}`
     - `growth_api/app/products.py`, guarded by `require_role` at the entry's recorded minimum role with the
       decorator floor at `admin` plus the in-handler exact check
     - `Tier_Native`: render the entry's registered read actions through the `Action_Runner` into the Growth OS
@@ -384,7 +384,7 @@ rather than guessing.
     - `Tier_Declared` and an unknown key return 404 from both product routes
     - _Requirements: 3.3, 3.4, 3.5, 3.6, 3.7, 3.8, 5.3, 6.1, 9.6, 12.7_
 
-  - [~] 14.2 Implement `GET /go/{key}`
+  - [x] 14.2 Implement `GET /go/{key}`
     - `require_role`-guarded at the entry's minimum role; look the origin up server-side and answer 302 to
       the configured origin joined with `handoff_path`, forwarding no credential and no Growth OS session
       token
@@ -392,15 +392,15 @@ rather than guessing.
       unknown key
     - _Requirements: 3.4, 3.5, 3.7, 3.8, 5.3, 5.4_
 
-  - [ ]* 14.3 Write the degradation example test
+  - [x]* 14.3 Write the degradation example test
     - A `Tier_Native` page whose product cannot be reached renders the page shell, the failure reason in
       plain language and the configuration variable names to check, and answers within 12 seconds
     - Every other rendered sidebar entry stays usable while one entry is not `connected`
     - _Requirements: 9.1, 9.2, 9.3_
 
-- [ ] 15. Add the readiness page and the refresh endpoints
+- [x] 15. Add the readiness page and the refresh endpoints
 
-  - [~] 15.1 Implement the readiness page
+  - [x] 15.1 Implement the readiness page
     - Admin-guarded; one row per `PROBEABLE` entry carrying the state, the age in whole seconds and a
       `safe_detail` detail string, served from `get_or_refresh`
     - Render the aggregate summary: the count configured and the count `connected` out of the total
@@ -411,16 +411,16 @@ rather than guessing.
     - Import `ui.admin_page` inside the handler so the module import graph stays acyclic
     - _Requirements: 4.16, 9.5, 12.4, 12.7_
 
-  - [~] 15.2 Implement the refresh endpoints
+  - [x] 15.2 Implement the refresh endpoints
     - A per-product `Test connection` handler calling `refresh_one` and replacing that key's cached record,
       and a full-refresh handler calling `refresh_all`
     - Both guarded by `require_role` at minimum role `admin`, both subject to the same-origin check on the
       non-GET path
     - _Requirements: 4.14, 4.15, 4.16, 5.3, 5.7_
 
-- [ ] 16. Wire the application together
+- [x] 16. Wire the application together
 
-  - [~] 16.1 Update `main.py`
+  - [x] 16.1 Update `main.py`
     - Include `readiness.router` and `products.router`
     - Install `RedactingFilter` on the root logger in `lifespan`
     - Add the missing-draft 404 guard in `decide`
@@ -428,11 +428,11 @@ rather than guessing.
       running through `growth_api/app/migrate.py` at startup under advisory lock `727274`
     - _Requirements: 8.4, 11.6, 11.7, 11.8_
 
-  - [ ]* 16.2 Write the `/health` smoke test
+  - [x]* 16.2 Write the `/health` smoke test
     - `GET /health` returns 200 and the stub opener records zero calls
     - _Requirements: 11.8_
 
-  - [ ]* 16.3 Write `tests/test_prop_registry_routes.py`
+  - [x]* 16.3 Write `tests/test_prop_registry_routes.py`
     - **Property 3: Registry to route consistency**
     - Generate a valid registry, a role and a signed-in session; assert every rendered href resolves to a
       route in the app route table and returns a status in `{200, 303}` and never 404, that a session below a
@@ -440,7 +440,7 @@ rather than guessing.
     - **Validates: Requirements 2.1, 3.3, 3.5, 3.7, 5.8, 5.9, 5.10**
     - _Requirements: 2.1, 3.3, 3.5, 3.7, 5.8, 5.9, 5.10_
 
-  - [ ]* 16.4 Write `tests/test_prop_compliance_gate.py`
+  - [x]* 16.4 Write `tests/test_prop_compliance_gate.py`
     - **Property 5: No outbound send bypasses the compliance gate**
     - Generate bodies mixing safe phrases with phrases matching every `BLOCK_PATTERNS` and `WARN_PATTERNS`
       rule, a channel from the known set and a draft kind
@@ -450,7 +450,7 @@ rather than guessing.
     - **Validates: Requirements 7.1, 7.2, 7.3, 7.4, 7.5, 7.6, 7.7, 7.8**
     - _Requirements: 7.1, 7.2, 7.3, 7.4, 7.5, 7.6, 7.7, 7.8_
 
-  - [ ]* 16.5 Write `tests/test_prop_secret_leakage.py`
+  - [x]* 16.5 Write `tests/test_prop_secret_leakage.py`
     - **Property 7: Secrets and configured base URLs never reach rendered output**
     - Generate high-entropy credential values and base URL hosts bound to the connector environment
       variables; render the readiness page, every `Tier_Native` product page and each error response, and
@@ -460,7 +460,7 @@ rather than guessing.
     - **Validates: Requirements 8.2, 8.3, 8.4, 3.8**
     - _Requirements: 3.8, 8.2, 8.3, 8.4_
 
-  - [ ]* 16.6 Write `tests/test_prop_migrations_idempotent.py`
+  - [x]* 16.6 Write `tests/test_prop_migrations_idempotent.py`
     - **Property 9: New migrations are idempotent**
     - Generate a repeat count of 1 to 3 and a shuffled order over migrations numbered 005 and higher; this
       feature adds none, so the generated set is empty and the property reduces to asserting that
@@ -469,25 +469,25 @@ rather than guessing.
     - **Validates: Requirements 10.9, 10.10, 11.6**
     - _Requirements: 10.9, 10.10, 11.6_
 
-  - [ ]* 16.7 Write the audit row example tests
+  - [x]* 16.7 Write the audit row example tests
     - One example each for sign-in, sign-out and a role change, asserting the `audit_log` row records the
       acting user identifier, the action name, the target, a detail string and a timestamp
     - Assert `/admin/activity` serves users at rank `admin` or above
     - _Requirements: 12.1, 12.2, 12.3_
 
-- [~] 17. Checkpoint — full application
+- [x] 17. Checkpoint — full application
   - Ensure all tests pass, ask the user if questions arise.
 
-- [ ] 18. Repository hygiene — version capture is a hard predecessor
+- [x] 18. Repository hygiene — version capture is a hard predecessor
 
-  - [~] 18.1 Rewrite `.gitignore` to the final pattern set
+  - [x] 18.1 Rewrite `.gitignore` to the final pattern set
     - `.env`, `.venv/`, `node_modules/`, `__pycache__/`, `.pytest_cache/`, `backups/`, `*.bak`, plus one line
       per vendored directory for all eighteen trees
     - Remove the duplicate `backups/` entry so every pattern appears exactly once
     - Requires tasks 2.2 and 4.3 to be complete: the versions must already be captured and committed
     - _Requirements: 8.6, 10.1, 10.2, 10.3_
 
-  - [~] 18.2 **[CONFIRMATION GATE — DO NOT DELETE]** Present the `.bak` removal for approval
+  - [x] 18.2 **[CONFIRMATION GATE — DO NOT DELETE]** Present the `.bak` removal for approval
     - List all thirteen files by path: the four at the repository root
       (`.env.example.pre_unified_connectors_20261028_012041.bak`,
       `.env.integration.example.pre_auth_patch_20261027_233657.bak`,
@@ -503,7 +503,7 @@ rather than guessing.
       initiative. The `*.bak` ignore rule stops new ones being committed and removes none of these
     - _Requirements: 10.4, 10.5_
 
-  - [~] 18.3 **[CONFIRMATION GATE — DO NOT DELETE]** Present the nested tree removal and the untracking commands
+  - [x] 18.3 **[CONFIRMATION GATE — DO NOT DELETE]** Present the nested tree removal and the untracking commands
     - Present the removal of the nested duplicate `vq-growth/` directory so exactly one Growth OS source
       tree remains, rooted at `growth_api/`, and wait for explicit approval
     - Present `git rm -r --cached <dir>` for every vendored tree already in the git index, paired with its
@@ -513,16 +513,16 @@ rather than guessing.
       so a deletion is unrecoverable here
     - _Requirements: 10.1, 10.5, 10.8_
 
-  - [ ]* 18.4 Write the repository-state test
+  - [x]* 18.4 Write the repository-state test
     - One test covering the `.gitignore` pattern set with each pattern appearing exactly once, the absence of
       any file whose name ends in `.bak`, the absence of a nested duplicate source tree, and a
       `git status --porcelain` run reporting no untracked path inside a vendored tree, `.venv` or
       `node_modules`
     - _Requirements: 10.1, 10.2, 10.3, 10.4, 10.5, 10.8_
 
-- [ ] 19. Documentation and the environment example
+- [x] 19. Documentation and the environment example
 
-  - [~] 19.1 Add the products table, the re-obtain instructions and the scope sentence to `README.md`
+  - [x] 19.1 Add the products table, the re-obtain instructions and the scope sentence to `README.md`
     - One row per registry entry — label, upstream URL, pinned version — generated from `registry.py` rather
       than typed, so drift is a test failure; Chatwoot's row states plainly that no local copy exists
     - The `git clone` / `git checkout <pinned-version>` command shape for recovering a removed tree
@@ -530,7 +530,7 @@ rather than guessing.
       install them
     - _Requirements: 10.7, 11.3_
 
-  - [~] 19.2 Add the heavy-products memory table to `README.md`
+  - [x] 19.2 Add the heavy-products memory table to `README.md`
     - One row each for PostHog, Sentry, Temporal, Metabase and Windmill carrying the minimum memory figure,
       the upstream documentation URL it was transcribed from, and nothing else
     - Open the cited page and copy what it states; where a page states no minimum, write
@@ -538,28 +538,28 @@ rather than guessing.
     - State that each of those five needs a separately sized host rather than a slot on the Growth OS box
     - _Requirements: 11.4_
 
-  - [~] 19.3 Add the onboarding and secret-handling documentation to `README.md`
+  - [x] 19.3 Add the onboarding and secret-handling documentation to `README.md`
     - The onboarding steps for one product: the `RegistryEntry` fields, the environment variable names to add
       to `.env.example`, the default probe path, the `Product_Action_Catalog` entries, and the tests to add
     - The AWS SSM parameter paths, each credential parameter marked type `SecureString`, and instructions for
       setting values without printing any stored value back to a terminal or a transcript
     - _Requirements: 8.7, 8.8, 13.4_
 
-  - [~] 19.4 Regenerate `.env.example` from the registry
+  - [x] 19.4 Regenerate `.env.example` from the registry
     - One placeholder line per name returned by `registry.declared_env_names()`, every credential placeholder
       empty or clearly marked
     - For each product supporting scoped credentials, document the least-privilege scope its registered action
       set requires
     - _Requirements: 5.11, 8.5_
 
-  - [ ]* 19.5 Write the documentation and compose assertions
+  - [x]* 19.5 Write the documentation and compose assertions
     - One assertion per required string in `README.md` and `.env.example`, including the nineteen-row products
       table matching `registry.py`
     - One assertion on the parsed `docker-compose.yml`: the service set is exactly `postgres`, `growth-api`,
       `n8n`, `caddy` and `backup`
     - _Requirements: 5.11, 8.5, 10.7, 11.1, 11.3, 11.4, 13.4_
 
-- [~] 20. Final checkpoint — run the recorded suite
+- [x] 20. Final checkpoint — run the recorded suite
   - Install dependencies: `pip install -r growth_api/requirements.txt pytest httpx hypothesis`
   - Start the database:
     `docker run -d --rm --name vqpg -e POSTGRES_USER=growth -e POSTGRES_PASSWORD=growth -e POSTGRES_DB=vqtest -p 5433:5432 postgres:16`

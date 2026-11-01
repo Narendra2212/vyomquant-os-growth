@@ -18,6 +18,7 @@ node_modules/
 # ---- local operational output ----
 backups/
 infra/powershell/settings.json
+*.log
 
 # ---- vendored third-party product trees (17) ----
 # Excluded from version control and pinned by version in growth_api/app/registry.py.

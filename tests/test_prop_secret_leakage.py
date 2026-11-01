@@ -10,6 +10,7 @@ hide behind a hardcoded fixture that happens to look innocuous.
 """
 import logging
 import os
+import urllib.error
 from contextlib import contextmanager
 
 from hypothesis import given, settings
@@ -27,7 +28,14 @@ SECRETS = st.text(
     min_size=24,
     max_size=40,
 )
-HOSTS = st.text(alphabet="abcdefghijklmnopqrstuvwxyz0123456789", min_size=8, max_size=18)
+#: Every generated host carries a prefix that no Registry_Key, label, group or purpose
+#: contains, so a match in rendered output can only mean the configured origin leaked.
+#: Without it the generator reaches real keys such as "postmill", which the sidebar renders
+#: as a route and a label for reasons that have nothing to do with disclosure.
+HOST_PREFIX = "zq7-"
+HOSTS = st.text(
+    alphabet="abcdefghijklmnopqrstuvwxyz0123456789", min_size=8, max_size=18
+).map(lambda tail: HOST_PREFIX + tail)
 
 CONNECTOR = next(c for c in I.CONNECTORS if c.auth_kind == "bearer")
 ENTRY = registry.get(CONNECTOR.key)
@@ -94,7 +102,8 @@ def test_a_probe_detail_never_carries_the_credential_or_the_origin(token, host):
     base = "https://" + host + ".example"
     with _env(**{CONNECTOR.base_env: base, CONNECTOR.token_env: token,
                  CONNECTOR.probe_path_env: "/probe"}):
-        result = I._probe(CONNECTOR)
+        with _leaky_transport(token, host):
+            result = I._probe(CONNECTOR)
     blob = repr(result)
     assert token not in blob
     assert host not in blob
@@ -107,7 +116,8 @@ def test_a_readiness_record_never_carries_them(token, host):
     base = "https://" + host + ".example"
     with _env(**{CONNECTOR.base_env: base, CONNECTOR.token_env: token}):
         R.clear()
-        record = R.refresh_one(CONNECTOR.key)
+        with _leaky_transport(token, host):
+            record = R.refresh_one(CONNECTOR.key)
     blob = record.detail + " " + record.state + " " + str(record.http_status)
     assert token not in blob
     assert host not in blob
@@ -121,7 +131,8 @@ def test_the_rendered_sidebar_never_carries_them(token, host):
     base = "https://" + host + ".example"
     with _env(**{CONNECTOR.base_env: base, CONNECTOR.token_env: token}):
         R.clear()
-        R.refresh_one(CONNECTOR.key)
+        with _leaky_transport(token, host):
+            R.refresh_one(CONNECTOR.key)
         CURRENT_USER.set({"id": 1, "email": "a@b.c", "name": "Tester", "role": "owner"})
         REQUEST_CTX.set(RequestCtx("/admin", frozenset()))
         page = ui.admin_page("T", "<p>b</p>", active="dashboard", pending=0)
@@ -168,3 +179,39 @@ def test_a_declared_variable_name_is_renderable_but_its_value_is_not(token):
         text = safe.safe_detail(safe.Reason.NOT_CONFIGURED, check_vars=[name])
     assert name in text
     assert token not in text
+
+
+class _LeakyOpener:
+    """A transport whose own error text carries the secret.
+
+    This is the leak channel R8.3 exists to close, not a contrivance: a resolver failure
+    names the host it could not resolve, and an upstream client can put a credential into an
+    exception message. Binding it here also keeps the promise that no property test touches a
+    network, which the earlier version of this module broke by probing a real origin.
+    """
+
+    def __init__(self, message):
+        self.message = message
+
+    def open(self, request, timeout=None):
+        raise urllib.error.URLError(self.message)
+
+
+@contextmanager
+def _leaky_transport(*secrets):
+    original = I._build_opener
+    stub = _LeakyOpener("could not reach " + " with ".join(secrets))
+    I._build_opener = lambda: stub
+    try:
+        yield stub
+    finally:
+        I._build_opener = original
+
+def test_the_host_prefix_cannot_occur_in_registry_text():
+    """Generator guard. The host properties assume a match in rendered output can only come
+    from the configured origin. That holds only while no registry string contains the prefix,
+    so assert it here rather than discovering it as a confusing property failure."""
+    for entry in registry.REGISTRY:
+        for text in (entry.key, entry.label, entry.group, entry.purpose, entry.tier_text,
+                     entry.backlog_reason, entry.vendored_dir, entry.version):
+            assert HOST_PREFIX not in text, (entry.key, text)
