@@ -56,7 +56,7 @@ Integration depth, per product:
 
 | Product | Depth | Pinned version | Vendored directory | Upstream |
 | --- | --- | --- | --- | --- |
-| Chatwoot | Built in | `v4.19.0` | _external_ | [source](https://github.com/chatwoot/chatwoot) |
+| Chatwoot | Built in | `v4.19.1` | _external_ | [source](https://github.com/chatwoot/chatwoot) |
 | listmonk | Built in | `v7.0.0-beta.1` | `listmonk-master/` | [source](https://github.com/knadh/listmonk) |
 | Mautic | Built in | `7.2.2` | `mautic-7.x/` | [source](https://github.com/mautic/mautic) |
 | n8n | Built in | `2.44.7` | _external_ | [source](https://github.com/n8n-io/n8n) |

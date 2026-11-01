@@ -534,9 +534,12 @@ _ENTRIES: tuple[RegistryEntry, ...] = (
         upstream="https://github.com/twentyhq/twenty",
     ),
     RegistryEntry(
+        # Hosted externally, so vendored_dir is external and no tree is expected here.
+        # The version is nonetheless read from real source: vq-growth/chatwoot-develop
+        # holds Chatwoot 4.19.1. That directory is git-ignored for size, not discarded.
         key="chatwoot", label="Chatwoot", group="Operations", tier="native", overlap_group="none",
-        version="v4.19.0", vendored_dir="external",
-        purpose="Support inboxes and conversations. No local copy exists in this repository.",
+        version="v4.19.1", vendored_dir="external",
+        purpose="Support inboxes and conversations.",
         base_env="CHATWOOT_BASE_URL", probe_path_env="CHATWOOT_PROBE_PATH",
         default_probe_path="/api/v1/profile", probe_auth="chatwoot",
         probe_secret_envs=("CHATWOOT_API_TOKEN",),
