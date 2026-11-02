@@ -3,5 +3,5 @@
 # challenge needs the name to resolve here, or certificate issuance fails and retries.
 # The n8n site block is absent on purpose. See docker-compose.lean.yml.
 {$GROWTH_DOMAIN} {
-reverse_proxy growth-api:8080
+	reverse_proxy growth-api:8080
 }
