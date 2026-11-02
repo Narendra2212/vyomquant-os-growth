@@ -17,8 +17,6 @@ a{color:var(--accent);text-decoration:none}a:hover{text-decoration:underline}
 header{position:sticky;top:0;z-index:5;background:var(--panel);border-bottom:1px solid var(--line)}
 .bar{max-width:1180px;margin:auto;display:flex;align-items:center;gap:18px;padding:10px 16px;overflow-x:auto}
 .brand{font-weight:700;white-space:nowrap;color:var(--text)}.brand span{color:var(--accent)}
-nav{display:flex;gap:4px}nav a{padding:6px 10px;border-radius:8px;color:var(--muted);white-space:nowrap;font-size:14px}
-nav a.on{background:var(--chip);color:var(--text);font-weight:600}nav a:hover{text-decoration:none;color:var(--text)}
 .badge{display:inline-block;min-width:18px;padding:0 6px;border-radius:9px;background:var(--bad);color:#fff;font-size:11px;text-align:center;margin-left:4px}
 main{max-width:1180px;margin:auto;padding:20px 16px 60px}h1{font-size:22px;margin:4px 0 16px}h2{font-size:17px;margin:26px 0 10px}
 .card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px;box-shadow:var(--shadow);margin:12px 0}
@@ -44,7 +42,7 @@ svg text{fill:var(--muted);font-size:11px}.flash{padding:10px 14px;border-radius
 
 SIDEBAR_STYLE = """
 .shell{display:grid;grid-template-columns:248px minmax(0,1fr);gap:0;max-width:1180px;margin:auto}
-#sidebar{border-right:1px solid var(--line);background:var(--panel);padding:12px 8px;
+#sidebar{display:block;border-right:1px solid var(--line);background:var(--panel);padding:12px 8px;
          position:sticky;top:48px;align-self:start;max-height:calc(100vh - 48px);overflow-y:auto}
 #sidebar ul{list-style:none;margin:2px 0 8px;padding:0}
 #sidebar a,#sidebar .planned{display:flex;align-items:center;justify-content:space-between;gap:6px;
@@ -53,7 +51,9 @@ SIDEBAR_STYLE = """
 #sidebar a.on{background:var(--chip);color:var(--text);font-weight:600}
 #sidebar a[aria-current=page]{box-shadow:inset 2px 0 0 var(--accent)}
 #sidebar .planned{color:var(--muted);opacity:.7;cursor:default}
-#sidebar .pill{font-size:11px;white-space:nowrap}
+#sidebar .pill{font-size:11px;white-space:nowrap;flex:none}
+#sidebar details.g{display:block}
+#sidebar a > span:first-child,#sidebar .planned > span:first-child{min-width:0;overflow-wrap:anywhere}
 details.g > summary{cursor:pointer;list-style:none;padding:6px 10px;font-size:12px;
          text-transform:uppercase;letter-spacing:.04em;color:var(--muted)}
 details.g > summary::-webkit-details-marker{display:none}
