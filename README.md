@@ -137,3 +137,67 @@ base URLs.
 
 <!-- END GENERATED PRODUCTS -->
 
+
+## Live deployment (AWS Lightsail)
+
+Growth OS runs on one Lightsail instance in `ap-south-1`, serving `growth.vyomquant.in` over
+HTTPS. Caddy terminates TLS with a Let's Encrypt certificate it obtains and renews itself.
+
+| Resource | Name or value |
+| --- | --- |
+| Instance | `vq-growth`, Ubuntu 24.04, 1 GB / 2 vCPU, `ap-south-1a` |
+| Static IP | `16.4.71.123` |
+| Compose file | `docker-compose.lean.yml`, four services; see that file on why n8n is absent |
+| Application directory | `/srv/vq/app` |
+| Backup bucket | `s3://vq-growth-backups-273709947018/postgres/`, AES256, 90-day expiry |
+| Backup credential | IAM user `vq-growth-backup`, `s3:PutObject` only |
+| Cost | about USD 7.10 per month |
+
+DNS is at GoDaddy rather than Route 53: a `growth` A record points at the static IP. Nothing
+in this repository manages DNS, and the apex `vyomquant.in` is untouched.
+
+The backup credential is deliberately write-only. The server can deposit a dump and cannot
+list, read or delete one, so losing the instance cannot take the backup history with it.
+### Operating it
+
+    ssh -i ~/.ssh/vq-growth-key.pem ubuntu@16.4.71.123
+
+Deploying a new commit. The server holds a read-only deploy key, so it can pull and can never
+push:
+
+    cd /srv/vq/app
+    GIT_SSH_COMMAND="ssh -i ~/.ssh/gh_deploy -o IdentitiesOnly=yes" git pull
+    docker compose -f docker-compose.lean.yml up -d --build
+
+Status, logs and an on-demand backup:
+
+    docker compose -f docker-compose.lean.yml ps
+    docker compose -f docker-compose.lean.yml logs --tail 50 growth-api
+    /srv/vq/upload-backup.sh
+
+`.env` sits at `/srv/vq/app/.env` at mode 600 and is never committed. It is read when a
+container starts, so an edit needs `docker compose ... up -d` before it takes effect.
+
+A cron entry runs the upload at 22:00 UTC, an hour after the dump the backup container takes
+at 21:00 UTC, and appends to `/home/ubuntu/vq-backup.log`.
+### Hardening in place
+
+SSH accepts keys only, with password authentication disabled. fail2ban watches the sshd jail
+and bans an address for an hour after five failures in ten minutes. Unattended security
+upgrades are enabled. A 2 GB swap file carries the 1 GB instance through any spike.
+
+Port 22 is open to every address rather than pinned to one, because the operator's ISP rotates
+its address and a pinned rule locked us out mid-deployment. Pin it in the Lightsail console if
+the operator gets a stable address.
+
+### Adding n8n later
+
+Resize the instance to the 2 GB bundle, add an `n8n` A record, then use `docker-compose.yml`
+in place of the lean file. A 1 GB host cannot hold a Node runtime beside Postgres, and
+`docker-compose.lean.yml` exists only to say so in a form Docker can execute.
+
+### Verified at deployment
+
+The stack survives a reboot with no operator action: swap remounts from `fstab`, all
+containers return under `restart: unless-stopped`, and `/health` answers. A real `pg_dump` has
+been taken and uploaded end to end, not simulated.
