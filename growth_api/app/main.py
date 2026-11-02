@@ -49,6 +49,19 @@ app.include_router(team.router)
 JOIN_URL = f"{affiliates.PUBLIC_URL}/join"
 
 
+@app.get("/", include_in_schema=False)
+def root() -> RedirectResponse:
+    """Send the bare domain to the dashboard instead of a JSON 404.
+
+    Without this, visiting growth.vyomquant.in returns {"detail":"Not Found"}, because no
+    route is registered on "/" and FastAPI answers every unmatched path that way. The guard
+    on /admin then redirects a signed-out visitor to /login with next=/admin, so one
+    hop lands either on the dashboard or on the sign-in form. 302 rather than 301 so no
+    browser caches it if the entry point ever moves.
+    """
+    return RedirectResponse(url="/admin", status_code=302)
+
+
 @app.get("/health")
 def health():
     return {"ok": True}
