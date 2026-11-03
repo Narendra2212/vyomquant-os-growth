@@ -9,6 +9,7 @@ from contextlib import asynccontextmanager
 import hmac
 import html
 import json
+import os
 from datetime import date
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
@@ -35,7 +36,18 @@ async def lifespan(_app):
     yield
 
 
-app = FastAPI(title="VyomQuant Growth OS", lifespan=lifespan)
+#: The interactive docs publish every route name and payload shape. Harmless on a laptop,
+#: an attack-surface map on a public host, so they stay off unless explicitly asked for.
+#: Auth still guards every endpoint either way; this removes the map, not the lock.
+_EXPOSE_DOCS = os.getenv("EXPOSE_API_DOCS", "false").strip().lower() == "true"
+
+app = FastAPI(
+    title="VyomQuant Growth OS",
+    lifespan=lifespan,
+    docs_url="/docs" if _EXPOSE_DOCS else None,
+    redoc_url="/redoc" if _EXPOSE_DOCS else None,
+    openapi_url="/openapi.json" if _EXPOSE_DOCS else None,
+)
 app.include_router(affiliates.router)
 app.include_router(referrals.router)
 app.include_router(launch.router)
