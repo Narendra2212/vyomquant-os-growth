@@ -167,6 +167,25 @@ def safe_http_exception(
     )
 
 
+#: First-party credentials. The registry declares the product connectors, but these belong to
+#: Growth OS itself and are just as damaging in a log line, so R8.4 covers them too. Kept as a
+#: literal list because there is no registry to enumerate them: they predate it.
+FIRST_PARTY_SECRET_ENVS: tuple[str, ...] = (
+    "ANTHROPIC_API_KEY",
+    "SMTP_PASSWORD",
+    "GROWTH_SECRET",
+    "GROWTH_API_KEY",
+    "ADMIN_PASSWORD",
+    "POSTGRES_PASSWORD",
+    "PRODUCT_WEBHOOK_SECRET",
+    "TELEGRAM_BOT_TOKEN",
+    "YOUTUBE_API_KEY",
+    "FB_PAGE_TOKEN",
+    "DEVTO_API_KEY",
+    "DISCORD_WEBHOOK_URL",
+)
+
+
 def _secret_values() -> tuple[str, ...]:
     """Current values of every credential variable the registry declares.
 
@@ -176,9 +195,10 @@ def _secret_values() -> tuple[str, ...]:
     """
     values = set()
     try:
-        names = registry.secret_env_names()
+        names = set(registry.secret_env_names())
     except Exception:
-        names = frozenset()
+        names = set()
+    names.update(FIRST_PARTY_SECRET_ENVS)
     for name in names:
         value = os.environ.get(name) or ""
         if len(value) >= _MIN_REDACTABLE:
