@@ -2,7 +2,7 @@
 # Install with:  crontab scripts/growth_crontab
 # Covers the six endpoints needing no request body. Creator discovery, reply
 # classification and social publishing need n8n and are absent on purpose.
-0 22 * * * /srv/vq/upload-backup.sh >> /home/ubuntu/vq-backup.log 2>&1
+0 22 * * * /srv/vq/app/scripts/upload-backup.sh >> /home/ubuntu/vq-backup.log 2>&1
 0 4 * * * /srv/vq/app/scripts/growth_cron.sh /outreach/draft-due
 10 4 * * * /srv/vq/app/scripts/growth_cron.sh /activation/run
 20 4 * * * /srv/vq/app/scripts/growth_cron.sh /affiliates/nudges

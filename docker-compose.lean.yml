@@ -50,7 +50,8 @@ services:
       PGPASSWORD: ${POSTGRES_PASSWORD}
     volumes:
       - ./backups:/backups
-    entrypoint: ["/bin/sh", "-c", "while true; do sleep $$(( (86400 + 75600 - $$(date +%s) % 86400) % 86400 )); pg_dump -h postgres -U growth growth | gzip > /backups/growth-$$(date +%F).sql.gz; find /backups -name '*.sql.gz' -mtime +14 -delete; done"]
+      - ./scripts:/scripts:ro
+    entrypoint: ["/bin/sh", "-c", "while true; do sleep $$(( (86400 + 75600 - $$(date +%s) % 86400) % 86400 )); /scripts/pg-backup.sh /backups; done"]
     depends_on:
       postgres: { condition: service_healthy }
 

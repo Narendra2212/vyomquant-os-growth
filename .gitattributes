@@ -1,0 +1,2 @@
+# Shell scripts must keep LF. A CRLF shebang fails on Linux with "bad interpreter".
+*.sh text eol=lf
