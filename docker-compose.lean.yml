@@ -54,6 +54,30 @@ services:
     depends_on:
       postgres: { condition: service_healthy }
 
+  # Newsletter lists and subscribers. Shares the Postgres above on its own database, so it
+  # costs one container and no second server. Deliberately no published port: growth-api
+  # reaches it at http://listmonk:9000 on the internal network, so the admin UI is not
+  # reachable from the internet. Tunnel over SSH to use it.
+  listmonk:
+    image: listmonk/listmonk:v7.0.0-beta.1
+    restart: unless-stopped
+    environment:
+      LISTMONK_app__address: 0.0.0.0:9000
+      LISTMONK_app__admin_username: ${LISTMONK_USERNAME}
+      LISTMONK_app__admin_password: ${LISTMONK_PASSWORD}
+      LISTMONK_db__host: postgres
+      LISTMONK_db__port: 5432
+      LISTMONK_db__user: listmonk
+      LISTMONK_db__password: ${LISTMONK_DB_PASSWORD}
+      LISTMONK_db__database: listmonk
+      LISTMONK_db__ssl_mode: disable
+    expose: ["9000"]
+    # Loopback only, never 0.0.0.0: the admin UI is reachable solely through an SSH
+    # tunnel, so it is not on the internet. growth-api still uses the internal network.
+    ports: ["127.0.0.1:9000:9000"]
+    depends_on:
+      postgres: { condition: service_healthy }
+
 volumes:
   pgdata:
   caddydata:
