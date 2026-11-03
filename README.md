@@ -145,13 +145,13 @@ HTTPS. Caddy terminates TLS with a Let's Encrypt certificate it obtains and rene
 
 | Resource | Name or value |
 | --- | --- |
-| Instance | `vq-growth`, Ubuntu 24.04, 1 GB / 2 vCPU, `ap-south-1a` |
+| Instance | `vq-growth-2gb`, Ubuntu 24.04, 2 GB / 2 vCPU, `ap-south-1a` |
 | Static IP | `16.4.71.123` |
-| Compose file | `docker-compose.lean.yml`, four services; see that file on why n8n is absent |
+| Compose file | `docker-compose.lean.yml`, six services: Postgres, growth-api, Caddy, backup, listmonk, n8n |
 | Application directory | `/srv/vq/app` |
-| Backup bucket | `s3://vq-growth-backups-273709947018/postgres/`, AES256, 90-day expiry |
+| Backup bucket | `s3://vq-growth-backups-273709947018`, prefixes `postgres/` and `env/`, AES256, 90-day expiry |
 | Backup credential | IAM user `vq-growth-backup`, `s3:PutObject` only |
-| Cost | about USD 7.10 per month |
+| Cost | about USD 12.10 per month |
 
 DNS is at GoDaddy rather than Route 53: a `growth` A record points at the static IP. Nothing
 in this repository manages DNS, and the apex `vyomquant.in` is untouched.
@@ -173,28 +173,62 @@ Status, logs and an on-demand backup:
 
     docker compose -f docker-compose.lean.yml ps
     docker compose -f docker-compose.lean.yml logs --tail 50 growth-api
-    /srv/vq/upload-backup.sh
+    /srv/vq/app/scripts/upload-backup.sh
 
 `.env` sits at `/srv/vq/app/.env` at mode 600 and is never committed. It is read when a
 container starts, so an edit needs `docker compose ... up -d` before it takes effect.
 
 A cron entry runs the upload at 22:00 UTC, an hour after the dump the backup container takes
 at 21:00 UTC, and appends to `/home/ubuntu/vq-backup.log`.
+
+`scripts/pg-backup.sh` dumps role globals and all three databases, because `growth` alone
+would lose listmonk subscribers and n8n workflows. `scripts/upload-backup.sh` then copies
+those dumps and an AES-256 copy of `.env` to S3. `.env` is encrypted because it carries
+`N8N_ENCRYPTION_KEY`, the only key that can decrypt the credentials inside the n8n dump.
+The passphrase is `/srv/vq/.backup-pass` at mode 600. Keep a copy off the host, or losing
+the host leaves every `.env` backup unreadable.
 ### Hardening in place
 
 SSH accepts keys only, with password authentication disabled. fail2ban watches the sshd jail
 and bans an address for an hour after five failures in ten minutes. Unattended security
-upgrades are enabled. A 2 GB swap file carries the 1 GB instance through any spike.
+upgrades are enabled. A 2 GB swap file absorbs spikes.
 
 Port 22 is open to every address rather than pinned to one, because the operator's ISP rotates
 its address and a pinned rule locked us out mid-deployment. Pin it in the Lightsail console if
 the operator gets a stable address.
 
-### Adding n8n later
+### Scheduled work
 
-Resize the instance to the 2 GB bundle, add an `n8n` A record, then use `docker-compose.yml`
-in place of the lean file. A 1 GB host cannot hold a Node runtime beside Postgres, and
-`docker-compose.lean.yml` exists only to say so in a form Docker can execute.
+Two schedulers run and the split is deliberate. n8n is the intended one: `main.py` opens with
+"n8n schedules and triggers; this service holds the logic". System cron covers the jobs n8n
+cannot yet run because a credential is missing, so no endpoint is driven by both at once.
+
+| Driver | Jobs |
+| --- | --- |
+| cron (UTC) | `/outreach/draft-due`, `/activation/run`, `/affiliates/nudges`, `/report/weekly`, `/payouts/run` |
+| n8n | `13 Partners + comparison pages (weekly)` |
+| neither | `/send/approved`, disabled on purpose because outbound mail is irreversible |
+
+`scripts/n8n-import.sh` loads `n8n/workflows/*.json` into the running instance. It skips any
+name already present, so it is safe to re-run, and it imports everything inactive because
+activating a schedule trigger starts firing real jobs.
+
+Workflows read `$env.GROWTH_API_URL` and `$env.GROWTH_API_KEY`, given to the n8n container in
+the compose file. `N8N_BLOCK_ENV_ACCESS_IN_NODE` is pinned to `false` there because n8n has
+announced that default will flip to `true`, which would break all seventeen at once.
+
+### Automation not yet live
+
+Sixteen of the seventeen workflows are inactive.
+
+| Blocked on | Workflows |
+| --- | --- |
+| `TELEGRAM_BOT_TOKEN` | 02, 04, 05, 08, 10, 12 notification step; 06 entirely |
+| `TELEGRAM_BOT_TOKEN` and `YOUTUBE_API_KEY` | 01 Creator discovery |
+| `TELEGRAM_BOT_TOKEN` and an IMAP credential in n8n | 07 Inbound replies |
+| OAuth or a token per network | 09a X, 09b LinkedIn, 09c Facebook, 09d Discord, 09e Dev.to |
+| Nothing, held back on purpose | 03 Send approved emails |
+| Nothing, duplicates a cron entry | 11 Creator nudges; activate only when removing that line |
 
 ### Verified at deployment
 
