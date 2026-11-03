@@ -82,14 +82,17 @@ services:
   # Workflow automation. main.py opens with "n8n schedules and triggers; this service
   # holds the logic", so without n8n the sixteen API-key endpoints have no caller.
   #
-  # mem_limit is the safety net, not a tuning knob. With only ~330 MB free on a 1 GB host,
-  # an unbounded Node process risks the kernel OOM killer choosing Postgres or growth-api
-  # as its victim and taking the site down. Capped, Docker kills only n8n and restart
-  # brings it back. Raise it after resizing the host, do not remove it.
+  # mem_limit is the safety net, not a tuning knob: an unbounded Node process risks the
+  # kernel OOM killer choosing Postgres or growth-api as its victim and taking the site
+  # down. Capped, Docker kills only n8n and a restart brings it back. Keep the cap.
+  #
+  # Raised 420m to 800m on the 2 GB host. Measured idle use was 354 MB with no workflows
+  # loaded, 84% of the old cap, so importing the seventeen would have been OOM-killed.
+  # The Node heap stays below the container limit to leave room for non-heap memory.
   n8n:
     image: n8nio/n8n:latest
     restart: unless-stopped
-    mem_limit: 420m
+    mem_limit: 800m
     environment:
       DB_TYPE: postgresdb
       DB_POSTGRESDB_HOST: postgres
@@ -104,7 +107,15 @@ services:
       N8N_SECURE_COOKIE: "false"
       GENERIC_TIMEZONE: Asia/Kolkata
       N8N_DIAGNOSTICS_ENABLED: "false"
-      NODE_OPTIONS: --max-old-space-size=320
+      # Pinned rather than left to the default: n8n has announced this default will flip
+      # from false to true, and every workflow reads $env.GROWTH_API_URL and
+      # $env.GROWTH_API_KEY, so an image bump would otherwise break all seventeen at once.
+      # Safe here because the editor is loopback-only with a single operator.
+      N8N_BLOCK_ENV_ACCESS_IN_NODE: "false"
+      # Internal address, so calls skip Caddy, TLS and the public internet.
+      GROWTH_API_URL: http://growth-api:8080
+      GROWTH_API_KEY: ${GROWTH_API_KEY}
+      NODE_OPTIONS: --max-old-space-size=640
     expose: ["5678"]
     # Loopback only, same reasoning as listmonk: the editor is reached over an SSH tunnel.
     ports: ["127.0.0.1:5678:5678"]
