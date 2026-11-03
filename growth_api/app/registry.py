@@ -527,7 +527,7 @@ _ENTRIES: tuple[RegistryEntry, ...] = (
         version="0.2.1", vendored_dir="twenty-main",
         purpose="CRM records for creators, partners and prospects.",
         base_env="TWENTY_BASE_URL", probe_path_env="TWENTY_PROBE_PATH",
-        default_probe_path="/", probe_auth="bearer",
+        default_probe_path="/rest/people?limit=1", probe_auth="bearer",
         probe_secret_envs=("TWENTY_API_KEY",), action_secret_envs=("TWENTY_API_KEY",),
         route="/admin/products/twenty", route_min_role="admin",
         read_actions=("list_people", "list_companies"), write_actions=("create_person",),
