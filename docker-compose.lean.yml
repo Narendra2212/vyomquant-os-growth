@@ -78,6 +78,42 @@ services:
     depends_on:
       postgres: { condition: service_healthy }
 
+  # Workflow automation. main.py opens with "n8n schedules and triggers; this service
+  # holds the logic", so without n8n the sixteen API-key endpoints have no caller.
+  #
+  # mem_limit is the safety net, not a tuning knob. With only ~330 MB free on a 1 GB host,
+  # an unbounded Node process risks the kernel OOM killer choosing Postgres or growth-api
+  # as its victim and taking the site down. Capped, Docker kills only n8n and restart
+  # brings it back. Raise it after resizing the host, do not remove it.
+  n8n:
+    image: n8nio/n8n:latest
+    restart: unless-stopped
+    mem_limit: 420m
+    environment:
+      DB_TYPE: postgresdb
+      DB_POSTGRESDB_HOST: postgres
+      DB_POSTGRESDB_PORT: 5432
+      DB_POSTGRESDB_DATABASE: n8n
+      DB_POSTGRESDB_USER: n8n
+      DB_POSTGRESDB_PASSWORD: ${N8N_DB_PASSWORD}
+      N8N_ENCRYPTION_KEY: ${N8N_ENCRYPTION_KEY}
+      N8N_PORT: 5678
+      N8N_PROTOCOL: http
+      N8N_HOST: localhost
+      N8N_SECURE_COOKIE: "false"
+      GENERIC_TIMEZONE: Asia/Kolkata
+      N8N_DIAGNOSTICS_ENABLED: "false"
+      NODE_OPTIONS: --max-old-space-size=320
+    expose: ["5678"]
+    # Loopback only, same reasoning as listmonk: the editor is reached over an SSH tunnel.
+    ports: ["127.0.0.1:5678:5678"]
+    volumes:
+      - n8ndata:/home/node/.n8n
+      - ./n8n/workflows:/workflows:ro
+    depends_on:
+      postgres: { condition: service_healthy }
+
 volumes:
   pgdata:
   caddydata:
+  n8ndata:
