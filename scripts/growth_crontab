@@ -1,13 +1,9 @@
 # Growth OS scheduled jobs. Times are UTC; IST is UTC+5:30.
-# Install with:  crontab scripts/growth_crontab
-# Covers the six endpoints needing no request body. Creator discovery, reply
-# classification and social publishing need n8n and are absent on purpose.
+#
+# n8n is the scheduler now. The five endpoint jobs that used to live here moved to
+# workflows 02, 04, 08, 10 and 11 once the Telegram credentials arrived. They are
+# deleted rather than commented out because a job driven from both places would
+# draft, report and pay out twice a day.
+#
+# Only the backup upload stays: it is host-level work, not a workflow.
 0 22 * * * /srv/vq/app/scripts/upload-backup.sh >> /home/ubuntu/vq-backup.log 2>&1
-0 4 * * * /srv/vq/app/scripts/growth_cron.sh /outreach/draft-due
-10 4 * * * /srv/vq/app/scripts/growth_cron.sh /activation/run
-20 4 * * * /srv/vq/app/scripts/growth_cron.sh /affiliates/nudges
-0 3 * * 1 /srv/vq/app/scripts/growth_cron.sh /report/weekly
-0 6 1 * * /srv/vq/app/scripts/growth_cron.sh /payouts/run
-# Sending is deliberately disabled. Uncomment to let approved drafts go out
-# automatically, capped by DAILY_SEND_CAP. Only human-approved drafts are sent.
-# 30 4 * * * /srv/vq/app/scripts/growth_cron.sh /send/approved
