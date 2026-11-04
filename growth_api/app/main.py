@@ -153,8 +153,8 @@ def approvals():
     for r in rows:
         comp = r["compliance"] or {}
         warn = "".join(f"<li>{html.escape(w['rule'])}: {html.escape(w['match'])}</li>" for w in comp.get("warnings", []))
-        cards.append(f"""<div class=card><div class=muted>#{r['id']} Â· {r['kind']} Â· {r['channel']}
-          {('Â· to ' + html.escape(r['name'] or '') + ' &lt;' + html.escape(r['email'] or '') + '&gt; Â· score ' + str(r['score'])) if r['email'] else ''}</div>
+        cards.append(f"""<div class=card><div class=muted>#{r['id']} · {r['kind']} · {r['channel']}
+          {('· to ' + html.escape(r['name'] or '') + ' &lt;' + html.escape(r['email'] or '') + '&gt; · score ' + str(r['score'])) if r['email'] else ''}</div>
           <form method=post action="/approvals/{r['id']}">
           <input name=subject value="{html.escape(r['subject'] or '')}">
           <textarea name=body rows=10>{html.escape(r['body'])}</textarea>
