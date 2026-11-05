@@ -129,7 +129,7 @@ services:
       FB_PAGE_TOKEN: ${FB_PAGE_TOKEN}
       DISCORD_WEBHOOK_URL: ${DISCORD_WEBHOOK_URL}
       DEVTO_API_KEY: ${DEVTO_API_KEY}
-      NODE_OPTIONS: --max-old-space-size=640
+      NODE_OPTIONS: --max-old-space-size=640 --dns-result-order=ipv4first
     expose: ["5678"]
     # Loopback only, same reasoning as listmonk: the editor is reached over an SSH tunnel.
     ports: ["127.0.0.1:5678:5678"]
