@@ -199,36 +199,40 @@ the operator gets a stable address.
 
 ### Scheduled work
 
-Two schedulers run and the split is deliberate. n8n is the intended one: `main.py` opens with
-"n8n schedules and triggers; this service holds the logic". System cron covers the jobs n8n
-cannot yet run because a credential is missing, so no endpoint is driven by both at once.
+n8n is the only scheduler, as `main.py` intends: "n8n schedules and triggers; this service
+holds the logic". Cron drove five of these endpoints while n8n lacked its Telegram
+credentials; those entries were deleted, not disabled, when the workflows took over, because
+a job driven from both places would draft, report and pay out twice a day.
 
 | Driver | Jobs |
 | --- | --- |
-| cron (UTC) | `/outreach/draft-due`, `/activation/run`, `/affiliates/nudges`, `/report/weekly`, `/payouts/run` |
-| n8n | `13 Partners + comparison pages (weekly)` |
+| n8n | ten active workflows: 01, 02, 04, 05, 06, 08, 10, 11, 12, 13 |
+| cron (UTC) | the backup upload, and nothing else |
 | neither | `/send/approved`, disabled on purpose because outbound mail is irreversible |
 
 `scripts/n8n-import.sh` loads `n8n/workflows/*.json` into the running instance. It skips any
 name already present, so it is safe to re-run, and it imports everything inactive because
 activating a schedule trigger starts firing real jobs.
 
-Workflows read `$env.GROWTH_API_URL` and `$env.GROWTH_API_KEY`, given to the n8n container in
-the compose file. `N8N_BLOCK_ENV_ACCESS_IN_NODE` is pinned to `false` there because n8n has
-announced that default will flip to `true`, which would break all seventeen at once.
+Workflows read twelve variables through `$env`, listed one by one on the n8n service rather
+than loaded with `env_file`. Expression access to the environment is enabled, so any workflow
+can read all of it; handing n8n the whole `.env` would also hand over `ANTHROPIC_API_KEY`,
+`POSTGRES_PASSWORD` and `ADMIN_PASSWORD`.
+
+`N8N_BLOCK_ENV_ACCESS_IN_NODE` is pinned to `false` because n8n has announced that default
+will flip to `true`, which would break all seventeen at once. `NODE_OPTIONS` pins
+`--dns-result-order=ipv4first` because the host is dual-stack: the YouTube key is restricted
+to the static IPv4, while the instance IPv6 changes whenever the instance is replaced.
 
 ### Automation not yet live
 
-Sixteen of the seventeen workflows are inactive.
+Seven of the seventeen workflows are inactive.
 
 | Blocked on | Workflows |
 | --- | --- |
-| `TELEGRAM_BOT_TOKEN` | 02, 04, 05, 08, 10, 12 notification step; 06 entirely |
-| `TELEGRAM_BOT_TOKEN` and `YOUTUBE_API_KEY` | 01 Creator discovery |
-| `TELEGRAM_BOT_TOKEN` and an IMAP credential in n8n | 07 Inbound replies |
+| An IMAP credential in n8n | 07 Inbound replies |
 | OAuth or a token per network | 09a X, 09b LinkedIn, 09c Facebook, 09d Discord, 09e Dev.to |
-| Nothing, held back on purpose | 03 Send approved emails |
-| Nothing, duplicates a cron entry | 11 Creator nudges; activate only when removing that line |
+| Nothing, held back on purpose | 03 Send approved emails: outbound mail is irreversible |
 
 ### Verified at deployment
 
