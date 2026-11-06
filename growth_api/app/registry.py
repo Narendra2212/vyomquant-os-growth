@@ -56,12 +56,16 @@ UNPINNED = "UNPINNED"
 # rule 9 fires.
 # --------------------------------------------------------------------------------------------
 
-#: The seven First_Batch products, which carry Tier_Native or Tier_Linked (**R1.6**).
+#: The eight First_Batch products, which carry Tier_Native or Tier_Linked (**R1.6**). Sentry
+#: joined when the error_tracking overlap was settled: Growth OS reads and resolves its issues
+#: in-page, which is Tier_Native however far away the product itself runs.
 FIRST_BATCH: frozenset[str] = frozenset(
-    {"postmill", "twenty", "chatwoot", "posthog", "listmonk", "mautic", "n8n"}
+    {"postmill", "twenty", "chatwoot", "posthog", "listmonk", "mautic", "n8n", "sentry"}
 )
 
-#: The twelve Backlog_Twelve products, which carry Tier_Declared (**R1.6**).
+#: The eleven Backlog_Twelve products, which carry Tier_Declared (**R1.6**). The name records
+#: the roster requirements.md froze at twelve; Sentry left it for FIRST_BATCH and nothing took
+#: its place, so the set holds eleven keys and the census below still holds nineteen entries.
 BACKLOG_TWELVE: frozenset[str] = frozenset(
     {
         "activepieces",
@@ -72,7 +76,6 @@ BACKLOG_TWELVE: frozenset[str] = frozenset(
         "openenrich",
         "otel_collector",
         "postiz",
-        "sentry",
         "temporal",
         "uptime_kuma",
         "windmill",
@@ -80,9 +83,16 @@ BACKLOG_TWELVE: frozenset[str] = frozenset(
 )
 
 #: The four Overlap_Group memberships, recorded exactly (**R1.7**). A winner is now chosen in
-#: three of the four: n8n for orchestration, PostHog for analytics_bi, listmonk for messaging.
-#: Each loser keeps its entry and moves to the Alternatives Sidebar_Group rather than being
-#: deleted, so the duplication stays on the record. error_tracking is settled separately.
+#: all four: n8n for orchestration, PostHog for analytics_bi, listmonk for messaging, and
+#: Sentry for error_tracking. Each loser keeps its entry and moves to the Alternatives
+#: Sidebar_Group rather than being deleted, so the duplication stays on the record -- which is
+#: why GlitchTip sits in Alternatives while Sentry stays in Operations: Sentry is no longer a
+#: candidate but a working Tier_Native product that the founder reads errors in.
+#:
+#: Choosing a winner changes no membership here. The census records which products duplicate a
+#: capability, not which of them won, and both error trackers are still vendored and still
+#: Sentry-compatible. Erasing the group would delete the record that a choice was made; the
+#: choice is recorded in the loser's backlog_reason instead (**R20.8**).
 OVERLAP_MEMBERSHIPS: dict[str, frozenset[str]] = {
     "error_tracking": frozenset({"sentry", "glitchtip"}),
     "orchestration": frozenset({"n8n", "windmill", "activepieces", "temporal"}),
@@ -171,7 +181,10 @@ class RegistryEntry:
     handoff_path: str = ""         # path on the product's own origin, begins with "/"
 
     # --- required for declared (R1.5) ---
-    backlog_reason: str = ""       # >= 20 characters
+    # The recorded rationale for the deployment decision, >= 20 characters. Rule 8 requires it
+    # of Tier_Declared only, so a probeable entry may carry one too: for a backlog product it
+    # records why the product is not deployed, and for Sentry why its origin is external.
+    backlog_reason: str = ""
 
     # --- cross-tier metadata ---
     can_message_people: bool = False   # drives the R9.6 caution and the R7.7 catalog restriction
@@ -443,7 +456,7 @@ def validate_registry(
             _fail(
                 key,
                 "tier",
-                f"is {by_key[key].tier!r}, but only the seven First_Batch products carry "
+                f"is {by_key[key].tier!r}, but only the eight First_Batch products carry "
                 f"Tier_Native or Tier_Linked",
             )
         for key in sorted(FIRST_BATCH - probeable_keys):
@@ -456,7 +469,7 @@ def validate_registry(
             _fail(
                 key,
                 "tier",
-                "is 'declared', but only the twelve Backlog_Twelve products carry "
+                "is 'declared', but only the eleven Backlog_Twelve products carry "
                 "Tier_Declared",
             )
         for key in sorted(BACKLOG_TWELVE - declared_keys):
@@ -512,7 +525,7 @@ def validate_registry(
 # registry. The census is skipped only for the empty tuple, which is the pre-4.3 state.
 # --------------------------------------------------------------------------------------------
 _ENTRIES: tuple[RegistryEntry, ...] = (
-    # ---------------- First_Batch: Tier_Native (6) ----------------
+    # ---------------- First_Batch: Tier_Native (7) ----------------
     RegistryEntry(
         key="postmill", label="Postmill", group="Content", tier="native", overlap_group="none",
         version="1.3.0", vendored_dir="postmill-app-main",
@@ -588,6 +601,38 @@ _ENTRIES: tuple[RegistryEntry, ...] = (
         read_actions=("list_workflows", "list_executions"),
         upstream="https://github.com/n8n-io/n8n",
     ),
+    RegistryEntry(
+        # External origin, like Chatwoot and n8n above. The tier records how deeply Growth OS
+        # integrates a product, not where it runs, and `linked` could not carry this one:
+        # _LINKED_FORBIDDEN empties route, read_actions and write_actions, which are exactly
+        # the fields the issue page and the resolve action need (R20.4, R20.5).
+        #
+        # vendored_dir stays "sentry-master" because it names the tree the pinned version was
+        # read from, which scripts/capture_pinned_versions.py and docs/pinned-versions.md both
+        # still do, not the place the product runs.
+        #
+        # SENTRY_ORG_SLUG is read by the action path but deliberately absent from
+        # action_secret_envs: safe._secret_values() redacts every declared credential value of
+        # six characters or more from every log record, and an org slug is a readable word, so
+        # declaring it would redact the company name from log lines across the application. It
+        # is documented through sync_env_example.py's EXTRAS instead.
+        key="sentry", label="Sentry", group="Operations", tier="native",
+        overlap_group="error_tracking", version="26.10.0", vendored_dir="sentry-master",
+        purpose="Application error and performance monitoring for both systems.",
+        base_env="SENTRY_BASE_URL", probe_path_env="SENTRY_PROBE_PATH",
+        # Lists the projects the token can see and needs no org slug, so the probe works before
+        # the org is configured and reports auth_error distinctly from endpoint_mismatch.
+        default_probe_path="/api/0/projects/", probe_auth="bearer",
+        probe_secret_envs=("SENTRY_AUTH_TOKEN",), action_secret_envs=("SENTRY_AUTH_TOKEN",),
+        route="/admin/products/sentry", route_min_role="admin",
+        read_actions=("list_issues",), write_actions=("resolve_issue",),
+        backlog_reason=(
+            "Origin is external: self-hosting needs 4 cores and 16 GiB against this host's "
+            "2 cores and 1.9 GiB, so Sentry runs elsewhere and adds no container here."
+        ),
+        memory_note="Heavy: never co-locate on the Growth OS host. See README.",
+        upstream="https://github.com/getsentry/sentry",
+    ),
     # ---------------- First_Batch: Tier_Linked (1) ----------------
     RegistryEntry(
         key="posthog", label="PostHog", group="Products", tier="linked", overlap_group="analytics_bi",
@@ -600,20 +645,12 @@ _ENTRIES: tuple[RegistryEntry, ...] = (
         memory_note="Heavy: needs a separately sized host. See README.",
         upstream="https://github.com/PostHog/posthog",
     ),
-    # ---------------- Backlog_Twelve: Tier_Declared (12) ----------------
+    # ---------------- Backlog_Twelve: Tier_Declared (11) ----------------
     RegistryEntry(
-        key="sentry", label="Sentry", group="Operations", tier="declared", overlap_group="error_tracking",
-        version="26.10.0", vendored_dir="sentry-master",
-        purpose="Application error and performance monitoring.",
-        backlog_reason="Overlaps GlitchTip for error tracking; no winner chosen in this feature.",
-        memory_note="Heavy: needs a separately sized host. See README.",
-        upstream="https://github.com/getsentry/sentry",
-    ),
-    RegistryEntry(
-        key="glitchtip", label="GlitchTip", group="Operations", tier="declared", overlap_group="error_tracking",
+        key="glitchtip", label="GlitchTip", group="Alternatives", tier="declared", overlap_group="error_tracking",
         version="6.2", vendored_dir="glitchtip-master",
         purpose="Sentry-compatible error tracking with a lighter footprint.",
-        backlog_reason="Overlaps Sentry for error tracking; the vendored tree is a deploy descriptor only.",
+        backlog_reason="Withdrawn in favour of Sentry, which is the integrated error tracker; kept as an alternative.",
         upstream="https://gitlab.com/glitchtip/glitchtip",
     ),
     RegistryEntry(
@@ -679,7 +716,7 @@ _ENTRIES: tuple[RegistryEntry, ...] = (
         key="otel_collector", label="OpenTelemetry Collector", group="Operations", tier="declared", overlap_group="none",
         version="v1.70.0", vendored_dir="opentelemetry-collector-main",
         purpose="Telemetry pipeline for traces, metrics and logs.",
-        backlog_reason="Deferred until an error tracker is chosen, since it feeds that decision.",
+        backlog_reason="Sentry is the chosen error tracker and ingests directly, so no collector is needed yet.",
         upstream="https://github.com/open-telemetry/opentelemetry-collector",
     ),
     RegistryEntry(

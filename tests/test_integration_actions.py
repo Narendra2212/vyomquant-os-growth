@@ -6,8 +6,19 @@ from growth_api.app.integrations import CONNECTORS, _configured, _probe, _safe_b
 
 
 class IntegrationConfigTests(unittest.TestCase):
-    def test_all_seven_connectors_are_registered(self):
-        self.assertEqual({c.key for c in CONNECTORS}, {"postmill", "twenty", "chatwoot", "posthog", "listmonk", "mautic", "n8n"})
+    def test_the_registered_connectors_are_exactly_the_expected_roster(self):
+        """R20.8, R22.8. The expected keys stay a written-out set, and the name stops counting
+        them. A literal is what catches a connector silently vanishing from the registry:
+        deriving the expectation from `registry.FIRST_BATCH` would restate the very derivation
+        under test, and a `len(CONNECTORS)` check would pass whatever the keys were. So a
+        connector joining or leaving is meant to require a deliberate edit of this line. That is
+        the opposite of the choice in `integrations_page`, which derives its counts from
+        `len(CONNECTORS)` precisely because a stale literal there rendered `8/7` to an operator
+        with nothing failing, while a stale literal here fails loudly."""
+        self.assertEqual(
+            {c.key for c in CONNECTORS},
+            {"postmill", "twenty", "chatwoot", "posthog", "listmonk", "mautic", "n8n", "sentry"},
+        )
 
     def test_rejects_unsafe_base_urls(self):
         for value in (

@@ -3,10 +3,12 @@
 Feature: unified-platform-integration
 Property 9: New migrations are idempotent
 Validates: Requirements 10.9, 10.10, 11.6
+Also validates: saas-data-integration Requirements 7.1, 7.5, 22.9
 
-This feature adds no migration numbered 005 or higher, so the generated set is empty and the
-property reduces to the 001-004 integrity assertion. The generator is written now so the next
-migration this project adds is covered the day it lands.
+Written vacuous by unified-platform-integration, which added no file numbered 005 or higher, and
+non-vacuous from saas-data-integration onward, which adds 005-010. The generated set is now the
+real set of new migrations, so `test_any_new_migration_declares_itself_idempotent` exercises every
+file this and every later feature adds.
 """
 import hashlib
 import re
@@ -40,13 +42,14 @@ def new_migrations():
 
 
 def test_the_baseline_set_is_unchanged():
-    """R10.12: files 001-004 keep their meaning, so this feature must not have touched them."""
-    assert applied_files() == list(BASELINE)
+    """R10.12 and R7.5: files 001-004 keep their meaning, so no feature may touch them.
 
-
-def test_this_feature_adds_no_migration():
-    """Recorded as a fact, not an assumption: the registry is in source, not in a table."""
-    assert new_migrations() == []
+    A prefix check rather than equality, because later features append. Prefix rather than plain
+    containment, because apply order is the sorted file name: a `000_` file would satisfy
+    containment while running before `001_schema.sql`. The byte-level half of this lives in
+    `test_repo_state.py::TestDeploymentBoundary::test_the_baseline_files_are_unedited`.
+    """
+    assert applied_files()[: len(BASELINE)] == list(BASELINE), applied_files()
 
 
 @settings(max_examples=50, deadline=None)
@@ -65,11 +68,13 @@ def test_reading_the_baseline_repeatedly_is_stable(repeats):
 @settings(max_examples=50, deadline=None)
 @given(data=st.data())
 def test_any_new_migration_declares_itself_idempotent(data):
-    """R10.9. Vacuous today by design; it becomes real the moment a 005 file appears.
+    """R10.9, R7.1, R22.9. Non-vacuous from 005 onward.
 
     A new file must use IF NOT EXISTS or CREATE OR REPLACE, which is what makes re-application
-    safe. Asserting the declaration is weaker than applying it twice against a database, but it
-    runs without one and catches the common mistake.
+    safe: `migrate.run()` executes every file on every startup, so a file that is not idempotent
+    raises on the second boot. Asserting the declaration is weaker than applying it twice against
+    a database, but it runs without one and catches the common mistake. The `if not files` guard
+    stays so the generator is well defined before 005 lands.
     """
     files = new_migrations()
     if not files:

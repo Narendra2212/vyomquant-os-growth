@@ -29,10 +29,11 @@ class CatalogPartitionTests(unittest.TestCase):
             self.assertEqual(ACTIONS[key][0], "GET", key)
         for key in WRITE_KEYS:
             self.assertNotEqual(ACTIONS[key][0], "GET", key)
-        # The relocated catalog is fifteen entries: ten reads and five writes.
-        self.assertEqual(len(ACTION_KEYS), 15)
-        self.assertEqual(len(READ_KEYS), 10)
-        self.assertEqual(len(WRITE_KEYS), 5)
+        # Seventeen entries: eleven reads and six writes. Sentry's list_issues and
+        # resolve_issue joined with the registry edit that made Sentry Tier_Native.
+        self.assertEqual(len(ACTION_KEYS), 17)
+        self.assertEqual(len(READ_KEYS), 11)
+        self.assertEqual(len(WRITE_KEYS), 6)
 
     def test_module_imports_nothing_from_the_app(self):
         source = pathlib.Path(actions.__file__).read_text(encoding="utf-8")

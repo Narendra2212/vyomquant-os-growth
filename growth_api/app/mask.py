@@ -1,9 +1,10 @@
 """Email_Mask: the one-way rendering of a referred user's email address.
 
 Requirements 17.1, 17.2 and 17.3. A creator may see which users they referred; a creator may
-not be handed those users' contact details. So the guarantee here is narrow and absolute: no
-code path returns the input, and no code path returns more of the local part than its first
-character.
+not be handed those users' contact details. So the guarantee here is narrow and exact: no code
+path returns more of the local part than its first character. It is not "never returns the
+input" -- an address that already is its own mask, "a*****@vyomquant.in", comes back unchanged,
+and that is within the bound rather than an exception to it.
 
 Two consequences shape the implementation.
 

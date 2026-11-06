@@ -22,11 +22,37 @@ from growth_api.app import registry  # noqa: E402
 
 MARKER = "# ---- product connectors (generated from growth_api/app/registry.py) ----"
 
-#: Variables integrations.py reads that the registry does not model as credentials. Listed so an
-#: operator is not left guessing: dropping them from .env.example once lost real configuration.
-EXTRAS: dict[str, str] = {
-    "MAUTIC_AUTH_MODE": "basic or bearer; selects which Mautic credential set is used",
-    "POSTHOG_INGEST_BASE_URL": "optional separate ingestion origin for event capture",
+#: Variables the application reads that the registry does not model as credentials, each mapped
+#: to (value, why). Listed so an operator is not left guessing: dropping them from .env.example
+#: once lost real configuration.
+#:
+#: Every entry carries a documented safe default or an empty value and never a live one (R22.1).
+#: The three credential-shaped entries -- SENTRY_DSN, SAAS_READONLY_DSN, FX_RATE_API_KEY -- are
+#: empty for that reason: this file is tracked, and a real value has reached it twice before.
+#: The numeric knobs carry their real defaults instead, matching DAILY_SEND_CAP and SESSION_DAYS
+#: above the marker, because an empty value here becomes an empty string in a copied .env and
+#: int("") raises.
+EXTRAS: dict[str, tuple[str, str]] = {
+    "MAUTIC_AUTH_MODE": ("", "basic or bearer; selects which Mautic credential set is used"),
+    "POSTHOG_INGEST_BASE_URL": ("", "optional separate ingestion origin for event capture"),
+    # Read by the Error_Bridge and by both systems' SDK initialisation. SENTRY_ORG_SLUG is
+    # deliberately not a registry action_secret_env: safe._secret_values() redacts any declared
+    # credential value of six characters or more, and an org slug is a readable word, so
+    # declaring it would scrub the company name out of every log line that mentions it.
+    "SENTRY_ORG_SLUG": ("", "Sentry organisation slug; read by the issue list and resolve action"),
+    "SENTRY_DSN": ("", "where both systems report errors; unset disables error reporting"),
+    "SAAS_READONLY_DSN": (
+        "", "read-only DSN for the SaaS database; unset disables backfill and reconcile"
+    ),
+    "FX_RATE_BASE_URL": ("https://api.frankfurter.dev", "FX rate source; ECB daily reference rates"),
+    "FX_RATE_API_KEY": ("", "empty for Frankfurter; sent as a bearer token when set"),
+    "PAYOUT_SETTLEMENT_CURRENCY": ("INR", "currency every commission and payout settles in"),
+    "REF_USER_RATE_PCT": ("20", "flat revenue share % for a user referrer, when no tier applies"),
+    "CRM_SYNC_MAX_ATTEMPTS": ("5", "attempts per record before the CRM sync dead-letters it"),
+    "FX_DEFER_ALERT_HOURS": ("24", "age at which an FX-deferred commission is alerted on"),
+    "COMMISSION_RETRY_LIMIT": (
+        "24", "retries before a deferred commission is listed for review; retried hourly"
+    ),
 }
 
 
@@ -52,9 +78,10 @@ def block() -> str:
             if name not in entry.probe_secret_envs:
                 lines.append(name + "=")
         lines.append("")
-    lines.append("# Optional, read by integrations.py but not modelled as registry credentials:")
-    for name, why in sorted(EXTRAS.items()):
-        lines.append(name + "=    # " + why)
+    lines.append("# Read by the application but not modelled as registry credentials.")
+    lines.append("# Each value below is a safe default or empty; never put a real one here.")
+    for name, (value, why) in sorted(EXTRAS.items()):
+        lines.append(name + "=" + value + "    # " + why)
     lines.append("")
     declared = sorted(registry.declared_env_names())
     lines.append("# " + str(len(declared)) + " variables declared by the registry.")

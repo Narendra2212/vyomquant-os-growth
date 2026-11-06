@@ -3,6 +3,7 @@
 Example-based by design: these assert facts about the repository, which do not vary with
 generated input. Requirements 10.1-10.5, 11.1, 11.3, 11.4, 8.6, 8.7, 13.4.
 """
+import hashlib
 import re
 import subprocess
 import sys
@@ -22,6 +23,40 @@ VENDORED = (
 )
 
 COMPOSE_SERVICES = {"postgres", "growth-api", "n8n", "caddy", "backup"}
+
+SQL_DIR = ROOT / "growth_api" / "app" / "sql"
+
+#: A migration file name: three digits, an underscore, a name. `migrate.run()` applies
+#: `sorted(SQL_DIR.glob("*.sql"))`, so an unnumbered file sorts ahead of `001_schema.sql` and
+#: runs before the tables it would touch exist.
+NUMBERED = re.compile(r"^\d{3}_.+\.sql$")
+
+#: What makes re-application safe, and so what every file must declare. `migrate.run()` executes
+#: every file on every startup, not just the new ones, so a file without one of these fails the
+#: second boot.
+IDEMPOTENT_MARKERS = ("IF NOT EXISTS", "CREATE OR REPLACE")
+
+#: SHA-256 of each pre-feature file. Pinned rather than merely listed by name: later features are
+#: additive, and editing an applied file's meaning is the mistake this catches. Digests are taken
+#: over LF-normalised bytes so a CRLF checkout reports edits, not line endings.
+BASELINE_DIGESTS = {
+    "001_schema.sql":
+        "cedfd92fb182f945f14f1474db8eab07dfb54a70ad3f080d7e2ba887efce472b",
+    "002_affiliates_referrals_launch.sql":
+        "ba7ad58534000fae765fb883a54d9c39757deaabe196687549e8397ca133a177",
+    "003_content_studio.sql":
+        "52a09737feeb0d53b8c8edaedcb8f2c6057943b9e726844bdcd976cf2f0e1aa9",
+    "004_users_sessions_audit.sql":
+        "38f11dc9df339b85c49b86063afa8c3b05305b2ac6fa5b93bbcca436491f0ff7",
+}
+
+
+def migration_names():
+    return sorted(p.name for p in SQL_DIR.glob("*.sql"))
+
+
+def lf_digest(path):
+    return hashlib.sha256(path.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
 
 
 def gitignore_lines():
@@ -68,15 +103,28 @@ class TestDeploymentBoundary:
         names = set(re.findall(r"^  ([a-z][a-z0-9_-]*):", body, flags=re.MULTILINE))
         assert names == COMPOSE_SERVICES, sorted(names)
 
-    def test_no_migration_numbered_005_or_higher(self):
-        """This feature adds no schema change; 001-004 are the whole set."""
-        files = sorted(p.name for p in (ROOT / "growth_api" / "app" / "sql").glob("*.sql"))
-        assert files == [
-            "001_schema.sql",
-            "002_affiliates_referrals_launch.sql",
-            "003_content_studio.sql",
-            "004_users_sessions_audit.sql",
-        ], files
+    def test_every_migration_is_numbered(self):
+        """R7.1, R22.9. Apply order is the sorted file name, so the number is the order."""
+        names = migration_names()
+        assert names, "no migrations found in " + str(SQL_DIR)
+        unnumbered = [n for n in names if not NUMBERED.match(n)]
+        assert unnumbered == [], unnumbered
+
+    def test_every_migration_declares_itself_idempotent(self):
+        """R7.1, R22.9. Every file is re-applied on every startup, so this is not advisory."""
+        offenders = []
+        for name in migration_names():
+            text = (SQL_DIR / name).read_text(encoding="utf-8").upper()
+            if not any(marker in text for marker in IDEMPOTENT_MARKERS):
+                offenders.append(name)
+        assert offenders == [], offenders
+
+    def test_the_baseline_files_are_unedited(self):
+        """R7.5. Later features add files; they never change what an applied file means."""
+        missing = [n for n in BASELINE_DIGESTS if not (SQL_DIR / n).is_file()]
+        assert missing == [], missing
+        edited = [n for n, want in BASELINE_DIGESTS.items() if lf_digest(SQL_DIR / n) != want]
+        assert edited == [], edited
 
 
 class TestGeneratedDocsAreInSync:

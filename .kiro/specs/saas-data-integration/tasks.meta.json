@@ -1,0 +1,736 @@
+{
+  "pbtResults": {
+    "11.2 Write the masking bound property test": {
+      "status": "passed",
+      "lastRunTimestamp": 1793944053912
+    }
+  },
+  "executionHistory": {
+    "1.1 Widen the `safe.py` name gate and redaction set": [
+      {
+        "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793938451877
+      },
+      {
+        "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793938714821
+      },
+      {
+        "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793940429362
+      }
+    ],
+    "1.2 Replace the hardcoded connector counts in `integrations.py`": [
+      {
+        "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793938454765
+      },
+      {
+        "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793938716355
+      },
+      {
+        "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793940431064
+      }
+    ],
+    "1.3 Rewrite the three migration-baseline assertions that this feature invalidates": [
+      {
+        "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793938459926
+      },
+      {
+        "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793938718966
+      },
+      {
+        "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793943301611
+      }
+    ],
+    "2.1 Create `growth_api/app/money.py`": [
+      {
+        "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793938463433
+      },
+      {
+        "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793938721550
+      },
+      {
+        "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793940434989
+      }
+    ],
+    "2.2 Create the shared money strategy module": [
+      {
+        "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793938465945
+      },
+      {
+        "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793943368369
+      },
+      {
+        "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793948329833
+      }
+    ],
+    "2.3 Write the money text property test": [
+      {
+        "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793938467368
+      }
+    ],
+    "2.4 Write `growth_api/app/sql/005_money_multicurrency.sql`": [
+      {
+        "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793938470856
+      },
+      {
+        "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793943370517
+      },
+      {
+        "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793948321636
+      }
+    ],
+    "2.5 Write the money schema example tests": [
+      {
+        "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793938471589
+      }
+    ],
+    "3.1 Write `growth_api/app/sql/006_commission_integrity.sql`": [
+      {
+        "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793938473330
+      }
+    ],
+    "3.2 Write `growth_api/app/sql/007_saas_ingest.sql`": [
+      {
+        "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793938474990
+      }
+    ],
+    "3.3 Write `growth_api/app/sql/008_linking_and_tokens.sql`": [
+      {
+        "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793938476522
+      }
+    ],
+    "3.4 Write `growth_api/app/sql/009_fx_and_crm.sql`": [
+      {
+        "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793938477915
+      }
+    ],
+    "3.5 Write `growth_api/app/sql/010_views.sql`": [
+      {
+        "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793938480993
+      }
+    ],
+    "3.6 Write the migration invariance property test": [
+      {
+        "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793938481773
+      }
+    ],
+    "4. Checkpoint - schema and money representation": [
+      {
+        "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793938484532
+      }
+    ],
+    "5.1 Create `growth_api/app/ingest.py`": [
+      {
+        "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793938487294
+      }
+    ],
+    "5.2 Wire `POST /events` in `main.py` to `ingest.py` and add the dispatch table": [
+      {
+        "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793938489082
+      }
+    ],
+    "5.3 Accept the legacy `amount_inr` payload shape for one release": [
+      {
+        "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793938492679
+      }
+    ],
+    "5.4 Create `tests/saas_strategies.py` with the payload and email strategies": [
+      {
+        "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793938495558
+      }
+    ],
+    "5.5 Write the signature verification property test": [
+      {
+        "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793938498757
+      }
+    ],
+    "5.6 Write the rejected-payload property test": [
+      {
+        "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793938501510
+      }
+    ],
+    "5.7 Write the currency refusal property test": [
+      {
+        "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793938503949
+      }
+    ],
+    "5.10 Write the Event_Ingest example tests": [
+      {
+        "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793938506776
+      }
+    ],
+    "6.1 Create `growth_api/app/fx.py`": [
+      {
+        "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793938512460
+      }
+    ],
+    "6.2 Write the FX example tests": [
+      {
+        "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793938518249
+      }
+    ],
+    "7.1 Rewrite `on_payment` in `affiliates.py`": [
+      {
+        "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793938530346
+      }
+    ],
+    "7.2 Rewrite `on_refund` in `affiliates.py` and void the matching reward in `referrals.py`": [
+      {
+        "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793938535420
+      }
+    ],
+    "7.3 Add `retry_deferred` and `POST /commissions/retry-deferred`": [
+      {
+        "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793938540206
+      }
+    ],
+    "7.4 Write the single-live-commission property test": [
+      {
+        "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793938543390
+      }
+    ],
+    "7.5 Write the out-of-order convergence property test": [
+      {
+        "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793938545225
+      }
+    ],
+    "7.6 Write the commission self-explanation property test": [
+      {
+        "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793938547326
+      }
+    ],
+    "7.7 Write the clicks-cannot-move-money property test": [
+      {
+        "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793938548453
+      }
+    ],
+    "7.8 Write five of the six R22.4 named example tests": [
+      {
+        "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793938552031
+      }
+    ],
+    "8. Checkpoint - ingest and commission engine": [
+      {
+        "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793938554678
+      }
+    ],
+    "9.1 Create `growth_api/app/linking.py`": [
+      {
+        "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793938556423
+      }
+    ],
+    "9.2 Add the Unmatched_Queue page and both confirmation routes": [
+      {
+        "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793938559451
+      }
+    ],
+    "9.3 Write the classification property test": [
+      {
+        "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793938562263
+      }
+    ],
+    "9.4 Write the adjustment conservation property test": [
+      {
+        "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793938566160
+      }
+    ],
+    "9.5 Write the link bijection property test": [
+      {
+        "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793938569620
+      }
+    ],
+    "9.6 Write the classification example test": [
+      {
+        "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793938572638
+      }
+    ],
+    "10.1 Create `growth_api/app/tokens.py`": [
+      {
+        "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793938574084
+      }
+    ],
+    "10.2 Add the rotate and revoke routes and the status-driven revocation hook": [
+      {
+        "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793938577137
+      }
+    ],
+    "10.3 Write the token lifecycle property test": [
+      {
+        "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793938580349
+      }
+    ],
+    "11.1 Create `growth_api/app/mask.py`": [
+      {
+        "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793938583521
+      },
+      {
+        "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793938723582
+      },
+      {
+        "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793940437529
+      }
+    ],
+    "11.2 Write the masking bound property test": [
+      {
+        "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793938587279
+      },
+      {
+        "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793943371870
+      },
+      {
+        "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793948324318
+      }
+    ],
+    "12.1 Create `growth_api/app/scope.py`": [
+      {
+        "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793938589396
+      }
+    ],
+    "12.2 Create `growth_api/app/portal.py` and move `GET /p/{token}` out of `affiliates.py`": [
+      {
+        "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793938592058
+      }
+    ],
+    "12.3 Add the `affiliate_world()` strategy to `tests/saas_strategies.py`": [
+      {
+        "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793938593670
+      }
+    ],
+    "12.4 Write the creator isolation property test": [
+      {
+        "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793938595480
+      }
+    ],
+    "12.5 Write the non-resolving token property test": [
+      {
+        "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793938598167
+      }
+    ],
+    "12.7 Write the portal disclosure property test": [
+      {
+        "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793938600109
+      }
+    ],
+    "12.8 Write the scoped-query property test": [
+      {
+        "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793938602655
+      }
+    ],
+    "12.9 Write the import-boundary and masking example tests": [
+      {
+        "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793938604741
+      }
+    ],
+    "12.10 Record the row-level-security upgrade path in the README": [
+      {
+        "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793938607533
+      }
+    ],
+    "13.1 Rewrite `run_payouts` over Settlement_Currency": [
+      {
+        "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793938611016
+      }
+    ],
+    "13.2 Add the admin form that sets the PAN indicator and the payout method": [
+      {
+        "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793938613349
+      }
+    ],
+    "13.3 Write the refund and promotion property test": [
+      {
+        "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793938615021
+      }
+    ],
+    "13.4 Write the payout and TDS property test": [
+      {
+        "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793938617371
+      }
+    ],
+    "13.5 Write the payout example tests": [
+      {
+        "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793938619848
+      }
+    ],
+    "14. Checkpoint - linking, portal and payouts": [
+      {
+        "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793938621336
+      }
+    ],
+    "15.1 Extract `integrations.call_action` as the single outbound entry point": [
+      {
+        "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793938623365
+      }
+    ],
+    "15.2 Add the three catalog entries and update the mirrored allow-list": [
+      {
+        "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793938625608
+      }
+    ],
+    "15.3 Create `growth_api/app/crmsync.py`": [
+      {
+        "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793938627731
+      }
+    ],
+    "15.4 Write the CRM identity property test": [
+      {
+        "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793938630988
+      }
+    ],
+    "15.6 Write the catalog example test": [
+      {
+        "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793938634721
+      }
+    ],
+    "16.1 Edit `growth_api/app/registry.py`": [
+      {
+        "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793938636157
+      },
+      {
+        "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793941315535
+      },
+      {
+        "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793943304284
+      }
+    ],
+    "16.2 Update both copies of the connector roster assertion": [
+      {
+        "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793938637812
+      },
+      {
+        "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793943372788
+      },
+      {
+        "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793948327275
+      }
+    ],
+    "16.3 Regenerate the derived docs and add the non-registry variables to `EXTRAS`": [
+      {
+        "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793938640042
+      },
+      {
+        "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793943374251
+      },
+      {
+        "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793948331760
+      }
+    ],
+    "16.4 Create `growth_api/app/errors.py` and dispatch to it from `products.py`": [
+      {
+        "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793938642086
+      }
+    ],
+    "16.5 Initialise Sentry in Growth_OS with the system tag": [
+      {
+        "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793938643286
+      }
+    ],
+    "16.7 Write the registry and Error_Bridge example tests": [
+      {
+        "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793938645193
+      }
+    ],
+    "16.8 Re-confirm the six order-dependent assertions the registry edit does not break": [
+      {
+        "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793938647697
+      }
+    ],
+    "17.1 [SaaS repo] Add the `growth_os` schema, `emit_event()` and the row triggers": [
+      {
+        "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793938650571
+      }
+    ],
+    "17.2 [SaaS repo] Add the `Readonly_Role` migration": [
+      {
+        "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793938653215
+      }
+    ],
+    "17.3 [SaaS repo] Define the `Readonly_View` set": [
+      {
+        "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793938655405
+      }
+    ],
+    "17.4 [SaaS repo] Initialise Sentry with the `system:saas` tag": [
+      {
+        "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793938658409
+      }
+    ],
+    "17.5 [SaaS repo] Add the role-privilege verification tests": [
+      {
+        "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793938660141
+      }
+    ],
+    "18.1 Create `growth_api/app/saaslink.py`": [
+      {
+        "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793938662247
+      }
+    ],
+    "18.2 Add the endpoints and the `/admin/reconciliation` page": [
+      {
+        "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793938664003
+      }
+    ],
+    "18.3 Add the dashboard KPI cards": [
+      {
+        "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793938665591
+      }
+    ],
+    "18.4 Write the reconciliation property test": [
+      {
+        "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793938668537
+      }
+    ],
+    "18.5 Write the read-only path example tests": [
+      {
+        "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793938669661
+      }
+    ],
+    "19.1 Add the two workflows to the generator and regenerate": [
+      {
+        "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793938671104
+      }
+    ],
+    "20.1 Write the route role property test": [
+      {
+        "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793938672808
+      }
+    ],
+    "20.2 Write the non-disclosure property test": [
+      {
+        "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793938675678
+      }
+    ],
+    "21. Final checkpoint": [
+      {
+        "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793938678871
+      }
+    ],
+    "1. Pre-flight: unblock the registry edit, the secret-detail path and the migration guards": [
+      {
+        "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793943305745
+      }
+    ],
+    "11. Email_Mask": [
+      {
+        "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793948337048
+      }
+    ]
+  }
+}

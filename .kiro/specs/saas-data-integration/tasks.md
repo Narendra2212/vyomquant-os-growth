@@ -33,7 +33,7 @@ run takes roughly **20 minutes** against PostgreSQL.
 
 ## Tasks
 
-- [ ] 1. Pre-flight: unblock the registry edit, the secret-detail path and the migration guards
+- [x] 1. Pre-flight: unblock the registry edit, the secret-detail path and the migration guards
   - [x] 1.1 Widen the `safe.py` name gate and redaction set
     - In `growth_api/app/safe.py`, change `_permitted_names()` to return the union of
       `registry.declared_env_names()` and a new `DECLARED_FIRST_PARTY_ENVS` tuple holding
@@ -55,7 +55,7 @@ run takes roughly **20 minutes** against PostgreSQL.
     - Replace all three with `len(CONNECTORS)`
     - _Requirements: 20.2_
 
-  - [-] 1.3 Rewrite the three migration-baseline assertions that this feature invalidates
+  - [x] 1.3 Rewrite the three migration-baseline assertions that this feature invalidates
     - `tests/test_repo_state.py::TestDeploymentBoundary::test_no_migration_numbered_005_or_higher`
       asserts the SQL files are exactly 001-004. Replace it with "every file is numbered and
       idempotent, and 001-004 are unedited", keeping the digest check on the four baseline files
@@ -90,7 +90,7 @@ run takes roughly **20 minutes** against PostgreSQL.
     - Standard library only — this module imports nothing from the app
     - _Requirements: 6.1, 6.3, 6.4, 6.5, 6.8_
 
-  - [~] 2.2 Create the shared money strategy module
+  - [x] 2.2 Create the shared money strategy module
     - `tests/money_strategies.py` with a `money()` strategy covering zero, negatives, the signed
       64-bit bounds and all four exponent classes. The exponent classes are what make the round-trip
       property real rather than an INR-only test
@@ -100,7 +100,7 @@ run takes roughly **20 minutes** against PostgreSQL.
     - **Property 8: Money text round-trips, and renders at the recorded exponent**
     - **Validates: Requirements 6.4, 6.5, 6.8**
 
-  - [~] 2.4 Write `growth_api/app/sql/005_money_multicurrency.sql`
+  - [x] 2.4 Write `growth_api/app/sql/005_money_multicurrency.sql`
     - `inr_to_minor(v NUMERIC) RETURNS BIGINT` as `round(v * 100)::bigint`, IMMUTABLE STRICT
     - `ADD COLUMN IF NOT EXISTS` for `payments.amount_minor`/`currency`, the ten commission columns
       (`amount_minor`, `amount_currency`, `base_minor`, `src_amount_minor`, `src_base_minor`,
@@ -358,7 +358,7 @@ run takes roughly **20 minutes** against PostgreSQL.
 - [~] 8. Checkpoint - ingest and commission engine
   - Ensure all tests pass, ask the user if questions arise.
 
-- [ ] 9. Referrer_Classifier, Link_Registry and Unmatched_Queue
+- [~] 9. Referrer_Classifier, Link_Registry and Unmatched_Queue
   - [~] 9.1 Create `growth_api/app/linking.py`
     - `classify`, `rate_for`, `record_relationship`, `propose_link`, `confirm_link`, `unmatched`
     - Classification is a lookup, not a heuristic: a confirmed `link_registry` row means
@@ -427,7 +427,7 @@ run takes roughly **20 minutes** against PostgreSQL.
     - **Property 23: Exactly one Creator_Token is active, at every point in any lifecycle**
     - **Validates: Requirements 16.1, 16.3, 16.4, 16.5, 16.6, 16.7**
 
-- [ ] 11. Email_Mask
+- [x] 11. Email_Mask
   - [x] 11.1 Create `growth_api/app/mask.py`
     - `REPLACEMENT = "*****"` as a fixed run, so its length carries no information about the input.
       A run proportional to the local part's length would leak the length, and for a short local part
@@ -441,7 +441,7 @@ run takes roughly **20 minutes** against PostgreSQL.
     - Standard library only
     - _Requirements: 17.1, 17.3_
 
-  - [~] 11.2 Write the masking bound property test
+  - [x] 11.2 Write the masking bound property test
     - **Property 16: Email_Mask discloses at most the first character**
     - **Validates: Requirements 17.1, 17.2, 17.3, 22.7**
     - State the property structurally — the output's local part **equals** `input_local[:1] +
@@ -630,7 +630,7 @@ run takes roughly **20 minutes** against PostgreSQL.
     - _Requirements: 19.7_
 
 - [ ] 16. The registry change and the Error_Bridge
-  - [~] 16.1 Edit `growth_api/app/registry.py`
+  - [x] 16.1 Edit `growth_api/app/registry.py`
     - Sentry's tier `declared` → `native`, with the full entry from the design: `probe_auth="bearer"`,
       `default_probe_path="/api/0/projects/"`, `probe_secret_envs=("SENTRY_AUTH_TOKEN",)`,
       `action_secret_envs=("SENTRY_AUTH_TOKEN",)`, `route="/admin/products/sentry"`,
@@ -649,14 +649,14 @@ run takes roughly **20 minutes** against PostgreSQL.
     - Update the two roster prose comments to eight and eleven, and the census message
     - _Requirements: 20.2, 20.3, 20.8_
 
-  - [~] 16.2 Update both copies of the connector roster assertion
+  - [x] 16.2 Update both copies of the connector roster assertion
     - `tests/test_integration_actions.py::test_all_seven_connectors_are_registered` and
       `tests/test_integration_connectors.py::test_all_seven_connectors_are_registered` hold the same
       exact seven-key set and both **fail**. Change each to the eight-key set including `sentry`, and
       rename the test with it so the name stops lying
     - _Requirements: 20.8, 22.8_
 
-  - [~] 16.3 Regenerate the derived docs and add the non-registry variables to `EXTRAS`
+  - [x] 16.3 Regenerate the derived docs and add the non-registry variables to `EXTRAS`
     - Add `SENTRY_ORG_SLUG` and `SENTRY_DSN` to `scripts/sync_env_example.py`'s `EXTRAS`, which exists
       for variables `integrations.py` reads that the registry does not model as credentials, along
       with `SAAS_READONLY_DSN`, `PAYOUT_SETTLEMENT_CURRENCY`, `REF_USER_RATE_PCT`, `FX_RATE_BASE_URL`,

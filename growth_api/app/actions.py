@@ -30,6 +30,14 @@ ACTIONS: dict[tuple[str, str], tuple[str, str, str]] = {
     ("mautic", "create_contact"): ("POST", "/api/contacts/new", "mautic_contact"),
     ("n8n", "list_workflows"): ("GET", "/api/v1/workflows", "none"),
     ("n8n", "list_executions"): ("GET", "/api/v1/executions", "none"),
+    # Sentry's two actions land with the registry edit that makes Sentry Tier_Native, not after
+    # it: validation rule 5 checks every read_action against READ_KEYS and every write_action
+    # against ACTION_KEYS, so the registry cannot declare them before the catalog holds them.
+    # The rest of the catalog work stays where the plan put it: the two Twenty pairs, the
+    # `_validated_payload` branch in integrations.py for the resolve body, and the allow-list
+    # that test_prop_action_payloads.py mirrors.
+    ("sentry", "list_issues"): ("GET", "/api/0/organizations/{org_slug}/issues/", "none"),
+    ("sentry", "resolve_issue"): ("PUT", "/api/0/issues/{issue_id}/", "sentry_issue_status"),
 }
 
 ACTION_KEYS: frozenset[tuple[str, str]] = frozenset(ACTIONS)
@@ -52,6 +60,14 @@ CATALOG_EXEMPTIONS: dict[tuple[str, str], str] = {
         "The call creates an event record in PostHog's own event store, which is the record "
         "creation R6.7 permits, and PostHog records can_message_people=False, so R7.7's "
         "precondition does not hold for it."
+    ),
+    ("sentry", "resolve_issue"): (
+        "Resolving an issue sets a status field on an error record in Sentry's own issue "
+        "store, which is the record write R6.7 permits. It delivers nothing to any person: "
+        "Sentry owns its own alerting and this call does not configure or trigger it, and "
+        "Sentry records can_message_people=False, so R7.7's precondition does not hold for "
+        "it. Rule 2 stays unexempted, which is what confirms the path carries no transmit "
+        "segment."
     ),
 }
 

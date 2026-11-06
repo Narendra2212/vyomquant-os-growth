@@ -61,6 +61,7 @@ Integration depth, per product:
 | Mautic | Built in | `7.2.2` | `mautic-7.x/` | [source](https://github.com/mautic/mautic) |
 | n8n | Built in | `2.44.7` | _external_ | [source](https://github.com/n8n-io/n8n) |
 | Postmill | Built in | `1.3.0` | `postmill-app-main/` | [source](https://github.com/postmill-ai/postmill-app) |
+| Sentry | Built in | `26.10.0` | `sentry-master/` | [source](https://github.com/getsentry/sentry) |
 | Twenty CRM | Built in | `0.2.1` | `twenty-main/` | [source](https://github.com/twentyhq/twenty) |
 | PostHog | Opens in product | `untagged-selfhost` | `posthog-master/` | [source](https://github.com/PostHog/posthog) |
 | Activepieces | Planned | `0.93.0` | `activepieces-main/` | [source](https://github.com/activepieces/activepieces) |
@@ -71,7 +72,6 @@ Integration depth, per product:
 | OpenTelemetry Collector | Planned | `v1.70.0` | `opentelemetry-collector-main/` | [source](https://github.com/open-telemetry/opentelemetry-collector) |
 | Plausible analytics | Planned | `v3.2.0` | `analytics-master/` | [source](https://github.com/plausible/analytics) |
 | Postiz | Planned | `1.0.0` | `postiz-app-main/` | [source](https://github.com/gitroomhq/postiz-app) |
-| Sentry | Planned | `26.10.0` | `sentry-master/` | [source](https://github.com/getsentry/sentry) |
 | Temporal | Planned | `v1.31` | `temporal-main/` | [source](https://github.com/temporalio/temporal) |
 | Uptime Kuma | Planned | `3.0.0-beta.0` | `uptime-kuma-master/` | [source](https://github.com/louislam/uptime-kuma) |
 | Windmill | Planned | `1.850.0` | `windmill-main/` | [source](https://github.com/windmill-labs/windmill) |
