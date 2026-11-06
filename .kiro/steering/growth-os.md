@@ -28,10 +28,18 @@ human approval at `/approvals`.
   `docker run -d --rm --name vqpg -e POSTGRES_USER=growth -e POSTGRES_PASSWORD=growth -e POSTGRES_DB=vqtest -p 5433:5432 postgres:16`
   then `GROWTH_DB_URL=postgresql://growth:growth@127.0.0.1:5433/vqtest pytest tests/ -q` (bash), or in Windows PowerShell:
   `$env:GROWTH_DB_URL='postgresql://growth:growth@127.0.0.1:5433/vqtest'; pytest tests/ -q`. Tables are created by the tests.
-  Scope to `tests/`: a bare `pytest -q` walks the vendored product trees and
-  dies with 37 collection errors after about 19 minutes.
+  `pytest.ini` sets `pythonpath = .` and `testpaths = tests`, so a bare `pytest` resolves
+  `growth_api` and collects only `tests/`. Without that file both fail: imports raise
+  ModuleNotFoundError, and collection walks the vendored product trees for about 19 minutes.
   Use 127.0.0.1, not localhost: a separate Windows PostgreSQL may already hold port 5432.
-  If Docker is unavailable, PostgreSQL inside WSL works, started with
+  If Docker is unavailable, a native PostgreSQL cluster works. On the current Windows host one
+  already exists on port 5434 with database `vqtest`, started with
+  `& "C:\Program Files\PostgreSQL\16\bin\pg_ctl.exe" -D "$env:LOCALAPPDATA\Temp\vqtestdb" -o '-p 5434' start`,
+  so the only variable needed is
+  `$env:GROWTH_DB_URL='postgresql://growth:growth@127.0.0.1:5434/vqtest'`.
+  That postmaster dies when the shell call that started it is killed, and a full run takes about
+  27 minutes, so start it and run the suite in one command or start it in the background.
+  PostgreSQL inside WSL also works, started with
   `wsl -d Ubuntu-24.04 -u root -- systemctl start postgresql`, and the distro must
   stay alive for the whole run.
   If a run is interrupted, recreate the database first:
