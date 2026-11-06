@@ -24,11 +24,11 @@ from .actions import ACTION_KEYS, READ_KEYS
 from .auth import ROLE_RANK
 
 Tier = Literal["native", "linked", "declared"]
-Group = Literal["Growth", "Content", "Revenue", "Products", "Operations"]
+Group = Literal["Growth", "Content", "Revenue", "Products", "Operations", "Alternatives"]
 Overlap = Literal["error_tracking", "orchestration", "analytics_bi", "messaging", "none"]
 ProbeAuth = Literal["", "none", "bearer", "raw", "basic", "chatwoot", "n8n"]
 
-GROUP_ORDER: tuple[Group, ...] = ("Growth", "Content", "Revenue", "Products", "Operations")
+GROUP_ORDER: tuple[Group, ...] = ("Growth", "Content", "Revenue", "Products", "Operations", "Alternatives")
 TIERS: frozenset[str] = frozenset({"native", "linked", "declared"})
 TIER_TEXT: dict[str, str] = {
     "native": "Built in",
@@ -79,8 +79,10 @@ BACKLOG_TWELVE: frozenset[str] = frozenset(
     }
 )
 
-#: The four Overlap_Group memberships, recorded exactly (**R1.7**). No group has a winner in
-#: this feature (**R13.6**): the registry records the duplication and stops there.
+#: The four Overlap_Group memberships, recorded exactly (**R1.7**). A winner is now chosen in
+#: three of the four: n8n for orchestration, PostHog for analytics_bi, listmonk for messaging.
+#: Each loser keeps its entry and moves to the Alternatives Sidebar_Group rather than being
+#: deleted, so the duplication stays on the record. error_tracking is settled separately.
 OVERLAP_MEMBERSHIPS: dict[str, frozenset[str]] = {
     "error_tracking": frozenset({"sentry", "glitchtip"}),
     "orchestration": frozenset({"n8n", "windmill", "activepieces", "temporal"}),
@@ -271,7 +273,7 @@ def validate_registry(
             _fail(
                 entry.key,
                 "group",
-                f"is {entry.group!r}, which is not one of the five Sidebar_Group values "
+                f"is {entry.group!r}, which is not one of the six Sidebar_Group values "
                 f"{list(GROUP_ORDER)}",
             )
         if entry.tier not in TIERS:
@@ -615,55 +617,55 @@ _ENTRIES: tuple[RegistryEntry, ...] = (
         upstream="https://gitlab.com/glitchtip/glitchtip",
     ),
     RegistryEntry(
-        key="windmill", label="Windmill", group="Operations", tier="declared", overlap_group="orchestration",
+        key="windmill", label="Windmill", group="Alternatives", tier="declared", overlap_group="orchestration",
         version="1.850.0", vendored_dir="windmill-main",
         purpose="Script and flow orchestration with a developer-first model.",
-        backlog_reason="Overlaps n8n, Activepieces and Temporal for orchestration; no winner chosen.",
+        backlog_reason="n8n is the chosen orchestrator and drives the live workflows; kept as an alternative.",
         memory_note="Heavy: needs a separately sized host. See README.",
         upstream="https://github.com/windmill-labs/windmill",
     ),
     RegistryEntry(
-        key="activepieces", label="Activepieces", group="Operations", tier="declared", overlap_group="orchestration",
+        key="activepieces", label="Activepieces", group="Alternatives", tier="declared", overlap_group="orchestration",
         version="0.93.0", vendored_dir="activepieces-main",
         purpose="No-code automation flows with a large connector library.",
-        backlog_reason="Overlaps n8n, Windmill and Temporal for orchestration; no winner chosen.",
+        backlog_reason="n8n is the chosen orchestrator and drives the live workflows; kept as an alternative.",
         upstream="https://github.com/activepieces/activepieces",
     ),
     RegistryEntry(
-        key="temporal", label="Temporal", group="Operations", tier="declared", overlap_group="orchestration",
+        key="temporal", label="Temporal", group="Alternatives", tier="declared", overlap_group="orchestration",
         version="v1.31", vendored_dir="temporal-main",
         purpose="Durable execution for long-running workflows.",
-        backlog_reason="Overlaps n8n, Windmill and Activepieces for orchestration; no winner chosen.",
+        backlog_reason="n8n is the chosen orchestrator and drives the live workflows; kept as an alternative.",
         memory_note="Heavy: needs a separately sized host. See README.",
         upstream="https://github.com/temporalio/temporal",
     ),
     RegistryEntry(
-        key="metabase", label="Metabase", group="Products", tier="declared", overlap_group="analytics_bi",
+        key="metabase", label="Metabase", group="Alternatives", tier="declared", overlap_group="analytics_bi",
         version="v0.64.2", vendored_dir="metabase-master",
         purpose="Business intelligence dashboards over the Growth OS database.",
-        backlog_reason="Overlaps PostHog and analytics for reporting; no winner chosen in this feature.",
+        backlog_reason="PostHog is the chosen analytics product and is connected; kept as an alternative.",
         memory_note="Heavy: needs a separately sized host. See README.",
         upstream="https://github.com/metabase/metabase",
     ),
     RegistryEntry(
-        key="analytics", label="Plausible analytics", group="Products", tier="declared", overlap_group="analytics_bi",
+        key="analytics", label="Plausible analytics", group="Alternatives", tier="declared", overlap_group="analytics_bi",
         version="v3.2.0", vendored_dir="analytics-master",
         purpose="Privacy-friendly website analytics.",
-        backlog_reason="Overlaps PostHog and Metabase for analytics; no winner chosen in this feature.",
+        backlog_reason="PostHog is the chosen analytics product and is connected; kept as an alternative.",
         upstream="https://github.com/plausible/analytics",
     ),
     RegistryEntry(
-        key="novu", label="Novu", group="Growth", tier="declared", overlap_group="messaging",
+        key="novu", label="Novu", group="Alternatives", tier="declared", overlap_group="messaging",
         version="v2.2.0", vendored_dir="novu-next",
         purpose="Multi-channel notification infrastructure.",
-        backlog_reason="Overlaps listmonk, Mautic and Postiz for messaging; no winner chosen.",
+        backlog_reason="listmonk is the chosen messaging product and is connected; kept as an alternative.",
         upstream="https://github.com/novuhq/novu",
     ),
     RegistryEntry(
-        key="postiz", label="Postiz", group="Content", tier="declared", overlap_group="messaging",
+        key="postiz", label="Postiz", group="Alternatives", tier="declared", overlap_group="messaging",
         version="1.0.0", vendored_dir="postiz-app-main",
         purpose="Social post scheduling across many channels.",
-        backlog_reason="Overlaps Postmill for social publishing and the messaging group; no winner chosen.",
+        backlog_reason="Postmill is the chosen social publisher and listmonk owns messaging; kept as one.",
         upstream="https://github.com/gitroomhq/postiz-app",
     ),
     RegistryEntry(
