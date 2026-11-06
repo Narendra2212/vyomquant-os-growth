@@ -224,10 +224,15 @@ def integrations_page() -> str:
             f'<p class="muted">HTTP status: {esc(row["http_status"] if row["http_status"] is not None else "—")}</p>'
             f'<form method="post" action="/integrations/{esc(row["key"])}/test"><button class="ghost">Test connection</button></form></div>'
         )
+    # Every count on this page is derived from CONNECTORS, which is derived from the registry.
+    # A hardcoded total renders a nonsense ratio (8/7) the moment a connector is added, and
+    # nothing fails: the page is just quietly wrong.
+    total = len(CONNECTORS)
+    slots = f'{total} connector slot' + ('' if total == 1 else 's')
     body = (
-        '<h1>Integrations</h1><p class="muted">Seven connector slots. Configure service URLs and credentials in the local environment; secrets are never shown here.</p>'
-        + f'<div class="grid"><div class="card"><div class="muted">Configured</div><h2>{payload["configured"]}/7</h2></div>'
-        + f'<div class="card"><div class="muted">Connected</div><h2>{payload["connected"]}/7</h2></div></div>'
+        f'<h1>Integrations</h1><p class="muted">{slots}. Configure service URLs and credentials in the local environment; secrets are never shown here.</p>'
+        + f'<div class="grid"><div class="card"><div class="muted">Configured</div><h2>{payload["configured"]}/{total}</h2></div>'
+        + f'<div class="card"><div class="muted">Connected</div><h2>{payload["connected"]}/{total}</h2></div></div>'
         + ''.join(cards)
     )
 

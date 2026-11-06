@@ -3,6 +3,9 @@
 Feature: unified-platform-integration
 Validates: Requirements 5.7, 5.8, 5.9, 5.10, 9.1, 9.2, 9.3, 11.8, 12.1, 12.2, 12.3
 
+Feature: saas-data-integration
+Validates: Requirements 20.2
+
 These four groups are example-based by design. The testing strategy records them as criteria
 that do not vary meaningfully with generated input: the nav cookie either names a real group
 or it does not, and /health either answers or it does not. Generating over them would add
@@ -181,6 +184,37 @@ def test_one_unreachable_product_leaves_every_other_entry_usable(owner, unreacha
     assert len(hrefs) > 8, hrefs
     for href in hrefs:
         assert owner.get(href, follow_redirects=False).status_code in (200, 303), href
+
+def _kpi(markup, label):
+    """The ratio rendered in the integrations KPI card carrying this label."""
+    fragment = markup.split('<div class="muted">' + label + '</div><h2>', 1)[1]
+    return fragment.split("</h2>", 1)[0]
+
+
+def _stated_totals(client):
+    """The page markup, plus the connector total as each KPI card divides by it."""
+    page = client.get("/admin/integrations")
+    assert page.status_code == 200
+    ratios = [_kpi(page.text, label) for label in ("Configured", "Connected")]
+    return page.text, [int(ratio.split("/")[1]) for ratio in ratios]
+
+
+def test_the_integrations_page_counts_the_connectors_it_actually_has(owner, unreachable, monkeypatch):
+    """R20.2. The page used to read "Seven connector slots" and divide both KPIs by a literal
+    7, so an eighth connector would have rendered 8/7 with nothing failing. Trimming
+    CONNECTORS and re-rendering is what proves the counts are derived rather than typed:
+    asserting against today's seven would pass on the hardcoded version too."""
+    total = len(I.CONNECTORS)
+    markup, denominators = _stated_totals(owner)
+    assert denominators == [total, total]
+    assert f"{total} connector slot" in markup
+    assert "Seven connector" not in markup
+
+    monkeypatch.setattr(I, "CONNECTORS", I.CONNECTORS[:-1])
+    markup, denominators = _stated_totals(owner)
+    assert denominators == [total - 1, total - 1]
+    assert f"{total - 1} connector slot" in markup
+
 
 def _audit(action):
     return one(

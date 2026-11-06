@@ -34,7 +34,7 @@ run takes roughly **20 minutes** against PostgreSQL.
 ## Tasks
 
 - [ ] 1. Pre-flight: unblock the registry edit, the secret-detail path and the migration guards
-  - [ ] 1.1 Widen the `safe.py` name gate and redaction set
+  - [x] 1.1 Widen the `safe.py` name gate and redaction set
     - In `growth_api/app/safe.py`, change `_permitted_names()` to return the union of
       `registry.declared_env_names()` and a new `DECLARED_FIRST_PARTY_ENVS` tuple holding
       `SAAS_READONLY_DSN`, `FX_RATE_BASE_URL`, `FX_RATE_API_KEY`, `PAYOUT_SETTLEMENT_CURRENCY`,
@@ -48,14 +48,14 @@ run takes roughly **20 minutes** against PostgreSQL.
       are not secrets and sit below `_MIN_REDACTABLE = 6` at their real values
     - _Requirements: 20.7, 22.2, 22.3_
 
-  - [ ] 1.2 Replace the hardcoded connector counts in `integrations.py`
+  - [x] 1.2 Replace the hardcoded connector counts in `integrations.py`
     - `integrations_page` holds the literal `"Seven connector slots"` and the two f-string literals
       `{payload["configured"]}/7` and `{payload["connected"]}/7`. Once Sentry joins the connector
       set these render `8/7`. Not a test failure — a silently wrong page
     - Replace all three with `len(CONNECTORS)`
     - _Requirements: 20.2_
 
-  - [ ] 1.3 Rewrite the three migration-baseline assertions that this feature invalidates
+  - [-] 1.3 Rewrite the three migration-baseline assertions that this feature invalidates
     - `tests/test_repo_state.py::TestDeploymentBoundary::test_no_migration_numbered_005_or_higher`
       asserts the SQL files are exactly 001-004. Replace it with "every file is numbered and
       idempotent, and 001-004 are unedited", keeping the digest check on the four baseline files
@@ -72,7 +72,7 @@ run takes roughly **20 minutes** against PostgreSQL.
     - _Requirements: 22.2_
 
 - [ ] 2. Money_Amount representation and the additive money migration
-  - [ ] 2.1 Create `growth_api/app/money.py`
+  - [x] 2.1 Create `growth_api/app/money.py`
     - `Money(minor: int, currency: str)` frozen slots dataclass; `EXPONENTS` holding the ISO 4217
       decimal exponents (INR 2, USD 2, JPY 0, BHD 3 and the rest of the table); `SYMBOLS` for
       display only
@@ -90,17 +90,17 @@ run takes roughly **20 minutes** against PostgreSQL.
     - Standard library only — this module imports nothing from the app
     - _Requirements: 6.1, 6.3, 6.4, 6.5, 6.8_
 
-  - [ ] 2.2 Create the shared money strategy module
+  - [~] 2.2 Create the shared money strategy module
     - `tests/money_strategies.py` with a `money()` strategy covering zero, negatives, the signed
       64-bit bounds and all four exponent classes. The exponent classes are what make the round-trip
       property real rather than an INR-only test
     - _Requirements: 6.5_
 
-  - [ ] 2.3 Write the money text property test
+  - [~] 2.3 Write the money text property test
     - **Property 8: Money text round-trips, and renders at the recorded exponent**
     - **Validates: Requirements 6.4, 6.5, 6.8**
 
-  - [ ] 2.4 Write `growth_api/app/sql/005_money_multicurrency.sql`
+  - [~] 2.4 Write `growth_api/app/sql/005_money_multicurrency.sql`
     - `inr_to_minor(v NUMERIC) RETURNS BIGINT` as `round(v * 100)::bigint`, IMMUTABLE STRICT
     - `ADD COLUMN IF NOT EXISTS` for `payments.amount_minor`/`currency`, the ten commission columns
       (`amount_minor`, `amount_currency`, `base_minor`, `src_amount_minor`, `src_base_minor`,
@@ -116,14 +116,14 @@ run takes roughly **20 minutes** against PostgreSQL.
       `002`'s `affiliate_stats` fail to compile, which makes `migrate.run()` raise on every boot
     - _Requirements: 6.2, 7.1, 7.2, 7.3, 7.4, 7.5, 22.9_
 
-  - [ ] 2.5 Write the money schema example tests
+  - [~] 2.5 Write the money schema example tests
     - The money column pairs exist on all three tables with the expected types and nullability
     - The 001-004 digests are unchanged and `migrate.run()` succeeds twice consecutively, which is
       what proves `002`'s view still compiles after the additive change
     - _Requirements: 6.1, 6.2, 7.5_
 
 - [ ] 3. Remaining Growth_OS schema
-  - [ ] 3.1 Write `growth_api/app/sql/006_commission_integrity.sql`
+  - [~] 3.1 Write `growth_api/app/sql/006_commission_integrity.sql`
     - `ALTER TABLE commissions DROP CONSTRAINT IF EXISTS commissions_payment_id_status_key`
     - Add `adjustment_reason TEXT` and `provisional BOOLEAN NOT NULL DEFAULT false`, plus
       `commissions_adjustment_reason_check` tying `status = 'adjustment'` to a non-NULL reason drawn
@@ -139,7 +139,7 @@ run takes roughly **20 minutes** against PostgreSQL.
       `ON CONFLICT DO NOTHING` would silently drop the second
     - _Requirements: 3.3, 3.4, 3.5, 9.5, 10.3, 11.2, 11.3, 22.9_
 
-  - [ ] 3.2 Write `growth_api/app/sql/007_saas_ingest.sql`
+  - [~] 3.2 Write `growth_api/app/sql/007_saas_ingest.sql`
     - `product_events` gains `event_id`, `source` (CHECK in `('webhook','backfill','manual')`,
       default `'webhook'`), `source_ts` and `id_mismatch`
     - `uq_product_events_event_id` — unique on `(event_id)` **where `event_id IS NOT NULL`**, so the
@@ -147,7 +147,7 @@ run takes roughly **20 minutes** against PostgreSQL.
     - `ingest_dead_letters` and `reconciliation_divergences` as specified in the design
     - _Requirements: 3.1, 3.2, 3.6, 5.4, 5.6, 22.9_
 
-  - [ ] 3.3 Write `growth_api/app/sql/008_linking_and_tokens.sql`
+  - [~] 3.3 Write `growth_api/app/sql/008_linking_and_tokens.sql`
     - `affiliates.kind` (CHECK in `('creator','user_referrer')`, default `'creator'`) and
       `affiliates.saas_account_id`
     - `link_registry` with `uq_link_affiliate_confirmed` and `uq_link_account_confirmed`, both
@@ -159,14 +159,14 @@ run takes roughly **20 minutes** against PostgreSQL.
       no-op
     - _Requirements: 8.8, 9.6, 9.8, 16.1, 22.9_
 
-  - [ ] 3.4 Write `growth_api/app/sql/009_fx_and_crm.sql`
+  - [~] 3.4 Write `growth_api/app/sql/009_fx_and_crm.sql`
     - `fx_rates` keyed on `(base, quote, rate_date)` with `CHECK (rate > 0)` — a zero or negative
       rate reaching this table would produce a zero or sign-flipped commission, and the database is
       the last place that can refuse it
     - `crm_links` keyed on `email_lower`, which is the uniqueness authority for R19.4
     - _Requirements: 6.6, 19.3, 19.4, 22.9_
 
-  - [ ] 3.5 Write `growth_api/app/sql/010_views.sql`
+  - [~] 3.5 Write `growth_api/app/sql/010_views.sql`
     - Redefine `affiliate_stats` over the minor-unit columns, keeping every existing column name and
       adding `*_minor` siblings so `dashboard.py`, `main.py`'s weekly report and `/admin/affiliates`
       keep reading the names they read today. This definition wins because `010` sorts after `002`
@@ -177,7 +177,7 @@ run takes roughly **20 minutes** against PostgreSQL.
     - Neither view masks an email; masking happens in `scope.py` on the way out
     - _Requirements: 5.5, 7.6, 14.2, 14.3, 14.4, 14.5, 22.9_
 
-  - [ ] 3.6 Write the migration invariance property test
+  - [~] 3.6 Write the migration invariance property test
     - **Property 10: The money migration is idempotent and conserves every total**
     - **Validates: Requirements 7.2, 7.3, 7.4, 7.6, 7.7, 22.6**
     - Seed generated rows with major-unit values, run the real `migrate.run()` n times, and compare.
@@ -187,11 +187,11 @@ run takes roughly **20 minutes** against PostgreSQL.
       negative ties — the agreement between PostgreSQL's `round` and Python's `ROUND_HALF_UP` is the
       thing under test
 
-- [ ] 4. Checkpoint - schema and money representation
+- [~] 4. Checkpoint - schema and money representation
   - Ensure all tests pass, ask the user if questions arise.
 
 - [ ] 5. Event_Ingest: the new vocabulary, before any SaaS trigger exists
-  - [ ] 5.1 Create `growth_api/app/ingest.py`
+  - [~] 5.1 Create `growth_api/app/ingest.py`
     - `EVENT_NAMES` frozenset holding the five existing names and the seven new ones; `Accepted`
       frozen dataclass carrying `event_id`, `event`, `email`, `props`, `duplicate`; `Rejected`
       exception carrying status and a closed-vocabulary reason; `ingest(raw, parsed)` and
@@ -210,7 +210,7 @@ run takes roughly **20 minutes** against PostgreSQL.
     - Signature verification stays in `main.py`; `ingest.py` never sees the signature
     - _Requirements: 2.1, 2.2, 2.3, 2.4, 2.5, 2.6, 2.7, 2.8, 3.1, 3.6_
 
-  - [ ] 5.2 Wire `POST /events` in `main.py` to `ingest.py` and add the dispatch table
+  - [~] 5.2 Wire `POST /events` in `main.py` to `ingest.py` and add the dispatch table
     - Keep the route, the raw-body HMAC check and the 401-on-mismatch behaviour exactly as they are;
       a signature failure writes no Event_Store row and **no dead-letter row**
     - A single `INSERT ... ON CONFLICT (event_id) DO NOTHING RETURNING id` commits before the
@@ -226,7 +226,7 @@ run takes roughly **20 minutes** against PostgreSQL.
       because of a failure downstream of it
     - _Requirements: 1.3, 1.4, 2.7, 3.2, 3.6_
 
-  - [ ] 5.3 Accept the legacy `amount_inr` payload shape for one release
+  - [~] 5.3 Accept the legacy `amount_inr` payload shape for one release
     - `amount_minor` plus `currency` when present; `amount_inr` read as
       `from_major(Decimal(value), "INR")` when not
     - This is the only way the ingest change can deploy before the SaaS triggers without a window in
@@ -234,7 +234,7 @@ run takes roughly **20 minutes** against PostgreSQL.
       the legacy branch honest. Mark the branch with the removal condition in a comment
     - _Requirements: 1.4, 2.3, 6.2_
 
-  - [ ] 5.4 Create `tests/saas_strategies.py` with the payload and email strategies
+  - [~] 5.4 Create `tests/saas_strategies.py` with the payload and email strategies
     - `event_payload()` covering every field in the envelope table, present-but-empty variants, wrong
       types and near-miss event names
     - `email()` covering unicode local parts, quoted local parts, multiple `@`, a local part made
@@ -242,15 +242,15 @@ run takes roughly **20 minutes** against PostgreSQL.
       `None` — each is a way `mask_email` can return its input
     - _Requirements: 2.3, 2.4, 17.2_
 
-  - [ ] 5.5 Write the signature verification property test
+  - [~] 5.5 Write the signature verification property test
     - **Property 1: Signature verification admits exactly the correctly signed bodies**
     - **Validates: Requirements 1.2, 1.3**
 
-  - [ ] 5.6 Write the rejected-payload property test
+  - [~] 5.6 Write the rejected-payload property test
     - **Property 2: A rejected payload is recorded once, and nothing downstream happens**
     - **Validates: Requirements 2.3, 2.4, 3.6**
 
-  - [ ] 5.7 Write the currency refusal property test
+  - [~] 5.7 Write the currency refusal property test
     - **Property 3: An unrecognised currency code is refused everywhere it is read**
     - **Validates: Requirements 2.8, 6.3**
 
@@ -262,7 +262,7 @@ run takes roughly **20 minutes** against PostgreSQL.
     - **Property 5: An unknown event name is parked, never dispatched**
     - **Validates: Requirements 2.7**
 
-  - [ ] 5.10 Write the Event_Ingest example tests
+  - [~] 5.10 Write the Event_Ingest example tests
     - One case per event name asserting acceptance and the expected dispatch
     - One latency example asserting the accepted-payload response with a generous bound; the
       durability half of R1.4 belongs to Property 6
@@ -271,7 +271,7 @@ run takes roughly **20 minutes** against PostgreSQL.
     - _Requirements: 1.4, 2.1, 2.2, 21.2, 21.5, 21.6_
 
 - [ ] 6. Fx_Rate_Record lookup
-  - [ ] 6.1 Create `growth_api/app/fx.py`
+  - [~] 6.1 Create `growth_api/app/fx.py`
     - `FxRate` frozen dataclass; `RateUnavailable`; `rate_for(base, quote, on)`
     - Source is Frankfurter at `FX_RATE_BASE_URL`, defaulting to `https://api.frankfurter.dev`, with
       `FX_RATE_API_KEY` empty by default and sent as a bearer token when set
@@ -283,13 +283,13 @@ run takes roughly **20 minutes** against PostgreSQL.
       for that pair and day and the multi-currency tests run with no network by seeding the cache
     - _Requirements: 6.6_
 
-  - [ ] 6.2 Write the FX example tests
+  - [~] 6.2 Write the FX example tests
     - Each failure mode returns `RateUnavailable`; a weekend request records the returned date; a
       cached pair issues no HTTP call; a zero rate is refused by the table's CHECK
     - _Requirements: 6.6_
 
 - [ ] 7. Commission_Engine
-  - [ ] 7.1 Rewrite `on_payment` in `affiliates.py`
+  - [~] 7.1 Rewrite `on_payment` in `affiliates.py`
     - Signature becomes `on_payment(email, payment_id, amount: Money, plan, paid_at)`
     - Eligibility comes from the SaaS relationship record, not from a click. Stop consulting the
       click window; `AFF_COOKIE_DAYS` survives only as the window within which a `clicks` row may be
@@ -309,7 +309,7 @@ run takes roughly **20 minutes** against PostgreSQL.
     - Referrer equal to payer → relationship `rejected` with reason `self-referral`, no commission
     - _Requirements: 3.5, 6.6, 10.1, 10.2, 10.3, 10.4, 10.5, 10.6, 10.7, 13.1, 13.2, 13.5, 13.6, 13.7_
 
-  - [ ] 7.2 Rewrite `on_refund` in `affiliates.py` and void the matching reward in `referrals.py`
+  - [~] 7.2 Rewrite `on_refund` in `affiliates.py` and void the matching reward in `referrals.py`
     - `pending` or `payable` with no payout → status `clawed_back`
     - `paid` → one adjustment row carrying the negated settlement Money_Amount and
       `adjustment_reason = 'refund_clawback'`, so the insert lands in `uq_commissions_adjustment`
@@ -318,7 +318,7 @@ run takes roughly **20 minutes** against PostgreSQL.
     - A `pending` or `ready` referral reward becomes `void`
     - _Requirements: 3.4, 11.1, 11.2, 11.3, 11.6_
 
-  - [ ] 7.3 Add `retry_deferred` and `POST /commissions/retry-deferred`
+  - [~] 7.3 Add `retry_deferred` and `POST /commissions/retry-deferred`
     - Applies deferred refunds, creates commissions whose relationship arrived late, and retries
       commissions deferred for a missing FX rate
     - `Depends(require_key)`, matching every other n8n-called endpoint; it renders no page, so
@@ -328,25 +328,25 @@ run takes roughly **20 minutes** against PostgreSQL.
       available
     - _Requirements: 3.4, 3.5_
 
-  - [ ] 7.4 Write the single-live-commission property test
+  - [~] 7.4 Write the single-live-commission property test
     - **Property 6: At most one live commission per payment, under any sequence of operations**
     - **Validates: Requirements 1.4, 3.2, 3.3, 10.3**
 
-  - [ ] 7.5 Write the out-of-order convergence property test
+  - [~] 7.5 Write the out-of-order convergence property test
     - **Property 7: Late events converge on the in-order result**
     - **Validates: Requirements 3.4, 3.5, 10.4, 10.5, 10.6**
     - Generate across month ends and 29 February, which is where the retired 30.5-day approximation
       was wrong
 
-  - [ ] 7.6 Write the commission self-explanation property test
+  - [~] 7.6 Write the commission self-explanation property test
     - **Property 9: A commission row explains itself**
     - **Validates: Requirements 6.6, 10.7**
 
-  - [ ] 7.7 Write the clicks-cannot-move-money property test
+  - [~] 7.7 Write the clicks-cannot-move-money property test
     - **Property 19: Clicks cannot move money**
     - **Validates: Requirements 13.1, 13.2, 13.3, 13.4, 13.5, 13.6, 13.7**
 
-  - [ ] 7.8 Write five of the six R22.4 named example tests
+  - [~] 7.8 Write five of the six R22.4 named example tests
     - `test_commission_created_at_tier_rate`
     - `test_second_delivery_creates_no_second_commission`
     - `test_refund_clawbacks_a_payable_commission`
@@ -355,11 +355,11 @@ run takes roughly **20 minutes** against PostgreSQL.
     - The TDS example lands in task 13.5
     - _Requirements: 22.4_
 
-- [ ] 8. Checkpoint - ingest and commission engine
+- [~] 8. Checkpoint - ingest and commission engine
   - Ensure all tests pass, ask the user if questions arise.
 
 - [ ] 9. Referrer_Classifier, Link_Registry and Unmatched_Queue
-  - [ ] 9.1 Create `growth_api/app/linking.py`
+  - [~] 9.1 Create `growth_api/app/linking.py`
     - `classify`, `rate_for`, `record_relationship`, `propose_link`, `confirm_link`, `unmatched`
     - Classification is a lookup, not a heuristic: a confirmed `link_registry` row means
       Creator_Referrer, its absence means User_Referrer. An email match between `affiliates.email`
@@ -376,7 +376,7 @@ run takes roughly **20 minutes** against PostgreSQL.
       new one, the actor and the timestamp
     - _Requirements: 8.1, 8.2, 8.3, 8.4, 8.5, 8.6, 8.7, 8.8, 9.1, 9.2, 9.4, 9.5, 9.6_
 
-  - [ ] 9.2 Add the Unmatched_Queue page and both confirmation routes
+  - [~] 9.2 Add the Unmatched_Queue page and both confirmation routes
     - `/admin/unmatched` listing the referrer account identifier, the referral code, the count of
       referred accounts, the provisional commission total and any proposed link
     - The admin confirmation action carries `Depends(require_admin)`
@@ -385,26 +385,26 @@ run takes roughly **20 minutes** against PostgreSQL.
       existing `_h()` helper
     - _Requirements: 9.1, 9.3, 9.7, 9.8, 9.9_
 
-  - [ ] 9.3 Write the classification property test
+  - [~] 9.3 Write the classification property test
     - **Property 11: Classification and rate follow the registry, never an email match**
     - **Validates: Requirements 8.2, 8.3, 8.4, 8.5, 8.6, 8.7, 9.1, 9.2, 9.4**
 
-  - [ ] 9.4 Write the adjustment conservation property test
+  - [~] 9.4 Write the adjustment conservation property test
     - **Property 12: Adjustments are conserved, bounded and do not collide**
     - **Validates: Requirements 9.5, 11.2, 11.3**
     - Include the case this feature exists to fix: a `rate_correction` already present on a payment
       that is then refunded, so the `refund_clawback` insert must not be silently dropped
 
-  - [ ] 9.5 Write the link bijection property test
+  - [~] 9.5 Write the link bijection property test
     - **Property 27: Confirmed links form a partial bijection, and classification changes replay**
     - **Validates: Requirements 8.8, 9.3, 9.6, 9.7, 9.8**
 
-  - [ ] 9.6 Write the classification example test
+  - [~] 9.6 Write the classification example test
     - Classification reads `link_registry` and the relationship record, and never `clicks`
     - _Requirements: 8.1_
 
 - [ ] 10. Token_Manager
-  - [ ] 10.1 Create `growth_api/app/tokens.py`
+  - [~] 10.1 Create `growth_api/app/tokens.py`
     - `issue`, `rotate`, `revoke_all`, `resolve`
     - `rotate` issues `secrets.token_urlsafe(24)` — 192 bits — and revokes the previous token **in
       the same transaction**, which needs a single `db.conn()` block rather than two `q()` calls
@@ -416,19 +416,19 @@ run takes roughly **20 minutes** against PostgreSQL.
       compliance gate like every other outbound message
     - _Requirements: 16.1, 16.3, 16.4, 16.5_
 
-  - [ ] 10.2 Add the rotate and revoke routes and the status-driven revocation hook
+  - [~] 10.2 Add the rotate and revoke routes and the status-driven revocation hook
     - Both routes carry `Depends(require_admin)`
     - The affiliate status handler calls `tokens.revoke_all` and NULLs the mirror when a status
       becomes `terminated` or `declined`, which makes `/contract/{token}` 404 as well. Statuses
       `invited`, `active` and `paused` keep accepting the current token
     - _Requirements: 16.3, 16.6, 16.7, 16.8_
 
-  - [ ] 10.3 Write the token lifecycle property test
+  - [~] 10.3 Write the token lifecycle property test
     - **Property 23: Exactly one Creator_Token is active, at every point in any lifecycle**
     - **Validates: Requirements 16.1, 16.3, 16.4, 16.5, 16.6, 16.7**
 
 - [ ] 11. Email_Mask
-  - [ ] 11.1 Create `growth_api/app/mask.py`
+  - [x] 11.1 Create `growth_api/app/mask.py`
     - `REPLACEMENT = "*****"` as a fixed run, so its length carries no information about the input.
       A run proportional to the local part's length would leak the length, and for a short local part
       that materially narrows a guess
@@ -441,7 +441,7 @@ run takes roughly **20 minutes** against PostgreSQL.
     - Standard library only
     - _Requirements: 17.1, 17.3_
 
-  - [ ] 11.2 Write the masking bound property test
+  - [~] 11.2 Write the masking bound property test
     - **Property 16: Email_Mask discloses at most the first character**
     - **Validates: Requirements 17.1, 17.2, 17.3, 22.7**
     - State the property structurally — the output's local part **equals** `input_local[:1] +
@@ -449,7 +449,7 @@ run takes roughly **20 minutes** against PostgreSQL.
       substring search would false-pass on an input whose characters coincide with the replacement run
 
 - [ ] 12. Scoped_Accessor and Creator_Portal
-  - [ ] 12.1 Create `growth_api/app/scope.py`
+  - [~] 12.1 Create `growth_api/app/scope.py`
     - `Scope` frozen dataclass; `ScopedAccessor.for_token` as the **only** constructor, returning
       `None` when the token does not resolve to exactly one affiliate, so no instance exists without
       a bound identifier
@@ -463,7 +463,7 @@ run takes roughly **20 minutes** against PostgreSQL.
       Scoped_Accessor as this feature's enforcement mechanism
     - _Requirements: 15.1, 15.2, 15.3, 15.6, 15.7, 17.4_
 
-  - [ ] 12.2 Create `growth_api/app/portal.py` and move `GET /p/{token}` out of `affiliates.py`
+  - [~] 12.2 Create `growth_api/app/portal.py` and move `GET /p/{token}` out of `affiliates.py`
     - Same path. `portal.py` imports `scope`, `money`, `mask` and the product facts, and **must not
       import `db`** — that import boundary is the mechanism for R15.1 and R15.6, and it makes the
       claim "the portal issues no query outside Scoped_Accessor" a property of the import graph
@@ -478,7 +478,7 @@ run takes roughly **20 minutes** against PostgreSQL.
     - Remove the old `dashboard(token)` handler from `affiliates.py`
     - _Requirements: 14.1, 14.2, 14.3, 14.4, 14.5, 14.6, 14.7, 15.1, 15.5, 16.2, 17.4, 17.5, 18.2_
 
-  - [ ] 12.3 Add the `affiliate_world()` strategy to `tests/saas_strategies.py`
+  - [~] 12.3 Add the `affiliate_world()` strategy to `tests/saas_strategies.py`
     - Two or more affiliates with **disjoint, distinguishable** generated values: distinct email
       domains, distinct amount ranges, distinct codes
     - This is what decides whether the isolation property is worth having. If both affiliates can
@@ -486,7 +486,7 @@ run takes roughly **20 minutes** against PostgreSQL.
       indistinguishable from A's own data and the test passes while the defect ships
     - _Requirements: 15.4, 22.5_
 
-  - [ ] 12.4 Write the creator isolation property test
+  - [~] 12.4 Write the creator isolation property test
     - **Property 14: Creator row isolation**
     - **Validates: Requirements 15.4, 22.5**
     - Build two affiliates from `affiliate_world()`, render for the first, and assert the returned
@@ -495,7 +495,7 @@ run takes roughly **20 minutes** against PostgreSQL.
       present, so the test cannot pass against an empty page. A property that passes on an empty
       string is not a property
 
-  - [ ] 12.5 Write the non-resolving token property test
+  - [~] 12.5 Write the non-resolving token property test
     - **Property 15: A token that is not an active token reveals nothing**
     - **Validates: Requirements 15.5, 16.2**
 
@@ -503,22 +503,22 @@ run takes roughly **20 minutes** against PostgreSQL.
     - **Property 20: The portal renders every documented row and field**
     - **Validates: Requirements 14.1, 14.2, 14.3, 14.4, 14.5, 17.4**
 
-  - [ ] 12.7 Write the portal disclosure property test
+  - [~] 12.7 Write the portal disclosure property test
     - **Property 21: The portal discloses no forbidden figure, no full address and no session**
     - **Validates: Requirements 14.7, 17.5, 18.2**
 
-  - [ ] 12.8 Write the scoped-query property test
+  - [~] 12.8 Write the scoped-query property test
     - **Property 22: Every query Scoped_Accessor issues carries the resolved affiliate identifier**
     - **Validates: Requirements 15.2, 15.3**
 
-  - [ ] 12.9 Write the import-boundary and masking example tests
+  - [~] 12.9 Write the import-boundary and masking example tests
     - `portal.py`'s imports exclude `db`, and `scope.py` is the only module issuing creator-scoped SQL
     - The portal template interpolates from `product_facts.json` and holds no hardcoded claim string
     - The admin area shows the unmasked address to a signed-in admin and refuses below admin
     - The `scope.py` docstring and the README record row-level security as the upgrade path
     - _Requirements: 14.6, 15.1, 15.6, 15.7, 17.6_
 
-  - [ ] 12.10 Record the row-level-security upgrade path in the README
+  - [~] 12.10 Record the row-level-security upgrade path in the README
     - A subsection naming Scoped_Accessor as this feature's enforcement mechanism and row-level
       security on the creator-readable tables as the upgrade path
     - _Requirements: 15.7_
@@ -531,7 +531,7 @@ run takes roughly **20 minutes** against PostgreSQL.
     - _Requirements: 15.7_
 
 - [ ] 13. Payout_Engine
-  - [ ] 13.1 Rewrite `run_payouts` over Settlement_Currency
+  - [~] 13.1 Rewrite `run_payouts` over Settlement_Currency
     - Aggregate commissions by their settlement minor-unit column, so a creator with USD and INR
       referrals receives one INR payout
     - Run over Creator_Referrer and User_Referrer commissions alike, creating a lightweight
@@ -549,32 +549,32 @@ run takes roughly **20 minutes** against PostgreSQL.
       anyone editing a number. Document the misleading suffix in `.env.example` and in the code
     - _Requirements: 6.7, 11.4, 11.5, 12.1, 12.2, 12.3, 12.4, 12.5, 12.6, 12.9_
 
-  - [ ] 13.2 Add the admin form that sets the PAN indicator and the payout method
+  - [~] 13.2 Add the admin form that sets the PAN indicator and the payout method
     - `affiliates.pan_provided` and `affiliates.payout_method` already exist in `002` and are already
       displayed on `/admin/payouts`, but nothing sets them. Add the form and handler, with
       `Depends(require_admin)`
     - Source no PAN value from SaaS_Platform and store none anywhere: `pan_provided` stays a boolean
     - _Requirements: 21.7, 21.8_
 
-  - [ ] 13.3 Write the refund and promotion property test
+  - [~] 13.3 Write the refund and promotion property test
     - **Property 13: Refund and promotion land every row in its documented status**
     - **Validates: Requirements 11.1, 11.4, 11.5, 11.6**
 
-  - [ ] 13.4 Write the payout and TDS property test
+  - [~] 13.4 Write the payout and TDS property test
     - **Property 24: Payouts are built in Settlement_Currency, once per period, with TDS at the threshold**
     - **Validates: Requirements 6.7, 12.1, 12.2, 12.3, 12.4, 12.5, 12.6, 12.9**
 
-  - [ ] 13.5 Write the payout example tests
+  - [~] 13.5 Write the payout example tests
     - `test_tds_deducted_only_once_the_fy_threshold_is_crossed` — the sixth R22.4 scenario
     - Recording a settlement reference sets status `paid` and stores the reference, the settlement
       timestamp and the acting user identifier
     - _Requirements: 12.7, 12.8, 22.4_
 
-- [ ] 14. Checkpoint - linking, portal and payouts
+- [~] 14. Checkpoint - linking, portal and payouts
   - Ensure all tests pass, ask the user if questions arise.
 
 - [ ] 15. CRM_Sync into Twenty
-  - [ ] 15.1 Extract `integrations.call_action` as the single outbound entry point
+  - [~] 15.1 Extract `integrations.call_action` as the single outbound entry point
     - `call_action(provider, action, *, path_params=None, payload=None, timeout=10)` refuses any pair
       absent from `ACTIONS`, percent-encodes every path parameter, and accepts no caller-supplied
       origin. `run_integration_action` delegates to it and keeps its HTTP-specific concerns — the
@@ -588,7 +588,7 @@ run takes roughly **20 minutes** against PostgreSQL.
       name. No response body, header or origin in any message
     - _Requirements: 19.1, 19.2, 22.3_
 
-  - [ ] 15.2 Add the three catalog entries and update the mirrored allow-list
+  - [~] 15.2 Add the three catalog entries and update the mirrored allow-list
     - `("twenty", "find_person")` GET `/rest/people?filter=emails.primaryEmail[eq]:{email}&limit=1`
     - `("twenty", "update_person")` PATCH `/rest/people/{person_id}`
     - `("sentry", "resolve_issue")` PUT `/api/0/issues/{issue_id}/`
@@ -600,7 +600,7 @@ run takes roughly **20 minutes** against PostgreSQL.
       the matching `ALLOWED` and `MINIMAL` entries and update the test
     - _Requirements: 19.7, 20.5, 22.8_
 
-  - [ ] 15.3 Create `growth_api/app/crmsync.py`
+  - [~] 15.3 Create `growth_api/app/crmsync.py`
     - `sync_person(email, *, name, subscription_state)`
     - Claim the identity first: `INSERT INTO crm_links (email_lower) VALUES (lower(email)) ON CONFLICT
       DO NOTHING RETURNING email_lower`. The Growth_OS primary key decides uniqueness once, under
@@ -616,7 +616,7 @@ run takes roughly **20 minutes** against PostgreSQL.
     - Send no message to any person; write only record fields
     - _Requirements: 19.1, 19.2, 19.3, 19.4, 19.5, 19.6, 19.7_
 
-  - [ ] 15.4 Write the CRM identity property test
+  - [~] 15.4 Write the CRM identity property test
     - **Property 17: One Twenty person per email, under any delivery order or letter case**
     - **Validates: Requirements 19.1, 19.2, 19.3, 19.4**
 
@@ -624,13 +624,13 @@ run takes roughly **20 minutes** against PostgreSQL.
     - **Property 29: CRM retry is bounded, and exhaustion does not stop the batch**
     - **Validates: Requirements 19.5, 19.6**
 
-  - [ ] 15.6 Write the catalog example test
+  - [~] 15.6 Write the catalog example test
     - `catalog_violations()` returns empty with the two new write actions and their exemption reasons
       present, which is how R19.7 becomes checkable by an existing test rather than by inspection
     - _Requirements: 19.7_
 
 - [ ] 16. The registry change and the Error_Bridge
-  - [ ] 16.1 Edit `growth_api/app/registry.py`
+  - [~] 16.1 Edit `growth_api/app/registry.py`
     - Sentry's tier `declared` → `native`, with the full entry from the design: `probe_auth="bearer"`,
       `default_probe_path="/api/0/projects/"`, `probe_secret_envs=("SENTRY_AUTH_TOKEN",)`,
       `action_secret_envs=("SENTRY_AUTH_TOKEN",)`, `route="/admin/products/sentry"`,
@@ -649,14 +649,14 @@ run takes roughly **20 minutes** against PostgreSQL.
     - Update the two roster prose comments to eight and eleven, and the census message
     - _Requirements: 20.2, 20.3, 20.8_
 
-  - [ ] 16.2 Update both copies of the connector roster assertion
+  - [~] 16.2 Update both copies of the connector roster assertion
     - `tests/test_integration_actions.py::test_all_seven_connectors_are_registered` and
       `tests/test_integration_connectors.py::test_all_seven_connectors_are_registered` hold the same
       exact seven-key set and both **fail**. Change each to the eight-key set including `sentry`, and
       rename the test with it so the name stops lying
     - _Requirements: 20.8, 22.8_
 
-  - [ ] 16.3 Regenerate the derived docs and add the non-registry variables to `EXTRAS`
+  - [~] 16.3 Regenerate the derived docs and add the non-registry variables to `EXTRAS`
     - Add `SENTRY_ORG_SLUG` and `SENTRY_DSN` to `scripts/sync_env_example.py`'s `EXTRAS`, which exists
       for variables `integrations.py` reads that the registry does not model as credentials, along
       with `SAAS_READONLY_DSN`, `PAYOUT_SETTLEMENT_CURRENCY`, `REF_USER_RATE_PCT`, `FX_RATE_BASE_URL`,
@@ -670,7 +670,7 @@ run takes roughly **20 minutes** against PostgreSQL.
       the generators are re-run
     - _Requirements: 22.1, 22.8_
 
-  - [ ] 16.4 Create `growth_api/app/errors.py` and dispatch to it from `products.py`
+  - [~] 16.4 Create `growth_api/app/errors.py` and dispatch to it from `products.py`
     - `Issue` frozen dataclass; `list_unresolved(limit=50)` against
       `GET /api/0/organizations/{org_slug}/issues/`, which applies a default `is:unresolved` query;
       `resolve(issue_id, *, actor_id)` via `PUT /api/0/issues/{issue_id}/` with
@@ -689,7 +689,7 @@ run takes roughly **20 minutes** against PostgreSQL.
       `registry.secret_env_names()`, which `safe._secret_values()` already reads on every call
     - _Requirements: 20.4, 20.5, 20.6, 20.7, 20.9_
 
-  - [ ] 16.5 Initialise Sentry in Growth_OS with the system tag
+  - [~] 16.5 Initialise Sentry in Growth_OS with the system tag
     - In `main.py`, initialise the SDK when `SENTRY_DSN` is set and no-op when it is not, setting the
       tag `system=growth-os`. Add `sentry-sdk` to `growth_api/requirements.txt`; it is a runtime
       dependency, unlike the test-only line
@@ -699,7 +699,7 @@ run takes roughly **20 minutes** against PostgreSQL.
     - **Property 28: The Error_Bridge renders every issue field, and is honest about origin**
     - **Validates: Requirements 20.4**
 
-  - [ ] 16.7 Write the registry and Error_Bridge example tests
+  - [~] 16.7 Write the registry and Error_Bridge example tests
     - The Sentry entry's tier, `memory_note` and `backlog_reason`, including the capacity figures
     - The roster frozensets, the census size, the four overlap memberships, and GlitchTip's recorded
       withdrawal
@@ -708,7 +708,7 @@ run takes roughly **20 minutes** against PostgreSQL.
     - The resolve stub received `PUT` with status resolved, and an audit row names the actor
     - _Requirements: 18.1, 18.3, 20.2, 20.3, 20.5, 20.8_
 
-  - [ ] 16.8 Re-confirm the six order-dependent assertions the registry edit does not break
+  - [~] 16.8 Re-confirm the six order-dependent assertions the registry edit does not break
     - These still pass and must be **run and confirmed**, not assumed:
       `tests/test_registry_import.py` `PURITY_GUARD` `len(reg.REGISTRY) == 19`,
       `test_importing_the_registry_opens_no_socket_and_needs_no_database`'s `"entries 19"`, and
@@ -729,7 +729,7 @@ run takes roughly **20 minutes** against PostgreSQL.
   - Every task in this group lands in `github.com/Narendra2212/vyomquant-saas`, **not** in this
     repository. Clone for reference: `C:\Users\aa\AppData\Local\Temp\vqsaas`. The pull request
     contains only `.sql` files, so no SaaS application code changes
-  - [ ] 17.1 [SaaS repo] Add the `growth_os` schema, `emit_event()` and the row triggers
+  - [~] 17.1 [SaaS repo] Add the `growth_os` schema, `emit_event()` and the row triggers
     - Numbered, idempotent migration creating schema `growth_os` with `webhook_secret()` selecting
       from `vault.decrypted_secrets` by name, `growth_events_url()`, `build_event(table, op, new,
       old)` and `emit_event()` as a `SECURITY DEFINER` trigger function
@@ -752,7 +752,7 @@ run takes roughly **20 minutes** against PostgreSQL.
       instead of an event
     - _Requirements: 1.1, 1.2, 1.5, 1.6, 3.1_
 
-  - [ ] 17.2 [SaaS repo] Add the `Readonly_Role` migration
+  - [~] 17.2 [SaaS repo] Add the `Readonly_Role` migration
     - Numbered, idempotent, following `047_tenant01_restricted_payment_methods_role.sql`
     - `NOSUPERUSER NOBYPASSRLS`, `USAGE` on the view schema and `SELECT` on the views only, and no
       privilege on any table
@@ -760,7 +760,7 @@ run takes roughly **20 minutes** against PostgreSQL.
       `PUBLIC` grant on `public` is exactly the hole this role exists to avoid
     - _Requirements: 4.1, 4.2, 4.6_
 
-  - [ ] 17.3 [SaaS repo] Define the `Readonly_View` set
+  - [~] 17.3 [SaaS repo] Define the `Readonly_View` set
     - `growth_ro.accounts` (account id, lower-cased email, created_at, current plan, subscription
       state, last_active_at), `growth_ro.payments` (payment id, account id, amount minor units,
       currency, paid_at, refunded_at, plan), `growth_ro.referral_relationships` (referrer account id,
@@ -770,11 +770,11 @@ run takes roughly **20 minutes** against PostgreSQL.
       R17.5 is enforced at the boundary rather than at the renderer
     - _Requirements: 4.3_
 
-  - [ ] 17.4 [SaaS repo] Initialise Sentry with the `system:saas` tag
+  - [~] 17.4 [SaaS repo] Initialise Sentry with the `system:saas` tag
     - Report into the same project as Growth_OS, tagging `system=saas`
     - _Requirements: 20.1_
 
-  - [ ] 17.5 [SaaS repo] Add the role-privilege verification tests
+  - [~] 17.5 [SaaS repo] Add the role-privilege verification tests
     - `rolsuper` and `rolbypassrls` are both false for the role
     - `has_table_privilege` is false for every write verb across every object, and true for SELECT on
       each view
@@ -788,7 +788,7 @@ run takes roughly **20 minutes** against PostgreSQL.
     - _Requirements: 1.1, 1.6, 3.1, 20.6_
 
 - [ ] 18. Backfill, Reconciler and the admin reconciliation surface
-  - [ ] 18.1 Create `growth_api/app/saaslink.py`
+  - [~] 18.1 Create `growth_api/app/saaslink.py`
     - `readonly()` context manager reading `SAAS_READONLY_DSN`, raising `Unavailable(NOT_CONFIGURED,
       check_vars=["SAAS_READONLY_DSN"])` when unset, and setting `c.read_only = True` so a write is
       refused twice — once by the missing privilege and once before it leaves the client. Separate
@@ -808,7 +808,7 @@ run takes roughly **20 minutes** against PostgreSQL.
       comparison still finds divergence; a failed run finds none
     - _Requirements: 4.4, 4.5, 5.1, 5.2, 5.3, 5.4, 5.6, 5.7_
 
-  - [ ] 18.2 Add the endpoints and the `/admin/reconciliation` page
+  - [~] 18.2 Add the endpoints and the `/admin/reconciliation` page
     - `POST /saas/reconcile` and `POST /commissions/retry-deferred` both carry
       `Depends(require_key)`; neither renders a page
     - `POST /saas/backfill` is admin-started over a bounded range from a form on the admin page,
@@ -818,18 +818,18 @@ run takes roughly **20 minutes** against PostgreSQL.
       `COMMISSION_RETRY_LIMIT`
     - _Requirements: 3.6, 5.1, 5.4, 5.5_
 
-  - [ ] 18.3 Add the dashboard KPI cards
+  - [~] 18.3 Add the dashboard KPI cards
     - The unresolved divergence count beside "Commissions owed", linking to `/admin/reconciliation`,
       read from `reconciliation_open`
     - The count of deferrals older than `FX_DEFER_ALERT_HOURS` (default 24)
     - _Requirements: 5.5_
 
-  - [ ] 18.4 Write the reconciliation property test
+  - [~] 18.4 Write the reconciliation property test
     - **Property 18: Reconciliation reports exactly the measures that differ, and writes nothing else**
     - **Validates: Requirements 4.5, 5.2, 5.4, 5.5, 5.6, 5.7**
     - Include a negative delivery lag under clock skew, recorded rather than clamped or dropped
 
-  - [ ] 18.5 Write the read-only path example tests
+  - [~] 18.5 Write the read-only path example tests
     - With `SAAS_READONLY_DSN` unset, both endpoints report not-configured naming that variable and
       touch no table
     - Backfill over a stubbed `Readonly_View` writes the expected Event_Store rows
@@ -837,7 +837,7 @@ run takes roughly **20 minutes** against PostgreSQL.
     - _Requirements: 4.3, 4.4, 5.1, 5.3_
 
 - [ ] 19. Scheduling
-  - [ ] 19.1 Add the two workflows to the generator and regenerate
+  - [~] 19.1 Add the two workflows to the generator and regenerate
     - In `scripts/build_workflows.py`, add `14_saas_reconcile.json` — daily after the backup window,
       calling `POST /saas/reconcile` and notifying when the divergence count is above zero — and
       `15_commission_retry.json` — hourly, calling `POST /commissions/retry-deferred`
@@ -849,19 +849,19 @@ run takes roughly **20 minutes** against PostgreSQL.
     - _Requirements: 5.3_
 
 - [ ] 20. Cross-cutting guards
-  - [ ] 20.1 Write the route role property test
+  - [~] 20.1 Write the route role property test
     - **Property 25: Every route this feature adds enforces its recorded minimum role**
     - **Validates: Requirements 9.9, 12.8, 16.8, 18.4, 18.5, 20.9**
     - The Creator_Portal is the single exception: it carries no role dependency and resolves access
       through Scoped_Accessor instead
 
-  - [ ] 20.2 Write the non-disclosure property test
+  - [~] 20.2 Write the non-disclosure property test
     - **Property 26: No declared credential value reaches a page, a log record or an error detail**
     - **Validates: Requirements 20.7, 22.2, 22.3**
     - Extend `tests/test_prop_secret_leakage.py` to the new variables, and assert that every
       first-party declared **name** is renderable by `safe_detail` without raising
 
-- [ ] 21. Final checkpoint
+- [~] 21. Final checkpoint
   - Run the full suite and confirm it is green: 304 passing plus 1 xfailed before this feature, plus
     everything added above. Ask the user if questions arise.
   - _Requirements: 22.8_

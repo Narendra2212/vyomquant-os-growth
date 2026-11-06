@@ -5,7 +5,7 @@ be handed a secret, an origin, a response body or a response header, because it 
 free-form string at all. Its only text input is a Reason drawn from a closed enum, each member
 mapping to a fixed sentence. Everything else it takes is a type that cannot carry a credential:
 an exception class, an integer status, and configuration variable NAMES validated against the
-registry.
+registry and the first-party declaration list.
 
 Variable names are safe to render because they are declared in source and already public.
 Values never are.
@@ -26,6 +26,21 @@ from . import registry
 
 #: Shape of an environment variable name. Used while the registry is still empty.
 _ENV_NAME = re.compile(r"^[A-Z][A-Z0-9_]*$")
+
+#: First-party variable NAMES that safe_detail may render, whether or not they are secrets and
+#: whether or not the registry declares them. Names are declared in source and already public;
+#: values never are, which is why this set is independent of FIRST_PARTY_SECRET_ENVS below.
+#: SENTRY_ORG_SLUG and FX_RATE_BASE_URL are deliberately here and not there: declaring either as
+#: a secret would have _secret_values() scrub the organisation name or the provider host out of
+#: every log line that mentions it.
+DECLARED_FIRST_PARTY_ENVS: tuple[str, ...] = (
+    "SAAS_READONLY_DSN",
+    "FX_RATE_BASE_URL",
+    "FX_RATE_API_KEY",
+    "PAYOUT_SETTLEMENT_CURRENCY",
+    "REF_USER_RATE_PCT",
+    "SENTRY_ORG_SLUG",
+)
 
 #: Request headers whose values must never reach a log record (R8.4). Case-insensitive.
 SENSITIVE_HEADERS: frozenset[str] = frozenset(
@@ -79,19 +94,26 @@ class UnsafeDetail(ValueError):
 
 
 def _permitted_names() -> frozenset[str]:
-    """Variable names the registry declares, or an empty set before task 4.3 fills it."""
+    """Every variable name safe_detail may render: registry-declared plus first-party.
+
+    The union is load-bearing. _check_var enforces membership as soon as this set is non-empty,
+    and the registry is non-empty now, so a first-party name missing from both halves makes
+    safe_detail raise instead of telling the operator which variable to set — on the unhappy
+    path, which is the only path that renders the message.
+    """
     try:
-        return registry.declared_env_names()
+        declared = registry.declared_env_names()
     except Exception:
-        return frozenset()
+        declared = frozenset()
+    return declared | frozenset(DECLARED_FIRST_PARTY_ENVS)
 
 
 def _check_var(name: str) -> str:
     """Admit a configuration variable NAME; reject anything that could carry a value.
 
-    While the registry is empty this falls back to the name shape, so the module is usable
-    now. Once the registry holds entries the membership test applies and the check tightens
-    with no edit here.
+    Membership in _permitted_names() is the test. The name-shape fallback below is retained
+    for the degenerate case of an empty permitted set, which DECLARED_FIRST_PARTY_ENVS now
+    rules out; it is kept so an import-time registry failure cannot leave this unusable.
     """
     if not isinstance(name, str):
         raise UnsafeDetail("check_vars takes variable names, got " + type(name).__name__)
@@ -183,6 +205,14 @@ FIRST_PARTY_SECRET_ENVS: tuple[str, ...] = (
     "FB_PAGE_TOKEN",
     "DEVTO_API_KEY",
     "DISCORD_WEBHOOK_URL",
+    "SAAS_READONLY_DSN",
+    "FX_RATE_API_KEY",
+    # Not secrets. Declared anyway because _secret_values() skips any value shorter than
+    # _MIN_REDACTABLE = 6, and their real values ("INR", "20") are three and two characters, so
+    # neither is redactable at its real value. Membership only bites if a deployment sets
+    # something long, which is the case worth covering and costs nothing to cover.
+    "PAYOUT_SETTLEMENT_CURRENCY",
+    "REF_USER_RATE_PCT",
 )
 
 
