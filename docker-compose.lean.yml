@@ -148,7 +148,10 @@ services:
   uptime-kuma:
     image: louislam/uptime-kuma:1
     restart: unless-stopped
-    mem_limit: 200m
+    # 320m, not 200m: measured 156 MB at idle with no monitors configured, which is 78% of a
+    # 200m cap before doing any work. n8n sat at 84% of its first cap and would have been
+    # OOM-killed on its first real load.
+    mem_limit: 320m
     volumes:
       - kumadata:/app/data
     expose: ["3001"]
