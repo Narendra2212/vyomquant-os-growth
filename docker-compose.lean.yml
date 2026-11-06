@@ -139,7 +139,24 @@ services:
     depends_on:
       postgres: { condition: service_healthy }
 
+  # Uptime and certificate monitoring, on SQLite so it needs no database of its own.
+  #
+  # It watches the site from inside the host, so it catches the app container being down, a
+  # certificate nearing expiry and a response slowing down. It cannot catch the host itself
+  # dying, because it dies with it. An off-host check is the companion to this, not a
+  # replacement for it; see README.
+  uptime-kuma:
+    image: louislam/uptime-kuma:1
+    restart: unless-stopped
+    mem_limit: 200m
+    volumes:
+      - kumadata:/app/data
+    expose: ["3001"]
+    # Loopback only, same reasoning as listmonk and n8n: the dashboard is reached over an SSH
+    # tunnel, so it is not on the internet.
+    ports: ["127.0.0.1:3001:3001"]
 volumes:
   pgdata:
   caddydata:
   n8ndata:
+  kumadata:
