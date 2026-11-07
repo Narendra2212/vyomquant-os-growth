@@ -322,7 +322,7 @@ Validation order matters and is fixed:
    rejected, because an unknown name is how SaaS_Platform will add an event before Growth_OS knows
    about it, and dropping those loses history for no safety gain.
 
-The commit happens before the response returns (R1.4): a single `INSERT ... ON CONFLICT (event_id)
+The commit happens before the response returns (R1.4): a single `INSERT ... ON CONFLICT (event_id) WHERE event_id IS NOT NULL
 DO NOTHING RETURNING id` tells the caller in one round trip both that the row is durable and
 whether it was new. When it was not new the handler returns 200 and dispatches nothing — this is the
 duplicate branch of R3.2, and it is what makes a retrying bridge safe at the top of the stack
@@ -403,7 +403,7 @@ def reconcile(window: Range) -> ReconcileReport
 ```
 
 Backfill reads through `Readonly_View`, derives the same Event_Id the trigger would have produced,
-and inserts with `ON CONFLICT (event_id) DO NOTHING` (R5.1, R5.2). It is admin-started over a
+and inserts with `ON CONFLICT (event_id) WHERE event_id IS NOT NULL DO NOTHING` (R5.1, R5.2). It is admin-started over a
 bounded range (`POST /saas/backfill`, `require_admin`, a form on the admin page) rather than
 scheduled, because an unbounded historical load is not something a cron expression should be able
 to start.

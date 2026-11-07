@@ -3,6 +3,10 @@
     "11.2 Write the masking bound property test": {
       "status": "passed",
       "lastRunTimestamp": 1793944053912
+    },
+    "2.3 Write the money text property test": {
+      "status": "passed",
+      "lastRunTimestamp": 1793949244790
     }
   },
   "executionHistory": {
@@ -96,6 +100,11 @@
         "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
         "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
         "timestamp": 1793938467368
+      },
+      {
+        "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793948523607
       }
     ],
     "2.4 Write `growth_api/app/sql/005_money_multicurrency.sql`": [
@@ -120,6 +129,16 @@
         "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
         "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
         "timestamp": 1793938471589
+      },
+      {
+        "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793948525939
+      },
+      {
+        "executionId": "5aab72a7-65ed-4c83-aa1b-819647d3e751",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1794025150054
       }
     ],
     "3.1 Write `growth_api/app/sql/006_commission_integrity.sql`": [
@@ -127,6 +146,16 @@
         "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
         "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
         "timestamp": 1793938473330
+      },
+      {
+        "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793948526767
+      },
+      {
+        "executionId": "5aab72a7-65ed-4c83-aa1b-819647d3e751",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1794025143633
       }
     ],
     "3.2 Write `growth_api/app/sql/007_saas_ingest.sql`": [
@@ -134,6 +163,16 @@
         "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
         "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
         "timestamp": 1793938474990
+      },
+      {
+        "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793948528676
+      },
+      {
+        "executionId": "5aab72a7-65ed-4c83-aa1b-819647d3e751",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1794025144627
       }
     ],
     "3.3 Write `growth_api/app/sql/008_linking_and_tokens.sql`": [
@@ -141,6 +180,16 @@
         "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
         "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
         "timestamp": 1793938476522
+      },
+      {
+        "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1793948529654
+      },
+      {
+        "executionId": "5aab72a7-65ed-4c83-aa1b-819647d3e751",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1794025147521
       }
     ],
     "3.4 Write `growth_api/app/sql/009_fx_and_crm.sql`": [

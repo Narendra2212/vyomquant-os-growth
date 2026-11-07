@@ -96,7 +96,7 @@ run takes roughly **20 minutes** against PostgreSQL.
       property real rather than an INR-only test
     - _Requirements: 6.5_
 
-  - [~] 2.3 Write the money text property test
+  - [x] 2.3 Write the money text property test
     - **Property 8: Money text round-trips, and renders at the recorded exponent**
     - **Validates: Requirements 6.4, 6.5, 6.8**
 
@@ -116,14 +116,14 @@ run takes roughly **20 minutes** against PostgreSQL.
       `002`'s `affiliate_stats` fail to compile, which makes `migrate.run()` raise on every boot
     - _Requirements: 6.2, 7.1, 7.2, 7.3, 7.4, 7.5, 22.9_
 
-  - [~] 2.5 Write the money schema example tests
+  - [x] 2.5 Write the money schema example tests
     - The money column pairs exist on all three tables with the expected types and nullability
     - The 001-004 digests are unchanged and `migrate.run()` succeeds twice consecutively, which is
       what proves `002`'s view still compiles after the additive change
     - _Requirements: 6.1, 6.2, 7.5_
 
 - [ ] 3. Remaining Growth_OS schema
-  - [~] 3.1 Write `growth_api/app/sql/006_commission_integrity.sql`
+  - [x] 3.1 Write `growth_api/app/sql/006_commission_integrity.sql`
     - `ALTER TABLE commissions DROP CONSTRAINT IF EXISTS commissions_payment_id_status_key`
     - Add `adjustment_reason TEXT` and `provisional BOOLEAN NOT NULL DEFAULT false`, plus
       `commissions_adjustment_reason_check` tying `status = 'adjustment'` to a non-NULL reason drawn
@@ -139,7 +139,7 @@ run takes roughly **20 minutes** against PostgreSQL.
       `ON CONFLICT DO NOTHING` would silently drop the second
     - _Requirements: 3.3, 3.4, 3.5, 9.5, 10.3, 11.2, 11.3, 22.9_
 
-  - [~] 3.2 Write `growth_api/app/sql/007_saas_ingest.sql`
+  - [x] 3.2 Write `growth_api/app/sql/007_saas_ingest.sql`
     - `product_events` gains `event_id`, `source` (CHECK in `('webhook','backfill','manual')`,
       default `'webhook'`), `source_ts` and `id_mismatch`
     - `uq_product_events_event_id` — unique on `(event_id)` **where `event_id IS NOT NULL`**, so the
@@ -147,7 +147,7 @@ run takes roughly **20 minutes** against PostgreSQL.
     - `ingest_dead_letters` and `reconciliation_divergences` as specified in the design
     - _Requirements: 3.1, 3.2, 3.6, 5.4, 5.6, 22.9_
 
-  - [~] 3.3 Write `growth_api/app/sql/008_linking_and_tokens.sql`
+  - [x] 3.3 Write `growth_api/app/sql/008_linking_and_tokens.sql`
     - `affiliates.kind` (CHECK in `('creator','user_referrer')`, default `'creator'`) and
       `affiliates.saas_account_id`
     - `link_registry` with `uq_link_affiliate_confirmed` and `uq_link_account_confirmed`, both
@@ -213,7 +213,7 @@ run takes roughly **20 minutes** against PostgreSQL.
   - [~] 5.2 Wire `POST /events` in `main.py` to `ingest.py` and add the dispatch table
     - Keep the route, the raw-body HMAC check and the 401-on-mismatch behaviour exactly as they are;
       a signature failure writes no Event_Store row and **no dead-letter row**
-    - A single `INSERT ... ON CONFLICT (event_id) DO NOTHING RETURNING id` commits before the
+    - A single `INSERT ... ON CONFLICT (event_id) WHERE event_id IS NOT NULL DO NOTHING RETURNING id` commits before the
       response returns and tells the caller in one round trip whether the row was new. Not new → 200
       and no dispatch
     - Dispatch only for a new row: `signed_up` → consent then `attribute_signup` for analytics
@@ -796,7 +796,7 @@ run takes roughly **20 minutes** against PostgreSQL.
       the wrong one
     - `Range(start, end)` with an exclusive end; `backfill(window, *, limit=5000)` reading through
       `Readonly_View`, deriving the same Event_Id the trigger would have produced and inserting with
-      `ON CONFLICT (event_id) DO NOTHING`
+      `ON CONFLICT (event_id) WHERE event_id IS NOT NULL DO NOTHING`
     - `reconcile(window)` comparing `account_count`, `payment_count`, `payment_total_{CCY}` grouped by
       currency and never summed across currencies, `refund_count`, `relationship_count`, and
       recording `delivery_lag_seconds` as a p50-and-max observation rather than a comparison
