@@ -1,6 +1,7 @@
 """Run: GROWTH_DB_URL=postgresql://... pytest -q  (Claude + SMTP are mocked)."""
 import hashlib
 import hmac
+import itertools
 import json
 import os
 
@@ -147,7 +148,24 @@ def test_unsubscribe(client):
     assert client.post("/outreach/draft-due", headers=H).json()["drafted"] == 0
 
 
+#: One Event_Id per delivery, which the envelope requires on every payload (R3.1).
+_DELIVERY = itertools.count()
+
+
 def _signed(client, payload):
+    """POST a payload to `/events` signed the way Webhook_Bridge signs it.
+
+    The `event_id` is supplied here because Event_Ingest requires one and 422s a payload without
+    it (R3.1): these payloads predate the field. A caller that passes its own `event_id` keeps it.
+
+    A fresh id per call, deliberately, rather than a digest of the body. A redelivery of the *same
+    source row change* carries the same Event_Id and is absorbed by `uq_product_events_event_id`
+    before any handler runs (R3.2) -- but two deliveries of one payment is also what happens when
+    the bridge emits an INSERT and then an UPDATE for it, and that pair reaches the
+    Commission_Engine and must not pay twice (R3.3). A new id each time is what keeps the
+    duplicate-webhook assertions in this file testing the second, stronger guarantee.
+    """
+    payload = {"event_id": "t-%d" % next(_DELIVERY), **payload}
     raw = json.dumps(payload).encode()
     sig = hmac.new(b"s", raw, hashlib.sha256).hexdigest()
     return client.post("/events", content=raw, headers={"x-signature": sig, "content-type": "application/json"})

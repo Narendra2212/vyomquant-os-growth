@@ -122,7 +122,7 @@ run takes roughly **20 minutes** against PostgreSQL.
       what proves `002`'s view still compiles after the additive change
     - _Requirements: 6.1, 6.2, 7.5_
 
-- [ ] 3. Remaining Growth_OS schema
+- [x] 3. Remaining Growth_OS schema
   - [x] 3.1 Write `growth_api/app/sql/006_commission_integrity.sql`
     - `ALTER TABLE commissions DROP CONSTRAINT IF EXISTS commissions_payment_id_status_key`
     - Add `adjustment_reason TEXT` and `provisional BOOLEAN NOT NULL DEFAULT false`, plus
@@ -159,14 +159,14 @@ run takes roughly **20 minutes** against PostgreSQL.
       no-op
     - _Requirements: 8.8, 9.6, 9.8, 16.1, 22.9_
 
-  - [~] 3.4 Write `growth_api/app/sql/009_fx_and_crm.sql`
+  - [x] 3.4 Write `growth_api/app/sql/009_fx_and_crm.sql`
     - `fx_rates` keyed on `(base, quote, rate_date)` with `CHECK (rate > 0)` — a zero or negative
       rate reaching this table would produce a zero or sign-flipped commission, and the database is
       the last place that can refuse it
     - `crm_links` keyed on `email_lower`, which is the uniqueness authority for R19.4
     - _Requirements: 6.6, 19.3, 19.4, 22.9_
 
-  - [~] 3.5 Write `growth_api/app/sql/010_views.sql`
+  - [x] 3.5 Write `growth_api/app/sql/010_views.sql`
     - Redefine `affiliate_stats` over the minor-unit columns, keeping every existing column name and
       adding `*_minor` siblings so `dashboard.py`, `main.py`'s weekly report and `/admin/affiliates`
       keep reading the names they read today. This definition wins because `010` sorts after `002`
@@ -177,7 +177,7 @@ run takes roughly **20 minutes** against PostgreSQL.
     - Neither view masks an email; masking happens in `scope.py` on the way out
     - _Requirements: 5.5, 7.6, 14.2, 14.3, 14.4, 14.5, 22.9_
 
-  - [~] 3.6 Write the migration invariance property test
+  - [x] 3.6 Write the migration invariance property test
     - **Property 10: The money migration is idempotent and conserves every total**
     - **Validates: Requirements 7.2, 7.3, 7.4, 7.6, 7.7, 22.6**
     - Seed generated rows with major-unit values, run the real `migrate.run()` n times, and compare.
@@ -191,7 +191,7 @@ run takes roughly **20 minutes** against PostgreSQL.
   - Ensure all tests pass, ask the user if questions arise.
 
 - [ ] 5. Event_Ingest: the new vocabulary, before any SaaS trigger exists
-  - [~] 5.1 Create `growth_api/app/ingest.py`
+  - [x] 5.1 Create `growth_api/app/ingest.py`
     - `EVENT_NAMES` frozenset holding the five existing names and the seven new ones; `Accepted`
       frozen dataclass carrying `event_id`, `event`, `email`, `props`, `duplicate`; `Rejected`
       exception carrying status and a closed-vocabulary reason; `ingest(raw, parsed)` and
@@ -210,7 +210,7 @@ run takes roughly **20 minutes** against PostgreSQL.
     - Signature verification stays in `main.py`; `ingest.py` never sees the signature
     - _Requirements: 2.1, 2.2, 2.3, 2.4, 2.5, 2.6, 2.7, 2.8, 3.1, 3.6_
 
-  - [~] 5.2 Wire `POST /events` in `main.py` to `ingest.py` and add the dispatch table
+  - [x] 5.2 Wire `POST /events` in `main.py` to `ingest.py` and add the dispatch table
     - Keep the route, the raw-body HMAC check and the 401-on-mismatch behaviour exactly as they are;
       a signature failure writes no Event_Store row and **no dead-letter row**
     - A single `INSERT ... ON CONFLICT (event_id) WHERE event_id IS NOT NULL DO NOTHING RETURNING id` commits before the
@@ -234,7 +234,7 @@ run takes roughly **20 minutes** against PostgreSQL.
       the legacy branch honest. Mark the branch with the removal condition in a comment
     - _Requirements: 1.4, 2.3, 6.2_
 
-  - [~] 5.4 Create `tests/saas_strategies.py` with the payload and email strategies
+  - [x] 5.4 Create `tests/saas_strategies.py` with the payload and email strategies
     - `event_payload()` covering every field in the envelope table, present-but-empty variants, wrong
       types and near-miss event names
     - `email()` covering unicode local parts, quoted local parts, multiple `@`, a local part made
@@ -271,7 +271,7 @@ run takes roughly **20 minutes** against PostgreSQL.
     - _Requirements: 1.4, 2.1, 2.2, 21.2, 21.5, 21.6_
 
 - [ ] 6. Fx_Rate_Record lookup
-  - [~] 6.1 Create `growth_api/app/fx.py`
+  - [x] 6.1 Create `growth_api/app/fx.py`
     - `FxRate` frozen dataclass; `RateUnavailable`; `rate_for(base, quote, on)`
     - Source is Frankfurter at `FX_RATE_BASE_URL`, defaulting to `https://api.frankfurter.dev`, with
       `FX_RATE_API_KEY` empty by default and sent as a bearer token when set
@@ -289,7 +289,7 @@ run takes roughly **20 minutes** against PostgreSQL.
     - _Requirements: 6.6_
 
 - [ ] 7. Commission_Engine
-  - [~] 7.1 Rewrite `on_payment` in `affiliates.py`
+  - [x] 7.1 Rewrite `on_payment` in `affiliates.py`
     - Signature becomes `on_payment(email, payment_id, amount: Money, plan, paid_at)`
     - Eligibility comes from the SaaS relationship record, not from a click. Stop consulting the
       click window; `AFF_COOKIE_DAYS` survives only as the window within which a `clicks` row may be
@@ -309,7 +309,7 @@ run takes roughly **20 minutes** against PostgreSQL.
     - Referrer equal to payer → relationship `rejected` with reason `self-referral`, no commission
     - _Requirements: 3.5, 6.6, 10.1, 10.2, 10.3, 10.4, 10.5, 10.6, 10.7, 13.1, 13.2, 13.5, 13.6, 13.7_
 
-  - [~] 7.2 Rewrite `on_refund` in `affiliates.py` and void the matching reward in `referrals.py`
+  - [-] 7.2 Rewrite `on_refund` in `affiliates.py` and void the matching reward in `referrals.py`
     - `pending` or `payable` with no payout → status `clawed_back`
     - `paid` → one adjustment row carrying the negated settlement Money_Amount and
       `adjustment_reason = 'refund_clawback'`, so the insert lands in `uq_commissions_adjustment`
@@ -518,7 +518,7 @@ run takes roughly **20 minutes** against PostgreSQL.
     - The `scope.py` docstring and the README record row-level security as the upgrade path
     - _Requirements: 14.6, 15.1, 15.6, 15.7, 17.6_
 
-  - [~] 12.10 Record the row-level-security upgrade path in the README
+  - [x] 12.10 Record the row-level-security upgrade path in the README
     - A subsection naming Scoped_Accessor as this feature's enforcement mechanism and row-level
       security on the creator-readable tables as the upgrade path
     - _Requirements: 15.7_
@@ -836,8 +836,8 @@ run takes roughly **20 minutes** against PostgreSQL.
     - The reconcile report names all six measures
     - _Requirements: 4.3, 4.4, 5.1, 5.3_
 
-- [ ] 19. Scheduling
-  - [~] 19.1 Add the two workflows to the generator and regenerate
+- [x] 19. Scheduling
+  - [x] 19.1 Add the two workflows to the generator and regenerate
     - In `scripts/build_workflows.py`, add `14_saas_reconcile.json` — daily after the backup window,
       calling `POST /saas/reconcile` and notifying when the divergence count is above zero — and
       `15_commission_retry.json` — hourly, calling `POST /commissions/retry-deferred`

@@ -1,0 +1,70 @@
+{
+  "id": "cDlEpPcPdCcIfLpG",
+  "name": "15 Deferred commission retry (hourly)",
+  "nodes": [
+    {
+      "id": "f8fdcd4e-7be1-49fd-a642-f893fc7dfd97",
+      "name": "Hourly at :40",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        240,
+        300
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "40 * * * *"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "7c1f2952-866b-460d-b526-57f760044fa3",
+      "name": "Retry deferred",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        480,
+        300
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{$env.GROWTH_API_URL}}/commissions/retry-deferred",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "x-api-key",
+              "value": "={{$env.GROWTH_API_KEY}}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 300000
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Hourly at :40": {
+      "main": [
+        [
+          {
+            "node": "Retry deferred",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Kolkata"
+  },
+  "active": false
+}

@@ -197,6 +197,29 @@ Port 22 is open to every address rather than pinned to one, because the operator
 its address and a pinned rule locked us out mid-deployment. Pin it in the Lightsail console if
 the operator gets a stable address.
 
+### Creator row isolation
+
+The creator portal at `GET /p/{token}` is addressed by a token rather than by a login, so a single
+code path carries its isolation: `scope.py`, the Scoped_Accessor, is the enforcement mechanism this
+feature ships. `ScopedAccessor.for_token` is its only constructor and returns `None` when a token
+does not resolve to exactly one affiliate, so no instance exists without a resolved affiliate, and
+every creator-readable query it issues carries `WHERE affiliate_id = %s`. `portal.py` renders the
+page and does not import `db`, so it holds no database handle to issue an unscoped query with. The
+boundary is then a fact about the import graph that a test asserts, rather than a convention a
+reviewer has to catch.
+
+Row-level security on the creator-readable tables is the upgrade path, and it is not in place.
+`rolsuper` and `rolbypassrls` bypass RLS unconditionally, and `growth-api` connects as `growth`, the
+`POSTGRES_USER` the Postgres image creates as the cluster superuser and the owner of every table
+`migrate.run()` creates. Policies added today would be bypassed on every query and would buy
+nothing. Connecting as a non-superuser role holding neither attribute is the prerequisite, and an
+owning role needs `FORCE ROW LEVEL SECURITY` per table on top of that. The connection-role change is
+the work, which is why this is an upgrade path and not a switch to flip.
+
+The two layers are defence in depth, not substitutes. Scoped_Accessor stops a creator-readable query
+from being written without its predicate. RLS would stop a query written without one from returning
+another creator's rows even so.
+
 ### Scheduled work
 
 n8n is the only scheduler, as `main.py` intends: "n8n schedules and triggers; this service

@@ -9,17 +9,20 @@ import html
 import os
 import re
 import secrets
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 
-from . import llm
+from . import fx, llm
 from .auth import audit, current_user
 from .common import APP_URL, require_admin, require_key, require_viewer, save_draft
 from .db import one, q
+# Names, not the module: this file already defines a function called `money()` (the legacy INR
+# quantiser used by run_payouts), and `from . import money` would collide with it.
+from .money import Money, convert, display, parse_currency, percent_of, to_major
 from .ui import admin_page
 
 router = APIRouter()
@@ -91,7 +94,23 @@ def track(code: str, request: Request, c: str | None = None):
 # ---------------- attribution + money (called from /events) ----------------
 
 def attribute_signup(email: str, props: dict):
-    """First touch that arrives with a valid code wins; never overwritten later."""
+    """First touch that arrives with a valid code wins; never overwritten later.
+
+    Analytics labelling only, from this feature onward (R13.3, R13.4, R13.7). The row it writes
+    records which code and which piece of content a signup came through; it no longer decides
+    whether anybody earns on that account, because `on_payment` now reads the SaaS_Platform
+    relationship record for that (R13.1, R13.2) and a row written here carries `source = 'click'`.
+
+    `AFF_COOKIE_DAYS` survives here and only here (R13.5): it is the window within which a
+    `clicks` row may be *labelled* against this signup, which is what keeps `utm_content` -- the
+    creator's per-video tag -- attached to the right visit. It gates no money.
+
+    The `no matching click within window` flag reason is retired (R13.6). It had to go for a
+    reason stronger than tidiness: it set `status = 'flagged'`, and a flagged row is one
+    `on_payment` refuses to pay on, so a creator whose referral typed the code by hand would have
+    had a commission blocked by the absence of a click -- the exact dependency R13.2 removes. The
+    self-referral and disposable-domain checks stay, here and in `on_payment`.
+    """
     code, click_id = (props.get("ref_code") or "").lower(), props.get("click_id")
     if not code or one("SELECT 1 FROM attributions WHERE user_email=%s", (email,)):
         return None
@@ -109,8 +128,6 @@ def attribute_signup(email: str, props: dict):
         status, reason = "rejected", "self-referral"
     elif email.split("@")[-1] in DISPOSABLE:
         status, reason = "flagged", "disposable email domain"
-    elif not click:
-        status, reason = "flagged", "no matching click within window (code typed manually?)"
     q("""INSERT INTO attributions (user_email, kind, affiliate_id, referrer_email, code, click_id, utm_content, status, flag_reason)
          VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
       (email, "affiliate" if aff else "referral", aff["id"] if aff else None,
@@ -118,32 +135,366 @@ def attribute_signup(email: str, props: dict):
     return status
 
 
-def on_payment(email: str, payment_id: str, amount_inr, plan: str | None = None):
-    inserted = one("""INSERT INTO payments (payment_id, user_email, amount_inr, plan) VALUES (%s,%s,%s,%s)
-                      ON CONFLICT DO NOTHING RETURNING payment_id""", (payment_id, email, amount_inr, plan))
-    if not inserted:
-        return None  # duplicate webhook
-    att = one("SELECT * FROM attributions WHERE user_email=%s AND status='valid'", (email,))
-    if not att:
-        return None
-    if att["kind"] == "referral":
-        from .referrals import on_referee_payment
-        return on_referee_payment(att["referrer_email"], email, payment_id)
-    aff = one("SELECT * FROM affiliates WHERE id=%s", (att["affiliate_id"],))
-    if aff["status"] not in ("active", "paused"):
-        return None
-    first = one("SELECT min(paid_at) f FROM payments WHERE user_email=%s AND refunded_at IS NULL", (email,))["f"]
-    if (datetime.now(timezone.utc) - first).days > RECURRING_MONTHS * 30.5:
-        return None
+def settlement_currency() -> str:
+    """Settlement_Currency: the one currency commissions and payouts settle in (R6.7), default INR.
+
+    Read per call rather than at import, which is `fx._env`'s reasoning: a deployment that edits
+    `PAYOUT_SETTLEMENT_CURRENCY` is one restart away from using it rather than one rebuild, and a
+    test can set it with `patch.dict(os.environ, ...)`.
+
+    Upper-cased before the lookup because this is operator-entered text; `parse_currency`
+    deliberately normalises nothing, so that it admits exactly the set Event_Ingest admits.
+
+    An unrecognised code raises `money.BadCurrency` and is deliberately **not** deferred by the
+    caller. A misconfigured settlement currency is not a provider gap: no hourly retry could ever
+    resolve it, so a deferral would be a promise that cannot be kept, and the deployment should
+    fail loudly instead.
+    """
+    return parse_currency(os.getenv("PAYOUT_SETTLEMENT_CURRENCY", "INR").strip().upper())
+
+
+#: Indian Standard Time, as a fixed offset rather than through `zoneinfo`. IST has been UTC+05:30
+#: with no daylight saving since 1955, so the offset is exact and carries no history to get wrong;
+#: `zoneinfo` would add a `tzdata` dependency, which the standard library does not ship on Windows.
+IST = timezone(timedelta(hours=5, minutes=30))
+
+
+def _aware(when) -> datetime:
+    """`when` as an aware timestamp, reading a naive one as UTC.
+
+    Every timestamp this module is handed is aware in practice: psycopg returns `timestamptz` as
+    aware datetimes and Event_Ingest parses an RFC 3339 offset. A naive one can only come from a
+    caller that built it by hand, and UTC is the convention the rest of the application uses
+    (`datetime.now(timezone.utc)` throughout), so it is read that way rather than guessed from
+    whatever zone the host happens to be set to.
+    """
+    if not isinstance(when, datetime):
+        raise TypeError("expected a datetime, not " + type(when).__name__)
+    return when if when.tzinfo is not None else when.replace(tzinfo=timezone.utc)
+
+
+def _fx_day(paid_at: datetime) -> date:
+    """The calendar day whose published rate converts this payment (R6.6).
+
+    The day **in India**, not in UTC and not in the provider's zone. The obligation the rate
+    values is Indian: the payout is made in INR from `COMPANY_JURISDICTION_CITY` (Orai, Uttar
+    Pradesh), the threshold it feeds is Section 194H, and the books the amount lands in are kept
+    on the Indian calendar -- so a payment has to convert at the rate for the day it happened
+    *here*. It is a visible choice rather than a detail: a payment at 23:00 UTC falls on the next
+    day in India, and the ECB published a different number that day.
+
+    `fx.rate_for` refuses a `datetime` precisely so this decision cannot be defaulted. Which
+    calendar day an instant falls on depends on the zone it is read in, and that belongs to the
+    caller holding the payment timestamp.
+    """
+    return _aware(paid_at).astimezone(IST).date()
+
+
+def _same_party(left, right) -> bool:
+    """Whether two identifiers name the same party, ignoring case and surrounding whitespace.
+
+    Both tolerances matter for R10.6. The identifiers arrive from a different repository through a
+    webhook, so `" ACCT_9 "` and `"acct_9"` are one account and a byte comparison would pay a
+    self-referral. `casefold` rather than `lower`, because it folds the non-ASCII cases `lower`
+    misses. Either side empty is not a match: two unknowns are not the same party.
+    """
+    if not left or not right:
+        return False
+    return str(left).strip().casefold() == str(right).strip().casefold()
+
+
+def _disposable(email: str) -> bool:
+    """R13.6: the disposable-domain check, retained. `rsplit` so a multi-`@` address is read."""
+    return (email or "").rsplit("@", 1)[-1].strip().casefold() in DISPOSABLE
+
+
+def _mark_attribution(email: str, status: str, reason: str) -> None:
+    """Record a refusal on the relationship itself, so the reason survives the request."""
+    q("UPDATE attributions SET status=%s, flag_reason=%s WHERE user_email=%s",
+      (status, reason, email))
+
+
+def _defer(payment_id: str, email: str, reason: str, last_error: str | None = None) -> None:
+    """Record that this payment could not produce a commission yet (R3.5, R6.6).
+
+    `ON CONFLICT (payment_id) DO NOTHING`, so a redelivery writes no second row and resets no
+    attempt count -- the deferral inherits the idempotency of the commission it stands in for
+    (`006`). The first reason recorded wins for the same reason: a reason that changed under a
+    retry would make the sweep's own history unreadable.
+    """
+    q("""INSERT INTO deferred_commissions (payment_id, user_email, reason, last_error)
+         VALUES (%s,%s,%s,%s) ON CONFLICT (payment_id) DO NOTHING""",
+      (payment_id, email, reason, last_error))
+
+
+def _earning_affiliate(att: dict) -> dict | None:
+    """The `affiliates` row that earns on this relationship, or None.
+
+    **This is the classification seam.** `linking.classify` and `linking.rate_for` (task 9.1)
+    become the authority; until they exist this reads the two sources they will read, in the same
+    order and with the same meaning, so closing the seam changes no behaviour:
+
+      * `attributions.affiliate_id`, which `attribute_signup` sets for a creator's own code; and
+      * a **confirmed** `link_registry` row for the relationship's referrer account (R8.2, R9.1).
+        A proposed or a rejected row classifies nobody (R9.2) -- that is the whole point of the
+        registry, since a creator may hold a product account under another address and trusting an
+        address match would let anyone who signs up with a creator's email collect their rate.
+        `uq_link_account_confirmed` holds R9.6, so the join returns at most one row.
+
+    R8.7 falls out of this instead of needing a branch: a person holding both an `affiliates` row
+    and an ordinary SaaS account is found here for every referral attributed to that account, so
+    the user-referral path in `on_payment` never sees them.
+
+    What is deliberately **not** here: the User_Referrer rate and the lightweight
+    `kind = 'user_referrer'` affiliates row that a User_Referrer commission needs (R8.6, R9.4,
+    R12.1). `commissions.affiliate_id` is NOT NULL and references `affiliates(id)`, so no such
+    commission can be written until something creates that row -- which is task 9.1 together with
+    task 13, not this one. Until then an unmatched referrer has the payment recorded, no
+    commission created, and the reason reported.
+    """
+    if att["affiliate_id"]:
+        return one("SELECT * FROM affiliates WHERE id=%s", (att["affiliate_id"],))
+    if att["referrer_account_id"]:
+        return one("""SELECT a.* FROM affiliates a
+                        JOIN link_registry l ON l.affiliate_id = a.id
+                       WHERE l.account_id = %s AND l.state = 'confirmed'""",
+                   (att["referrer_account_id"],))
+    return None
+
+
+def _contracted_rate(aff: dict) -> Decimal:
+    """R8.4, R8.5: the contracted override when there is one, else the tier for the active count."""
     if aff["rate_override"] is not None:
-        rate = Decimal(aff["rate_override"])
-    else:
-        active = one("SELECT active_paid_users n FROM affiliate_stats WHERE id=%s", (aff["id"],))["n"]
-        rate = tier_rate(active)
-    amount = money(Decimal(amount_inr) * rate / 100)
-    q("""INSERT INTO commissions (affiliate_id, payment_id, user_email, base_inr, rate_pct, amount_inr)
-         VALUES (%s,%s,%s,%s,%s,%s)""", (aff["id"], payment_id, email, amount_inr, rate, amount))
-    return {"affiliate_id": aff["id"], "rate": float(rate), "amount": float(amount)}
+        return Decimal(aff["rate_override"])
+    active = one("SELECT active_paid_users n FROM affiliate_stats WHERE id=%s", (aff["id"],))["n"]
+    return tier_rate(active)
+
+
+def _to_settlement(src_base: Money, src_amount: Money, paid_at: datetime):
+    """The pair of amounts in Settlement_Currency, plus the Fx_Rate_Record applied (R6.6, R10.7).
+
+    Rate first, then convert. `src_amount` is already `rate_pct` of `src_base` in the payment's
+    own currency, so the contracted percentage stays exact in the currency the contract is written
+    against and the conversion is one documented rounding step on top of it. Converting first and
+    then applying the rate would put two roundings between the payment and the commission and
+    leave `rate_pct x base` untrue in both currencies.
+
+    When the currencies match there is no record to store and none is invented: `fx.rate_for`
+    raises `ValueError` for an identity pair rather than answering 1, because a row in `fx_rates`
+    for INR/INR would attribute a number to a provider that published nothing. The caller stores
+    NULL in the four FX columns and mirrors `src_*` onto the settlement amounts, so a reader never
+    has to branch on "is this a converted row" to total a column.
+
+    `RateUnavailable` propagates. The caller defers the commission; nothing is guessed.
+    """
+    target = settlement_currency()
+    if src_base.currency == target:
+        return src_base, src_amount, None
+    record = fx.rate_for(src_base.currency, target, _fx_day(paid_at))
+    return (convert(src_base, record.rate, target),
+            convert(src_amount, record.rate, target), record)
+
+
+def on_payment(email: str, payment_id: str, amount: Money, plan: str | None, paid_at: datetime):
+    """Record a payment and create the commission it earns, if any (R10.1, R10.2).
+
+    Growth_OS holds the only commission calculation in the combined system (R10.1); SaaS_Platform's
+    own `referral_commissions`, `referral_wallets` and `referral_payouts` are read-only inputs
+    (R10.2).
+
+    **Eligibility comes from the SaaS_Platform relationship record, never from a click** (R13.1,
+    R13.2). The `attributions` row has to carry `source = 'relationship'` to bear a commission; a
+    click-sourced row is analytics (R13.4) and a payment behind one is deferred as
+    `no_relationship` until `referral_linked` supplies the real record (R3.5, R13.7). No `clicks`
+    row is read here at all, and `AFF_COOKIE_DAYS` is not consulted (R13.5).
+
+    Returns `None` for a redelivered payment, and otherwise a dict carrying `commission`: the new
+    commission's id, or None together with a `reason` naming why the payment earned nothing.
+
+    The order of the gates below is load-bearing:
+
+      1. the payment is recorded first and unconditionally, because every "no commission" outcome
+         still has to leave the revenue on the books;
+      2. the party refusals (R10.6, R13.6) come before the relationship gate, because they are
+         terminal -- a self-referral is never payable, so deferring it would promise a retry that
+         must always refuse;
+      3. the FX lookup comes last, so a provider outage defers a commission that everything else
+         has already agreed is owed.
+    """
+    # Not a legacy amount, and not a number. The legacy `props.amount_inr` shape is read as
+    # `from_major(Decimal(value), "INR")` by Event_Ingest (task 5.3), which is the one place that
+    # knows the old payload is INR; accepting a bare number here would make that assumption
+    # invisible and unremovable.
+    if not isinstance(amount, Money):
+        raise TypeError("on_payment takes a Money amount, not " + type(amount).__name__)
+    paid_at = _aware(paid_at)
+    email = (email or "").strip().lower()
+
+    # R6.2: the payment is a Money_Amount. `amount_inr` is kept truthful rather than dropped --
+    # `005`'s `payments_currency_mirror` requires it to equal `amount_minor / 100` whenever the
+    # currency is INR, and it is NOT NULL. For a payment in another currency the mirror is inert
+    # and the column holds that currency's major units, which is the only figure this row has:
+    # `payments` carries no settlement conversion, only the commission does.
+    inserted = one("""INSERT INTO payments (payment_id, user_email, amount_inr, plan, paid_at,
+                                            amount_minor, currency)
+                      VALUES (%s,%s,%s,%s,%s,%s,%s)
+                      ON CONFLICT DO NOTHING RETURNING payment_id""",
+                   (payment_id, email, to_major(amount), plan, paid_at,
+                    amount.minor, amount.currency))
+    if not inserted:
+        return None  # R3.2, R3.3: a redelivered payment changes nothing, including the money
+
+    perk = None  # the user-to-user referral reward, if this payment earns one; see below
+
+    def refused(reason):
+        out = {"commission": None, "payment_id": payment_id, "reason": reason}
+        return out if perk is None else {**out, **perk}
+
+    # At most one row per account: `attributions` is keyed on `user_email`.
+    att = one("SELECT * FROM attributions WHERE user_email=%s", (email,))
+    if att is None:
+        _defer(payment_id, email, "no_relationship")
+        return refused("no_relationship")
+
+    aff = _earning_affiliate(att)
+
+    # R10.6. Both identifier pairs are compared: the SaaS account identifiers the relationship
+    # carries, and the email addresses -- the pre-feature check, retained by R13.6 and the only
+    # pair a click-sourced row has. The relationship is recorded as `rejected`, which is the
+    # record R10.6 asks for and is what stops the next payment re-deciding it.
+    if (_same_party(att["referrer_account_id"], att["referred_account_id"])
+            or _same_party(att["referrer_email"], email)
+            or _same_party((aff or {}).get("email"), email)):
+        if att["status"] != "rejected" or att["flag_reason"] != "self-referral":
+            _mark_attribution(email, "rejected", "self-referral")
+        return refused("self-referral")
+
+    # R13.6, and it runs here as well as in `attribute_signup` so that a relationship recorded
+    # straight from SaaS_Platform is held to the same check. It writes only when the row carries
+    # no decision yet: `/admin/attributions` records an admin's review by setting `status` and
+    # leaves `flag_reason` standing, so a reviewed address keeps the decision a human made.
+    if _disposable(email) and att["status"] == "valid" and att["flag_reason"] is None:
+        _mark_attribution(email, "flagged", "disposable email domain")
+        att = dict(att, status="flagged", flag_reason="disposable email domain")
+
+    if att["status"] != "valid":
+        return refused(att["flag_reason"] or ("attribution " + att["status"]))
+
+    # The user-to-user referral programme, unchanged. A free month for the referrer is a product
+    # perk and not a commission, so R13.2 does not reach it and this does not read `source`. It is
+    # computed rather than returned, because the commission question is still open afterwards: the
+    # perk and a deferral are independent outcomes of one payment.
+    #
+    # `_earning_affiliate` is consulted first, which is R8.7: a referrer who also holds an
+    # `affiliates` row earns their contracted rate on this payment instead of a free month.
+    #
+    # SEAM (tasks 9.1, 13): a User_Referrer's *commission* at `REF_USER_RATE_PCT`, marked
+    # provisional (R8.6, R9.4), belongs with the lightweight `kind = 'user_referrer'` affiliates
+    # row that `commissions.affiliate_id` requires. Until that exists this path pays the perk and
+    # no commission, exactly as it did before this feature.
+    if aff is None and att["kind"] == "referral":
+        from .referrals import on_referee_payment
+        perk = on_referee_payment(att["referrer_email"], email, payment_id)
+
+    if att["source"] != "relationship":
+        # R13.2 and R13.7: a code typed at signup, or a click, is not a relationship, whichever
+        # programme it names. The payment is on the books and the commission waits for
+        # `referral_linked` (R3.5) -- unconditionally, which is what the requirement says. It does
+        # mean an organic payment from an account nobody referred leaves a deferral too; that is
+        # the sweep's problem to age out (`COMMISSION_RETRY_LIMIT`, task 7.3) and not a reason for
+        # this function to decide on its own that no relationship will ever arrive.
+        _defer(payment_id, email, "no_relationship")
+        return refused("no_relationship")
+
+    if aff is None:
+        return refused("unmatched_referrer")  # see `_earning_affiliate`: tasks 9.1 and 13
+    if aff["status"] not in ("active", "paused"):
+        return refused("affiliate " + aff["status"])  # recorded, no commission, and not an error
+
+    # R10.5, as calendar months. The retired `days > RECURRING_MONTHS * 30.5` approximation was
+    # wrong by up to five days over twelve months and wrong in a way that moved with the calendar:
+    # it paid a thirteenth month across a February and cut the twelfth short across a long run of
+    # 31-day months. `make_interval` adds months, so twelve months after 29 February 2024 is 28
+    # February 2025 and the window closes on the anniversary in every year.
+    #
+    # The arithmetic is done on the Indian wall clock, for the reason `_fx_day` gives, and
+    # `AT TIME ZONE` is what makes that explicit: `timestamptz + interval '12 months'` is
+    # evaluated in the *session's* zone, so the same pair of timestamps could fall on either side
+    # of a month boundary depending on which server asked. Converting both sides to one named zone
+    # first removes the session from the answer.
+    #
+    # Strictly greater, because R10.5 says "more than": a payment exactly on the anniversary is
+    # inside the window. `min(paid_at)` includes the payment just inserted, so a first payment is
+    # always inside it.
+    window = one("""SELECT min(paid_at) AS first_paid,
+                           coalesce((%(paid_at)s::timestamptz AT TIME ZONE %(zone)s)
+                                    > ((min(paid_at) AT TIME ZONE %(zone)s)
+                                       + make_interval(months => %(months)s)), false)
+                           AS beyond_window
+                      FROM payments
+                     WHERE user_email = %(email)s AND refunded_at IS NULL""",
+                 {"paid_at": paid_at, "zone": "Asia/Kolkata",
+                  "months": RECURRING_MONTHS, "email": email})
+    if window["beyond_window"]:
+        return refused("outside recurring window")
+
+    rate = _contracted_rate(aff)
+    src_base, src_amount = amount, percent_of(amount, rate)
+    try:
+        base, settled, record = _to_settlement(src_base, src_amount, paid_at)
+    except fx.RateUnavailable as exc:
+        # R6.6: never guess a rate. The payment stands, the commission waits for the hourly sweep,
+        # and `str(exc)` is text `safe.safe_detail` built -- a closed vocabulary with no room for a
+        # URL, a key or a provider response.
+        _defer(payment_id, email, "fx_unavailable", str(exc))
+        return refused("fx_unavailable")
+
+    # R10.4. A relationship recorded after the account's first non-refunded payment is a claim on
+    # revenue that predates it, so the commission is created and `flagged` for a human rather than
+    # paid or dropped -- the money is owed under one reading of the relationship and not under
+    # another, and `011` puts `flagged` inside `uq_commissions_live_payment` so this row and a
+    # `pending` one cannot both exist. `run_payouts` only promotes `pending`, so a flagged
+    # commission cannot reach a payout until an admin resolves it.
+    #
+    # `attributed_at` is the fallback only in theory: `011`'s `attributions_relationship_check`
+    # requires a relationship-sourced row to carry `relationship_created_at`. It is kept for the
+    # reason `fx._positive_rate` duplicates the table's CHECK -- a row written before that
+    # constraint existed must not become an unflagged commission by default.
+    created = att["relationship_created_at"] or att["attributed_at"]
+    status = "flagged" if created and window["first_paid"] and created > window["first_paid"] \
+        else "pending"
+
+    row = one("""INSERT INTO commissions (affiliate_id, payment_id, user_email, rate_pct, status,
+                                          base_inr, amount_inr,
+                                          base_minor, amount_minor, amount_currency,
+                                          src_base_minor, src_amount_minor, src_currency,
+                                          fx_rate, fx_source, fx_observed_at, fx_rate_date)
+                 VALUES (%s,%s,%s,%s,%s, %s,%s, %s,%s,%s, %s,%s,%s, %s,%s,%s,%s)
+                 ON CONFLICT DO NOTHING RETURNING id""",
+              (aff["id"], payment_id, email, rate, status,
+               # The legacy mirrors, in Settlement_Currency: `005`'s `commissions_currency_mirror`
+               # and `commissions_base_mirror` require both to equal their minor column over 100
+               # while the settlement currency is INR, and both are NOT NULL.
+               to_major(base), to_major(settled),
+               base.minor, settled.minor, settled.currency,
+               # R6.6: the source Money_Amount is stored even when no conversion happened, so
+               # `src_*` always holds what the payment was actually made in and a reader needs no
+               # branch. The four FX columns are the record applied, copied onto the row rather
+               # than referenced, so the commission still explains itself after a rate is
+               # corrected (R10.7).
+               src_base.minor, src_amount.minor, src_base.currency,
+               getattr(record, "rate", None), getattr(record, "source", None),
+               getattr(record, "observed_at", None), getattr(record, "rate_date", None)))
+    if row is None:
+        # R10.3: a live commission for this payment already exists. Reachable only by a path that
+        # inserted one between the payment insert above and here -- the retry sweep, a backfill --
+        # and `uq_commissions_live_payment` is what makes that a no-op instead of a second claim.
+        return refused("commission already exists")
+    return {"commission": row["id"], "payment_id": payment_id, "affiliate_id": aff["id"],
+            "status": status, "rate": float(rate), "amount": float(to_major(settled)),
+            "amount_minor": settled.minor, "currency": settled.currency,
+            "src_amount_minor": src_amount.minor, "src_currency": src_base.currency,
+            "fx_rate": None if record is None else float(record.rate)}
 
 
 def on_refund(payment_id: str):
@@ -349,10 +700,26 @@ def admin_affiliates():
     f_html = "".join(f"""<tr><td>{html.escape(f['user_email'])}</td><td>{f['code']}</td><td>{html.escape(f['flag_reason'] or '')}</td>
       <td><form method=post action="/admin/attributions"><input type=hidden name=email value="{html.escape(f['user_email'])}">
       <button name=action value=valid>Valid</button><button name=action value=rejected class=bad>Reject</button></form></td></tr>""" for f in flagged)
+    # R10.4's second clause: a commission created with status `flagged` is on an admin review
+    # surface. Listed and not actionable here on purpose -- resolving one is a decision about what
+    # a creator is owed on revenue that predates their relationship, and the action that records
+    # that decision belongs with the Unmatched_Queue work (task 9.2), not with the engine.
+    # The amount is rendered from the minor-unit column through `money.display`, so a commission
+    # settled in another currency is labelled with the currency it settled in (R6.8).
+    flagged_k = q("""SELECT k.id, k.user_email, k.rate_pct, k.created_at, k.amount_minor,
+                            k.amount_currency, a.name
+                       FROM commissions k JOIN affiliates a ON a.id = k.affiliate_id
+                      WHERE k.status = 'flagged' ORDER BY k.created_at DESC LIMIT 50""")
+    k_html = "".join(f"""<tr><td>{html.escape(k['name'])}</td><td>{html.escape(k['user_email'])}</td>
+      <td>{k['rate_pct']}%</td><td>{display(Money(int(k['amount_minor'] or 0), k['amount_currency']))}</td>
+      <td>{k['created_at']:%d %b %Y}</td></tr>""" for k in flagged_k)
     return admin_page("Creators", f"""<h1>Creators</h1><h2>Applications</h2>{a_html}
 <h2>Creators</h2><div class=card><table><tr><th>Name</th><th>Code</th><th>Status</th><th>Clicks</th><th>Signups</th>
 <th>Paid</th><th>Pending</th><th>Payable</th></tr>{s_html}</table></div>
 <h2>Flagged attributions</h2><div class=card><table>{f_html or '<tr><td class=muted>None</td></tr>'}</table></div>
+<h2>Flagged commissions</h2><div class=card><p class=muted>The referral relationship was recorded
+after the account's first payment, so these are held for review and are in no payout total.</p>
+<table>{k_html or '<tr><td class=muted>None</td></tr>'}</table></div>
 <p class=muted>Public application page: <a href="/join" target=_blank>/join</a></p>""", "creators")
 
 

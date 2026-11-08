@@ -242,6 +242,48 @@ return [{json: {text: items.length ? '🚀 Launch tasks this week:\n' + items.ma
     w.api("Draft next comparison page", "POST", "/content/comparison", p)
     w.save("13_partners_comparisons.json")
 
+    # 14 Nightly SaaS reconciliation (R5.3). Every cron expression here is read in
+    # Asia/Kolkata (settings.timezone, and GENERIC_TIMEZONE on the container); the backup window
+    # is scheduled in UTC in two different places. The dump is the backup container's sleep loop
+    # in docker-compose.lean.yml (75600s past midnight = 21:00 UTC), and the S3 upload is the one
+    # growth_crontab entry, 0 22 * * *. That is 02:30 and 03:30 IST. 05:00 IST is 23:30 UTC, so
+    # this starts 90 minutes after the upload begins, and finishes long before the earliest
+    # daytime workflow (05 content engine, 08:00 IST).
+    w = WF("14 SaaS reconciliation (daily)")
+    t = w.cron("Daily 05:00", "0 5 * * *")
+    r = w.api("Reconcile against SaaS", "POST", "/saas/reconcile", t)
+    # Reads the report rather than deciding anything: R5.4 writes one divergence row per
+    # differing measure, so the list length is the count. A reply this cannot read becomes -1,
+    # which the gate below treats as worth saying out loud, because silence from this workflow
+    # has to mean "no divergence" and never "the response shape changed".
+    c = w.code("Count divergences", """const items = $input.all();
+const r = items.length ? (items[0].json || {}) : {};
+const rows = Array.isArray(r.divergences) ? r.divergences : null;
+const n = rows ? rows.length : Number(r.divergences ?? r.divergence_count ?? NaN);
+const count = Number.isFinite(n) ? n : -1;
+const named = rows ? rows.map(d => d.measure || d.name).filter(Boolean).join(', ') : '';
+const text = count < 0 ? '\u26a0\ufe0f SaaS reconciliation ran, but its reply could not be read'
+  : `\u26a0\ufe0f SaaS reconciliation: ${count} divergence${count === 1 ? '' : 's'}${named ? ' \u2014 ' + named : ''}`;
+return [{json: {count, text}}];""", r)
+    # Above zero, or unreadable. A nightly "0 divergences" message would train the reader to
+    # ignore the channel, which is what makes the alert worthless on the day it is not zero.
+    f = w.add("Any divergence?", "n8n-nodes-base.if", {"conditions": {"options": {"caseSensitive": True, "typeValidation": "loose"},
+              "combinator": "or", "conditions": [
+                  {"leftValue": "={{$json.count}}", "rightValue": 0, "operator": {"type": "number", "operation": "gt"}},
+                  {"leftValue": "={{$json.count}}", "rightValue": 0, "operator": {"type": "number", "operation": "lt"}}]}}, 2, c)
+    w.notify("Divergence alert", "$json.text + `\\n${$env.GROWTH_PUBLIC_URL}/admin/reconciliation`", (f, 0))
+    w.save("14_saas_reconcile.json")
+
+    # 15 Deferred commission retry. Hourly rather than daily: a deferred commission is money a
+    # creator is owed, and it should not wait up to 24 hours for a referral_linked event that
+    # arrived five minutes late. :40 keeps it clear of 03 and 06 at :00 and 09a-e at :15.
+    # No notification on purpose: 24 "nothing deferred" messages a day is the same alert
+    # fatigue 14 avoids, and what the run found belongs on /admin/reconciliation.
+    w = WF("15 Deferred commission retry (hourly)")
+    t = w.cron("Hourly at :40", "40 * * * *")
+    w.api("Retry deferred", "POST", "/commissions/retry-deferred", t)
+    w.save("15_commission_retry.json")
+
     print("written:", sorted(p.name for p in OUT.glob("*.json")))
 
 

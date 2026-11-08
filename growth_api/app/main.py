@@ -4,20 +4,23 @@ Every outbound message becomes a row in `drafts`, passes the compliance gate, an
 only after approval (or auto-approval for low-risk lifecycle emails, if enabled).
 """
 import hashlib
+import importlib
 import logging
+from collections.abc import Callable
 from contextlib import asynccontextmanager
+from dataclasses import replace
 import hmac
 import html
 import json
 import os
-from datetime import date
+from datetime import date, datetime
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Request
+from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
 from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse
 from pydantic import BaseModel
 
-from . import (affiliates, compliance, dashboard, integrations, launch, llm, mailer, products,
-               readiness, referrals, studio, team)
+from . import (affiliates, compliance, dashboard, ingest, integrations, launch, llm, mailer,
+               products, readiness, referrals, studio, team)
 from .auth import audit, bootstrap_owner, current_user
 from .ui import admin_page
 from .common import (APP_URL, AUTO_APPROVE_ACTIVATION, DAILY_SEND_CAP, EVENT_SECRET,
@@ -224,27 +227,275 @@ def unsubscribe(e: str, t: str):
 
 
 # ---------------- 5. Product events → lifecycle nudges ----------------
+#
+# Event_Ingest (Requirements 1.3, 1.4, 2.7, 3.2, 3.6). The payload contract lives in `ingest.py`
+# so it can be tested without an HTTP client; what stays here is the router's three jobs -- verify
+# the signature over the raw bytes, commit the Event_Store row, dispatch -- in that order, which
+# is the order the requirements are written in.
+
+log = logging.getLogger(__name__)
+
+
+def _late(module: str, attribute: str):
+    """Resolve `growth_api.app.<module>.<attribute>` at dispatch time rather than at import.
+
+    Three names in the dispatch table below are not written yet: `linking.record_relationship`
+    (task 9.1), `crmsync.enqueue` (task 15.3) and `affiliates.retry_deferred` (task 7.3). A
+    module-level `from . import linking` would make this file unimportable and take every route
+    in the application down with it, so the import is deferred to the moment the handler is
+    actually called -- inside the `try` that already exists for a handler that raises.
+
+    That is the whole judgement here: `ModuleNotFoundError` and `AttributeError` are exceptions
+    like any other, so **a handler that does not exist yet behaves exactly like a handler that
+    raised** -- 200, a log line, the Event_Store row intact, and a `deferred_commissions` row
+    where the handler was the Commission_Engine. The alternatives were both worse. A stub that
+    returns successfully would record success for work nobody did, and the day task 9.1 landed
+    nobody would know which relationships were silently dropped in the meantime. A guard that
+    skipped the handler when the module was absent would be the same lie with a branch in front
+    of it. Failing loudly into the path built for failure costs nothing and leaves the event
+    replayable from Event_Store.
+    """
+    return getattr(importlib.import_module("." + module, __package__), attribute)
+
+
+def _payload(ev: ingest.Accepted) -> dict:
+    """The accepted event as one dict, which is what the not-yet-written handlers are handed.
+
+    `linking.record_relationship(payload)` is documented as taking a payload (design §9), and
+    `011_relationship_and_flagged.sql` records why the whole envelope and not `props` alone: the
+    referred user's address arrives as the **top-level** `email`, and that is the key the
+    `attributions` row is written under.
+
+    `crmsync.enqueue` has no documented signature at all -- the design names it in the dispatch
+    table while §15 defines only `sync_person(email, *, name, subscription_state)` -- so it is
+    handed the same dict. One argument carrying everything the handler could want is the shape
+    least likely to need this file edited when task 15.3 lands.
+    """
+    return {"event_id": ev.event_id, "event": ev.event, "email": ev.email, "props": ev.props}
+
+
+def _dispatch_signed_up(ev: ingest.Accepted) -> dict:
+    """Consent, then attribution labelling (R13.5, R13.7).
+
+    `attribute_signup` is **analytics labelling only** and is deliberately not wired so that it
+    can create a commission: the `attributions` row it writes carries `source = 'click'` by
+    `011`'s default, and `on_payment` pays only on a `source = 'relationship'` row (R13.1, R13.2).
+    The money comes from `referral_linked` and from nowhere else.
+    """
+    if ev.props.get("marketing_consent"):
+        q("INSERT INTO consent (email, marketing, source) VALUES (%s,true,'signup') "
+          "ON CONFLICT (email) DO UPDATE SET marketing=true", (ev.email,))
+    return {"attribution": affiliates.attribute_signup(ev.email, ev.props)}
+
+
+def _dispatch_payment(ev: ingest.Accepted) -> dict:
+    """Commission_Engine.on_payment, with the Money_Amount read by the one reader there is.
+
+    `ingest.money_of` is where a payload becomes a `Money`, and it is also where task 5.3 plugs
+    the legacy `props.amount_inr` branch in -- so the day that branch lands, this call site does
+    not change. `on_payment` refuses a bare number by raising `TypeError`, which is what keeps the
+    "the old payload is in INR" assumption in the one place that knows it instead of spread across
+    the route.
+    """
+    return {"commission": affiliates.on_payment(
+        ev.email, str(ev.props["payment_id"]), ingest.money_of(ev.props),
+        ev.props.get("plan"), ingest.time_of(ev.props.get("paid_at")))}
+
+
+def _on_refund(payment_id: str, refunded_at: datetime | None) -> None:
+    """Adapter over `affiliates.on_refund`, which does not take the refund timestamp yet.
+
+    **SEAM (task 7.2).** R2.4 requires a refund timestamp and `ingest` validates it, so the value
+    is in hand at this point. `on_refund` is still `on_refund(payment_id)` and stamps
+    `payments.refunded_at = now()`, which is the *ingest* time and not the refund time -- a
+    difference that matters for the refund count R5.3 reconciles over a date range.
+
+    The timestamp is therefore read at the call site, passed in here, and dropped in this one
+    place, with the call that replaces this function spelled out below:
+
+        affiliates.on_refund(payment_id, refunded_at)        # task 7.2
+
+    Closing the seam is deleting this function and calling that. `del` rather than an unused
+    argument, so that the drop reads as deliberate to a person and to a linter.
+    """
+    del refunded_at
+    affiliates.on_refund(payment_id)
+
+
+def _dispatch_refund(ev: ingest.Accepted) -> dict:
+    """Commission_Engine.on_refund (R11.1-R11.3). Nothing is added to the response body: a refund
+    has no outcome the bridge can act on, and `on_refund` returns none."""
+    _on_refund(str(ev.props["payment_id"]), ingest.time_of(ev.props.get("refunded_at")))
+    return {}
+
+
+def _dispatch_relationship(ev: ingest.Accepted) -> dict:
+    """Record the relationship (R2.6, R8.1), then sweep the payments that were waiting for it.
+
+    Record first, sweep second, and not the other way round: the sweep's whole job is to find the
+    payments whose relationship has now arrived (R3.5), and a sweep that ran first would find
+    nothing. If `record_relationship` is missing the sweep never runs, which is the correct
+    consequence rather than a gap -- and `retry_deferred` is scheduled hourly (task 7.3), so a
+    sweep missed here is picked up on the next run without an event being lost.
+    """
+    _late("linking", "record_relationship")(_payload(ev))
+    _late("affiliates", "retry_deferred")()
+    return {}
+
+
+def _dispatch_crm(ev: ingest.Accepted) -> dict:
+    """R19.1, R19.2: a plan or subscription-state change is pushed to the CRM."""
+    _late("crmsync", "enqueue")(_payload(ev))
+    return {}
+
+
+#: The dispatch table (design §2). Keyed on the event name; **an event name absent from it is
+#: recorded only**, which is one rule covering two cases -- the recognised names that trigger
+#: nothing (`backtest_run`, `paper_deployed`, `trial_started`, `trial_ended`, `last_active`) and
+#: every unknown name parked under R2.7.
+#:
+#: The design's table has a sixth row, "profile change → crmsync.enqueue" (R19.1), with no event
+#: name in R2.1-R2.2 to carry it. `plan_changed`, `subscribed` and `cancelled` are the three
+#: profile changes the vocabulary does name, and they are here; a change to a name or an address
+#: alone would arrive under a name the vocabulary has no member for, and R2.7 then parks it. That
+#: gap is the vocabulary's to close, not this table's -- inventing a `profile_changed` entry here
+#: would dispatch on a name Event_Ingest is required to treat as unknown.
+DISPATCH: dict[str, Callable[[ingest.Accepted], dict]] = {
+    "signed_up": _dispatch_signed_up,
+    "payment_succeeded": _dispatch_payment,
+    "refunded": _dispatch_refund,
+    "referral_linked": _dispatch_relationship,
+    "plan_changed": _dispatch_crm,
+    "subscribed": _dispatch_crm,
+    "cancelled": _dispatch_crm,
+}
+
+#: The events whose handler *is* the Commission_Engine, and so the events whose handler failure
+#: has money behind it. Both require `props.payment_id` (R2.3, R2.4), which is what gives the
+#: deferral row below its key -- `deferred_commissions.payment_id` is the primary key.
+COMMISSION_ENGINE_EVENTS = frozenset({"payment_succeeded", "refunded"})
+
+#: Reason recorded on a deferral written because the Commission_Engine handler itself failed.
+#: `006`'s `deferred_commissions_reason_check` admits exactly `no_relationship` and
+#: `fx_unavailable`, and neither names "the handler raised" -- so the row borrows the reason that
+#: routes it correctly rather than the one that would be a truthful lie. `no_relationship` is the
+#: deferral `retry_deferred` resolves by re-running the commission decision for that payment
+#: (task 7.3), which is exactly the recovery a crashed `on_payment` needs; `fx_unavailable` would
+#: send it to the rate lookup instead. `last_error` carries what actually happened.
+_DISPATCH_DEFER_REASON = "no_relationship"
+
+
+def _dispatch_error(exc: BaseException) -> str:
+    """Text for `deferred_commissions.last_error`: a fixed sentence and an exception type name.
+
+    Not `safe.safe_detail`, and the reason is worth recording: its `Reason` vocabulary describes
+    *outbound product* failures, and none of its eleven members describes a dispatch handler
+    raising -- borrowing `PROBE_ERROR` would put the word "probe" in front of an admin reading a
+    commission deferral. What is kept is the rule that makes `safe_detail` safe: there is no
+    message parameter, the template is fixed, and the only varying part is a type *name*. A
+    payload value, a credential or an origin has no way through (R8.2, R8.3).
+    """
+    return "Event dispatch failed after the Event_Store commit. (" + type(exc).__name__ + ")"
+
+
+def _record_dispatch_failure(ev: ingest.Accepted, exc: BaseException) -> None:
+    """A handler failed after the commit: log it, and defer the money (R1.4, R3.5).
+
+    The Event_Store row is already durable, so the event is not lost -- that is the ordering the
+    whole route is built around. What a log line alone would lose is the *obligation*: a
+    `payment_succeeded` whose handler died has revenue behind it and nothing scheduled to look at
+    it again. `deferred_commissions` is the table the hourly retry sweep reads, so a row there is
+    the difference between "retried within the hour" and "noticed at the next reconciliation, if
+    anyone reads it".
+
+    For `refunded` the row is written too, because `on_refund` is equally the Commission_Engine and
+    the design's error table makes no distinction. It is worth being exact about what that row then
+    means: not "this refund is deferred" -- a *refund* deferral is a `deferred_refunds` row and
+    belongs to `on_refund` itself (task 7.2) -- but "this payment's commission state is unresolved,
+    look at it again". The sweep re-deciding a commission for a payment our books do not show as
+    refunded is consistent with what Growth_OS actually knows, and the refund event is still in
+    Event_Store to be replayed.
+    """
+    # `log.exception` so the traceback reaches the operator; the root logger carries
+    # `safe.RedactingFilter`, installed in the lifespan, so no declared credential can appear in
+    # the rendered line. The event name is attacker-supplied text and is already stored in
+    # Event_Store; `props` is deliberately not logged.
+    log.exception("event dispatch failed: event=%r event_id=%r", ev.event, ev.event_id)
+    if ev.event not in COMMISSION_ENGINE_EVENTS:
+        return
+    payment_id = ev.props.get("payment_id")
+    if not isinstance(payment_id, str) or not payment_id.strip():
+        return  # unreachable: R2.3 and R2.4 make it required, and a deferral needs its key
+    # `affiliates._defer` rather than a second copy of the insert here. Private by convention and
+    # called anyway, because that function owns `ON CONFLICT (payment_id) DO NOTHING` and the
+    # "first reason recorded wins" rule; a router holding its own copy of those is how two
+    # writers of one table come to disagree. Promote it to a public name when task 7.3 adds the
+    # second caller outside this module.
+    affiliates._defer(payment_id, ev.email, _DISPATCH_DEFER_REASON, _dispatch_error(exc))
+
 
 @app.post("/events")
-async def product_event(request: Request, x_signature: str = Header(default="")):
+async def product_event(request: Request, response: Response, x_signature: str = Header(default="")):
+    """Event_Ingest: verify, commit, dispatch -- in that order (R1.3, R1.4, R2.7, R3.2, R3.6).
+
+    **The signature is checked over the raw bytes, before anything is parsed or written.** A
+    mismatch writes *nothing at all* -- no Event_Store row (R1.3) and no dead-letter row either,
+    because a table an admin reads that an unauthenticated request can write to is not a
+    dead-letter store, it is an unauthenticated write endpoint.
+
+    **One statement commits the row and answers the duplicate question.** `ON CONFLICT (event_id)
+    WHERE event_id IS NOT NULL DO NOTHING ... RETURNING id` returns a row when the insert was new
+    and nothing when `uq_product_events_event_id` already held the id, so R1.4's durability and
+    R3.2's de-duplication come out of a single round trip with no race between a check and a
+    write. The `WHERE` clause is not optional and not decoration: that index is partial, and
+    PostgreSQL will not infer a partial index as a conflict arbiter from the bare form -- `ON
+    CONFLICT (event_id) DO NOTHING` raises *"no unique or exclusion constraint matching the ON
+    CONFLICT specification"* against it.
+
+    **Dispatch happens after the commit, and only for a new row.** `db.q` opens, commits and
+    closes a connection per statement, so there is no transaction spanning the two and no way for
+    a handler to roll the record back. A duplicate dispatches nothing, which is what makes a
+    retrying bridge safe at the top of the stack and not only at the commission index.
+    """
     raw = await request.body()
     expected = hmac.new(EVENT_SECRET.encode(), raw, hashlib.sha256).hexdigest()
     if not EVENT_SECRET or not hmac.compare_digest(expected, x_signature):
         raise HTTPException(401, "bad signature")
-    ev = json.loads(raw)
-    q("INSERT INTO product_events (user_email, event, props) VALUES (%s,%s,%s)",
-      (ev["email"].lower(), ev["event"], json.dumps(ev.get("props", {}))))
-    email, props, result = ev["email"].lower(), ev.get("props", {}), {}
-    if ev["event"] == "signed_up":
-        if props.get("marketing_consent"):
-            q("INSERT INTO consent (email, marketing, source) VALUES (%s,true,'signup') ON CONFLICT (email) DO UPDATE SET marketing=true",
-              (email,))
-        result["attribution"] = affiliates.attribute_signup(email, props)
-    elif ev["event"] == "payment_succeeded":
-        result["commission"] = affiliates.on_payment(email, str(props["payment_id"]), props["amount_inr"], props.get("plan"))
-    elif ev["event"] == "refunded":
-        affiliates.on_refund(str(props["payment_id"]))
-    return {"ok": True, **result}
+
+    try:
+        accepted = ingest.ingest(raw)
+    except ingest.Rejected as exc:
+        # Exactly one dead-letter row per rejection (R3.6): `ingest()` writes none, by contract,
+        # so this is the only call and "exactly one" is a property of there being one caller.
+        ingest.dead_letter(raw, exc.reason)
+        # The detail is the reason's value and nothing else -- `Rejected` carries no free-form
+        # text, so a 413 or 422 body cannot echo a byte of the payload back to the sender.
+        raise HTTPException(exc.status, exc.reason.value) from exc
+
+    row = one("""INSERT INTO product_events (user_email, event, props, event_id, source,
+                                             source_ts, id_mismatch)
+                 VALUES (%s,%s,%s,%s,'webhook',%s,%s)
+                 ON CONFLICT (event_id) WHERE event_id IS NOT NULL DO NOTHING
+                 RETURNING id""",
+             (accepted.email, accepted.event, json.dumps(accepted.props), accepted.event_id,
+              accepted.source_ts, accepted.id_mismatch))
+    if row is None:
+        accepted = replace(accepted, duplicate=True)
+
+    # 202 for a name outside the vocabulary (R2.7): recorded, and the bridge is told the event was
+    # parked rather than acted on. 200 for everything else, a duplicate included (R3.2).
+    response.status_code = 200 if accepted.event in ingest.EVENT_NAMES else 202
+    body = {"ok": True, "event_id": accepted.event_id, "duplicate": accepted.duplicate}
+
+    handler = DISPATCH.get(accepted.event)
+    if accepted.duplicate or handler is None:
+        return body
+    try:
+        body.update(handler(accepted))
+    except Exception as exc:  # noqa: BLE001 - every failure downstream of the commit lands here
+        _record_dispatch_failure(accepted, exc)
+        body["dispatch_failed"] = True
+    return body
 
 
 NUDGE_SQL = {

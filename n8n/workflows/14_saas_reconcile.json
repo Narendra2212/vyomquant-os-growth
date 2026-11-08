@@ -1,0 +1,171 @@
+{
+  "id": "bFgNkOgKePhHeFgH",
+  "name": "14 SaaS reconciliation (daily)",
+  "nodes": [
+    {
+      "id": "b28a86cf-88ee-4df8-a17a-232c2b755506",
+      "name": "Daily 05:00",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        240,
+        300
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 5 * * *"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d4c1a383-276d-4888-b03c-e4caa55816eb",
+      "name": "Reconcile against SaaS",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        480,
+        300
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{$env.GROWTH_API_URL}}/saas/reconcile",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "x-api-key",
+              "value": "={{$env.GROWTH_API_KEY}}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 300000
+        }
+      }
+    },
+    {
+      "id": "08af576f-ee42-439f-a15f-3acb0fcdf6d8",
+      "name": "Count divergences",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        720,
+        300
+      ],
+      "parameters": {
+        "jsCode": "const items = $input.all();\nconst r = items.length ? (items[0].json || {}) : {};\nconst rows = Array.isArray(r.divergences) ? r.divergences : null;\nconst n = rows ? rows.length : Number(r.divergences ?? r.divergence_count ?? NaN);\nconst count = Number.isFinite(n) ? n : -1;\nconst named = rows ? rows.map(d => d.measure || d.name).filter(Boolean).join(', ') : '';\nconst text = count < 0 ? '\u26a0\ufe0f SaaS reconciliation ran, but its reply could not be read'\n  : `\u26a0\ufe0f SaaS reconciliation: ${count} divergence${count === 1 ? '' : 's'}${named ? ' \u2014 ' + named : ''}`;\nreturn [{json: {count, text}}];"
+      }
+    },
+    {
+      "id": "9556427a-fe8b-465e-acc4-69fcccbd47cb",
+      "name": "Any divergence?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        960,
+        300
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "loose"
+          },
+          "combinator": "or",
+          "conditions": [
+            {
+              "leftValue": "={{$json.count}}",
+              "rightValue": 0,
+              "operator": {
+                "type": "number",
+                "operation": "gt"
+              }
+            },
+            {
+              "leftValue": "={{$json.count}}",
+              "rightValue": 0,
+              "operator": {
+                "type": "number",
+                "operation": "lt"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "0adc0317-05f1-4dc3-b653-e68c13a98964",
+      "name": "Divergence alert",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1200,
+        300
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "=https://api.telegram.org/bot{{$env.TELEGRAM_BOT_TOKEN}}/sendMessage",
+        "options": {},
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({chat_id: $env.TELEGRAM_FOUNDER_CHAT_ID, text: $json.text + `\\n${$env.GROWTH_PUBLIC_URL}/admin/reconciliation`, disable_web_page_preview: true}) }}"
+      }
+    }
+  ],
+  "connections": {
+    "Daily 05:00": {
+      "main": [
+        [
+          {
+            "node": "Reconcile against SaaS",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Reconcile against SaaS": {
+      "main": [
+        [
+          {
+            "node": "Count divergences",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Count divergences": {
+      "main": [
+        [
+          {
+            "node": "Any divergence?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Any divergence?": {
+      "main": [
+        [
+          {
+            "node": "Divergence alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Kolkata"
+  },
+  "active": false
+}
