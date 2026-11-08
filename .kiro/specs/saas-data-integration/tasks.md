@@ -226,7 +226,7 @@ run takes roughly **20 minutes** against PostgreSQL.
       because of a failure downstream of it
     - _Requirements: 1.3, 1.4, 2.7, 3.2, 3.6_
 
-  - [~] 5.3 Accept the legacy `amount_inr` payload shape for one release
+  - [x] 5.3 Accept the legacy `amount_inr` payload shape for one release
     - `amount_minor` plus `currency` when present; `amount_inr` read as
       `from_major(Decimal(value), "INR")` when not
     - This is the only way the ingest change can deploy before the SaaS triggers without a window in
