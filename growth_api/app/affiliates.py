@@ -295,7 +295,8 @@ def _to_settlement(src_base: Money, src_amount: Money, paid_at: datetime):
             convert(src_amount, record.rate, target), record)
 
 
-def on_payment(email: str, payment_id: str, amount: Money, plan: str | None, paid_at: datetime):
+def on_payment(email: str, payment_id: str, amount: Money, plan: str | None,
+               paid_at: datetime, *, replay: bool = False):
     """Record a payment and create the commission it earns, if any (R10.1, R10.2).
 
     Growth_OS holds the only commission calculation in the combined system (R10.1); SaaS_Platform's
@@ -335,14 +336,22 @@ def on_payment(email: str, payment_id: str, amount: Money, plan: str | None, pai
     # currency is INR, and it is NOT NULL. For a payment in another currency the mirror is inert
     # and the column holds that currency's major units, which is the only figure this row has:
     # `payments` carries no settlement conversion, only the commission does.
-    inserted = one("""INSERT INTO payments (payment_id, user_email, amount_inr, plan, paid_at,
-                                            amount_minor, currency)
-                      VALUES (%s,%s,%s,%s,%s,%s,%s)
-                      ON CONFLICT DO NOTHING RETURNING payment_id""",
-                   (payment_id, email, to_major(amount), plan, paid_at,
-                    amount.minor, amount.currency))
-    if not inserted:
-        return None  # R3.2, R3.3: a redelivered payment changes nothing, including the money
+    if replay:
+        # The retry sweep (R3.5). The payment is already on the books and the only open
+        # question is whether it can earn now, so the insert is skipped. That is what
+        # separates a *replay* from a *redelivery*: a redelivery must change nothing
+        # (R3.2), while a replay has to re-decide.
+        if not one("SELECT 1 FROM payments WHERE payment_id=%s", (payment_id,)):
+            return None
+    else:
+        inserted = one("""INSERT INTO payments (payment_id, user_email, amount_inr, plan,
+                                                paid_at, amount_minor, currency)
+                          VALUES (%s,%s,%s,%s,%s,%s,%s)
+                          ON CONFLICT DO NOTHING RETURNING payment_id""",
+                       (payment_id, email, to_major(amount), plan, paid_at,
+                        amount.minor, amount.currency))
+        if not inserted:
+            return None  # R3.2, R3.3: a redelivery changes nothing, including the money
 
     perk = None  # the user-to-user referral reward, if this payment earns one; see below
 
@@ -570,6 +579,86 @@ def on_refund(payment_id: str, refunded_at: datetime | None = None):
             "clawed_back": [r["id"] for r in clawed],
             "adjustment": None if adjusted is None else adjusted["id"],
             "rewards_voided": [r["id"] for r in voided]}
+
+
+#: Retries before a deferred commission stops being swept and is listed for review
+#: instead. Workflow 15 runs hourly, so the default of 24 is about a day before a human
+#: is asked to look at it.
+RETRY_LIMIT = int(os.getenv("COMMISSION_RETRY_LIMIT", "24").strip() or 24)
+
+
+def _bump(payment_id: str, reason: str) -> None:
+    """Record one failed attempt and why.
+
+    The row is never deleted. `attempts` is what stops the sweep, and `last_error` is what
+    tells an admin why -- a deferral that vanished would be the worst outcome available.
+    """
+    q("UPDATE deferred_commissions SET attempts = attempts + 1, last_error=%s"
+      " WHERE payment_id=%s", ((reason or "")[:500], payment_id))
+
+
+def _apply_deferred_refunds(limit: int) -> int:
+    """R3.4: a refund that arrived before its payment is applied once the payment lands."""
+    n = 0
+    for d in q("SELECT * FROM deferred_refunds WHERE applied_at IS NULL"
+               " ORDER BY created_at LIMIT %s", (limit,)):
+        if not one("SELECT 1 FROM payments WHERE payment_id=%s", (d["payment_id"],)):
+            continue
+        on_refund(d["payment_id"], d["refunded_at"])
+        q("UPDATE deferred_refunds SET applied_at=now() WHERE payment_id=%s",
+          (d["payment_id"],))
+        n += 1
+    return n
+
+
+def _retry_deferred_commissions(limit: int) -> tuple[int, int, int]:
+    """R3.5: re-decide each deferred payment, now that a relationship or a rate may exist.
+
+    A deferral past `RETRY_LIMIT` is skipped rather than retried for ever, and counted so
+    the caller and the reconciliation page can say how many are waiting on a human.
+    """
+    earned = still = 0
+    for d in q("SELECT * FROM deferred_commissions WHERE resolved_at IS NULL"
+               " AND attempts < %s ORDER BY created_at LIMIT %s", (RETRY_LIMIT, limit)):
+        p = one("SELECT * FROM payments WHERE payment_id=%s", (d["payment_id"],))
+        if p is None:
+            _bump(d["payment_id"], "no payments row for this deferral")
+            still += 1
+            continue
+        out = on_payment(p["user_email"], p["payment_id"],
+                         Money(p["amount_minor"], p["currency"]), p["plan"],
+                         p["paid_at"], replay=True) or {}
+        if out.get("commission"):
+            q("UPDATE deferred_commissions SET resolved_at=now(), last_error=NULL"
+              " WHERE payment_id=%s", (d["payment_id"],))
+            earned += 1
+        else:
+            _bump(d["payment_id"], out.get("reason") or "still deferred")
+            still += 1
+    past = one("SELECT count(*) n FROM deferred_commissions WHERE resolved_at IS NULL"
+               " AND attempts >= %s", (RETRY_LIMIT,))["n"]
+    return earned, still, past
+
+
+def retry_deferred(limit: int = 500) -> dict:
+    """Apply what arrived late: deferred refunds first, then deferred commissions (R3.4, R3.5).
+
+    Refunds first, deliberately. A refund and a commission for the same payment can both be
+    waiting, and applying the refund first means the commission is created and immediately
+    clawed back rather than created and left standing. The end state is the same either way;
+    only this order never shows a creator money that had already been returned.
+    """
+    refunds = _apply_deferred_refunds(limit)
+    earned, still, past = _retry_deferred_commissions(limit)
+    return {"refunds_applied": refunds, "commissions_created": earned,
+            "still_deferred": still, "past_retry_limit": past}
+
+
+@router.post("/commissions/retry-deferred", dependencies=[Depends(require_key)])
+def retry_deferred_route(limit: int = 500):
+    """Workflow 15, hourly. `require_key` like every other n8n-called endpoint, and it
+    renders no page, so Role_Rank does not apply to it (R18.5)."""
+    return retry_deferred(limit)
 
 
 # ---------------- application form (public) ----------------
