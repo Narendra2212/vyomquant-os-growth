@@ -251,15 +251,48 @@ def money_of(props: Mapping[str, object]) -> money.Money | None:
     the envelope says never a float, because a float cannot represent 0.07 exactly and a rounding
     step introduced at the edge of the system is a rounding step nobody owns.
 
-    Task 5.3 adds the legacy `props.amount_inr` branch here -- `from_major(Decimal(value), "INR")`
-    when `amount_minor` is absent -- and removes it once the SaaS triggers send the new shape.
+    **LEGACY BRANCH (task 5.3), and the condition for deleting it.** `props.amount_inr` is the
+    pre-feature payload shape: a rupee value with no `currency` key, because the currency was
+    carried in the field name. It is read only when `amount_minor` is absent, so a payload
+    sending both is governed by the new shape and the two can never disagree.
+
+    This branch is what lets the ingest change deploy *before* the SaaS triggers are switched
+    to the new envelope. Without it there is a window in which every live payment 422s, which
+    is the one deployment order this feature cannot take.
+
+    REMOVAL CONDITION: delete `_legacy_inr`, this paragraph and the matching clause in
+    `_check_currency` once `growth_os.build_event` emits `amount_minor` and `currency` for
+    every payment and no `amount_inr` has appeared in `product_events` for a full release.
+    `tests/test_growth.py` posts `amount_inr` throughout and is what keeps this branch honest.
     """
     minor = props.get("amount_minor")
-    if isinstance(minor, bool) or not isinstance(minor, int):
+    if not isinstance(minor, bool) and isinstance(minor, int):
+        try:
+            return money.Money(minor, props.get("currency"))  # type: ignore[arg-type]
+        except (money.BadCurrency, TypeError):
+            return None
+    return _legacy_inr(props.get("amount_inr"))
+
+
+def _legacy_inr(value: object) -> money.Money | None:
+    """The pre-feature `props.amount_inr` rupee value as a Money, or None (task 5.3).
+
+    A float is routed through `str` rather than straight into `Decimal`, which is the same
+    distinction `money._finite` enforces: `Decimal(2499.5)` carries binary noise into a
+    commission, while `Decimal("2499.5")` is the number the payload actually wrote.
+
+    A bool is refused before the int check, because `isinstance(True, int)` is True and a
+    `True` amount would otherwise book one rupee.
+    """
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, float):
+        value = str(value)
+    if not isinstance(value, (int, str)):
         return None
     try:
-        return money.Money(minor, props.get("currency"))  # type: ignore[arg-type]
-    except (money.BadCurrency, TypeError):
+        return money.from_major(value, "INR")
+    except (ArithmeticError, ValueError, TypeError):
         return None
 
 
@@ -399,7 +432,10 @@ def _check_currency(props: Mapping[str, object], required: tuple[str, ...]) -> N
         except money.BadCurrency as exc:
             raise Rejected(422, Reason.BAD_CURRENCY) from exc
         return
-    if MONEY_AMOUNT in required:
+    if MONEY_AMOUNT in required and props.get("amount_inr") is None:
+        # LEGACY (task 5.3): a pre-feature payload carries its currency in the field name
+        # `amount_inr` and sends no `currency` key, so refusing it for that absence would 422
+        # every live payment until the SaaS triggers are switched. Removed with `_legacy_inr`.
         raise Rejected(422, Reason.BAD_CURRENCY)
 
 
