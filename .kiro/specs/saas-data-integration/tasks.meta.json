@@ -549,21 +549,6 @@
     ],
     "7.2 Rewrite `on_refund` in `affiliates.py` and void the matching reward in `referrals.py`": [
       {
-        "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
-        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
-        "timestamp": 1793938535420
-      },
-      {
-        "executionId": "255b9309-694e-4f33-baba-2888134876b1",
-        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
-        "timestamp": 1794072827837
-      },
-      {
-        "executionId": "932c2ab7-8faa-4746-befd-9a6fca005e75",
-        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
-        "timestamp": 1794110031459
-      },
-      {
         "executionId": "932c2ab7-8faa-4746-befd-9a6fca005e75",
         "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
         "timestamp": 1794110033770
@@ -597,6 +582,21 @@
         "executionId": "8a0d69df-e75c-4dc7-b4e1-64fbd5e1582d",
         "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
         "timestamp": 1794132966282
+      },
+      {
+        "executionId": "9182de3e-7ba2-403c-9404-512b3ac5a414",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1794133296918
+      },
+      {
+        "executionId": "72192f66-a646-4cc5-8bae-ba0b9992d8f8",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1794133660363
+      },
+      {
+        "executionId": "72192f66-a646-4cc5-8bae-ba0b9992d8f8",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1794133900649
       }
     ],
     "7.3 Add `retry_deferred` and `POST /commissions/retry-deferred`": [

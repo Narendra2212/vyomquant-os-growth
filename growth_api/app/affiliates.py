@@ -497,16 +497,79 @@ def on_payment(email: str, payment_id: str, amount: Money, plan: str | None, pai
             "fx_rate": None if record is None else float(record.rate)}
 
 
-def on_refund(payment_id: str):
-    q("UPDATE payments SET refunded_at=now() WHERE payment_id=%s AND refunded_at IS NULL", (payment_id,))
-    q("UPDATE commissions SET status='clawed_back' WHERE payment_id=%s AND status IN ('pending','payable') AND payout_id IS NULL",
-      (payment_id,))
-    paid = one("SELECT * FROM commissions WHERE payment_id=%s AND status='paid'", (payment_id,))
-    if paid:  # already paid out: deduct from next payout
-        q("""INSERT INTO commissions (affiliate_id, payment_id, user_email, base_inr, rate_pct, amount_inr, status)
-             VALUES (%s,%s,%s,%s,%s,%s,'adjustment') ON CONFLICT DO NOTHING""",
-          (paid["affiliate_id"], payment_id, paid["user_email"], paid["base_inr"], paid["rate_pct"], -paid["amount_inr"]))
-    q("UPDATE referral_rewards SET status='void' WHERE payment_id=%s AND status IN ('pending','ready')", (payment_id,))
+
+#: The clawback insert, with the conflict target named rather than bare. The pre-feature code
+#: used a bare ON CONFLICT DO NOTHING, which swallowed any unique violation -- so a clawback
+#: arriving after a rate correction was silently dropped and the creator kept refunded money.
+#: Naming (payment_id, adjustment_reason) absorbs only a redelivery of this same refund and
+#: lets every other unique violation raise. The WHERE must be the literal the partial index
+#: carries, or PostgreSQL cannot infer the arbiter.
+_ADJUSTMENT_SQL = (
+    "INSERT INTO commissions (affiliate_id, payment_id, user_email, rate_pct, status,"
+    " adjustment_reason, base_inr, amount_inr, base_minor, amount_minor, amount_currency,"
+    " src_base_minor, src_amount_minor, src_currency, fx_rate, fx_source, fx_observed_at,"
+    " fx_rate_date) VALUES (%s,%s,%s,%s,'adjustment','refund_clawback',%s,%s,%s,%s,%s,"
+    "%s,%s,%s,%s,%s,%s,%s) ON CONFLICT (payment_id, adjustment_reason)"
+    " WHERE status = 'adjustment' DO NOTHING RETURNING id"
+)
+
+
+def _negated(value):
+    """-value, tolerating NULL so a column the migration left NULL stays NULL."""
+    return None if value is None else -value
+
+
+def _deferred_refund(payment_id: str, refunded_at: datetime) -> None:
+    """Record a refund whose payment Growth_OS has not seen (R3.4, R11.6).
+
+    deferred_refunds has no foreign key to payments on purpose: the row exists because the
+    payment has not arrived, so a key would refuse the one row the table is for.
+    """
+    q("INSERT INTO deferred_refunds (payment_id, refunded_at) VALUES (%s,%s)"
+      " ON CONFLICT (payment_id) DO NOTHING", (payment_id, refunded_at))
+
+
+def on_refund(payment_id: str, refunded_at: datetime | None = None):
+    """Withdraw the commission a refunded payment earned (R11.1, R11.2, R11.3, R11.6).
+
+    refunded_at is the refund own timestamp, which Event_Ingest requires (R2.4). It is
+    stored instead of now() because the refund count R5.3 reconciles is bounded by when the
+    refund happened, not when Growth_OS heard of it; a late delivery would otherwise land in
+    the wrong range and read as a divergence with no discoverable cause.
+
+    Three outcomes. An unseen payment defers (R11.6). A live unsettled claim -- pending,
+    payable or flagged with no payout -- becomes clawed_back (R11.1); flagged is in that set
+    because 011 made it live inside uq_commissions_live_payment, and leaving it out would
+    keep a claim standing on refunded revenue.
+    A paid claim gets one adjustment row carrying the negated settlement amount (R11.2); the
+    paid row is never rewritten, because it is the record of what was actually paid.
+    """
+    when = _aware(refunded_at) if refunded_at is not None else datetime.now(timezone.utc)
+    if not one("SELECT 1 FROM payments WHERE payment_id=%s", (payment_id,)):
+        _deferred_refund(payment_id, when)
+        return {"payment_id": payment_id, "deferred": True, "reason": "unknown_payment"}
+    q("UPDATE payments SET refunded_at=%s WHERE payment_id=%s AND refunded_at IS NULL",
+      (when, payment_id))
+    clawed = q("UPDATE commissions SET status='clawed_back' WHERE payment_id=%s"
+               " AND status IN ('pending','payable','flagged') AND payout_id IS NULL"
+               " RETURNING id", (payment_id,))
+    paid = one("SELECT * FROM commissions WHERE payment_id=%s AND status='paid'",
+               (payment_id,))
+    adjusted = None
+    if paid:
+        adjusted = one(_ADJUSTMENT_SQL, (
+            paid["affiliate_id"], payment_id, paid["user_email"], paid["rate_pct"],
+            paid["base_inr"], _negated(paid["amount_inr"]),
+            paid["base_minor"], _negated(paid["amount_minor"]), paid["amount_currency"],
+            paid["src_base_minor"], _negated(paid["src_amount_minor"]),
+            paid["src_currency"], paid["fx_rate"], paid["fx_source"],
+            paid["fx_observed_at"], paid["fx_rate_date"]))
+    voided = q("UPDATE referral_rewards SET status='void' WHERE payment_id=%s"
+               " AND status IN ('pending','ready') RETURNING id", (payment_id,))
+    return {"payment_id": payment_id, "refunded_at": when,
+            "clawed_back": [r["id"] for r in clawed],
+            "adjustment": None if adjusted is None else adjusted["id"],
+            "rewards_voided": [r["id"] for r in voided]}
 
 
 # ---------------- application form (public) ----------------

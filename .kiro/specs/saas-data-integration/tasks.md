@@ -309,7 +309,7 @@ run takes roughly **20 minutes** against PostgreSQL.
     - Referrer equal to payer → relationship `rejected` with reason `self-referral`, no commission
     - _Requirements: 3.5, 6.6, 10.1, 10.2, 10.3, 10.4, 10.5, 10.6, 10.7, 13.1, 13.2, 13.5, 13.6, 13.7_
 
-  - [-] 7.2 Rewrite `on_refund` in `affiliates.py` and void the matching reward in `referrals.py`
+  - [x] 7.2 Rewrite `on_refund` in `affiliates.py` and void the matching reward in `referrals.py`
     - `pending` or `payable` with no payout → status `clawed_back`
     - `paid` → one adjustment row carrying the negated settlement Money_Amount and
       `adjustment_reason = 'refund_clawback'`, so the insert lands in `uq_commissions_adjustment`
