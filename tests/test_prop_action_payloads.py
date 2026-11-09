@@ -22,6 +22,7 @@ ALLOWED = {
     ("posthog", "capture_event"): {"event", "distinct_id", "properties", "timestamp"},
     ("listmonk", "create_subscriber"): {"email", "name", "status", "lists", "attribs"},
     ("mautic", "create_contact"): {"firstname", "lastname", "email", "company", "tags"},
+    ("sentry", "resolve_issue"): {"status"},
 }
 
 #: A minimal payload each write action accepts.
@@ -31,6 +32,7 @@ MINIMAL = {
     ("posthog", "capture_event"): {"event": "e", "distinct_id": "d"},
     ("listmonk", "create_subscriber"): {"email": "a@b.co"},
     ("mautic", "create_contact"): {"email": "a@b.co"},
+    ("sentry", "resolve_issue"): {"status": "resolved"},
 }
 
 PAIRS = sorted(ALLOWED)

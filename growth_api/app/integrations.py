@@ -370,6 +370,17 @@ def _action_headers(provider: str) -> tuple[str, dict[str, str]]:
     return base, headers
 
 
+#: The issue states Sentry accepts on PUT /api/0/issues/{issue_id}/.
+_SENTRY_STATUSES = frozenset({"resolved", "unresolved", "ignored"})
+
+#: Methods that carry a request body, and so must pass the allow-list. Before this set
+#: existed only POST was validated, so a PUT or PATCH write went out with no body at all --
+#: unable to do its job -- and skipped `_validated_payload` entirely, which is the
+#: allow-list R6.2-R6.5 require of every write. `sentry.resolve_issue` is a PUT and was both
+#: unvalidated and inert.
+_BODY_METHODS = frozenset({"POST", "PUT", "PATCH"})
+
+
 def _validated_payload(provider: str, action: str, payload: dict[str, Any]) -> dict[str, Any]:
     """Reject unknown fields and unsafe implicit sends; this API only creates drafts/records."""
     if provider == "postmill" and action == "create_post_draft":
@@ -397,6 +408,15 @@ def _validated_payload(provider: str, action: str, payload: dict[str, Any]) -> d
         if set(payload) - allowed or not (payload.get("email") or payload.get("firstname")):
             raise HTTPException(422, detail="Expected email or firstname, with optional firstname/lastname/company/tags.")
         return payload
+    if provider == "sentry" and action == "resolve_issue":
+        # The one write Sentry exposes here, and the one field it may carry. `status` is
+        # pinned to the values Sentry accepts rather than passed through: this body reaches a
+        # PUT that mutates an error record, and an unrecognised value is a no-op on their
+        # side, which would read as success here.
+        if set(payload) - {"status"} or payload.get("status") not in _SENTRY_STATUSES:
+            raise HTTPException(422, detail="Expected a single status field, one of: "
+                                + ", ".join(sorted(_SENTRY_STATUSES)) + ".")
+        return {"status": payload["status"]}
     raise HTTPException(422, detail="This action does not accept a request body.")
 
 
@@ -418,7 +438,7 @@ def run_integration_action(provider: str, action: str, payload: dict[str, Any] |
     method, path, payload_mode = spec
     if method == "GET" and payload:
         raise HTTPException(status_code=422, detail="GET actions do not accept a payload.")
-    if method == "POST" and payload_mode == "none":
+    if method in _BODY_METHODS and payload_mode == "none":
         raise HTTPException(status_code=422, detail="This action is read-only.")
     if method == "GET" and payload_mode != "none":
         raise HTTPException(status_code=422, detail="This action requires POST.")
@@ -442,7 +462,7 @@ def run_integration_action(provider: str, action: str, payload: dict[str, Any] |
     else:
         url = base + path
     data = None
-    if method == "POST":
+    if method in _BODY_METHODS:
         clean = _validated_payload(provider, action, payload or {})
         data = json.dumps(clean, separators=(",", ":")).encode("utf-8")
     request = urllib.request.Request(url, data=data, headers=headers, method=method)
