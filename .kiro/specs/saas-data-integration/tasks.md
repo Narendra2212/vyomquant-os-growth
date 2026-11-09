@@ -318,7 +318,7 @@ run takes roughly **20 minutes** against PostgreSQL.
     - A `pending` or `ready` referral reward becomes `void`
     - _Requirements: 3.4, 11.1, 11.2, 11.3, 11.6_
 
-  - [~] 7.3 Add `retry_deferred` and `POST /commissions/retry-deferred`
+  - [x] 7.3 Add `retry_deferred` and `POST /commissions/retry-deferred`
     - Applies deferred refunds, creates commissions whose relationship arrived late, and retries
       commissions deferred for a missing FX rate
     - `Depends(require_key)`, matching every other n8n-called endpoint; it renders no page, so
@@ -355,11 +355,11 @@ run takes roughly **20 minutes** against PostgreSQL.
     - The TDS example lands in task 13.5
     - _Requirements: 22.4_
 
-- [~] 8. Checkpoint - ingest and commission engine
+- [x] 8. Checkpoint - ingest and commission engine
   - Ensure all tests pass, ask the user if questions arise.
 
 - [~] 9. Referrer_Classifier, Link_Registry and Unmatched_Queue
-  - [~] 9.1 Create `growth_api/app/linking.py`
+  - [ ] 9.1 Create `growth_api/app/linking.py`
     - `classify`, `rate_for`, `record_relationship`, `propose_link`, `confirm_link`, `unmatched`
     - Classification is a lookup, not a heuristic: a confirmed `link_registry` row means
       Creator_Referrer, its absence means User_Referrer. An email match between `affiliates.email`
@@ -404,7 +404,7 @@ run takes roughly **20 minutes** against PostgreSQL.
     - _Requirements: 8.1_
 
 - [ ] 10. Token_Manager
-  - [~] 10.1 Create `growth_api/app/tokens.py`
+  - [-] 10.1 Create `growth_api/app/tokens.py`
     - `issue`, `rotate`, `revoke_all`, `resolve`
     - `rotate` issues `secrets.token_urlsafe(24)` — 192 bits — and revokes the previous token **in
       the same transaction**, which needs a single `db.conn()` block rather than two `q()` calls
