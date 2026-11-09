@@ -152,6 +152,20 @@ def test_unsubscribe(client):
 _DELIVERY = itertools.count()
 
 
+def _envelope_defaults(event):
+    """Per-event props Event_Ingest now requires that these payloads never carried.
+
+    R2.3 makes `plan` and `paid_at` required on `payment_succeeded`, and R2.4 makes
+    `refunded_at` required on `refunded`. Filled here for the same reason `event_id` is:
+    the tests predate the envelope. `paid_at` is *now* rather than a constant because the
+    tier count in `affiliate_stats` only counts payments inside a 35-day window, so a fixed
+    past date would quietly drop every creator back to the lowest tier.
+    """
+    from datetime import datetime, timezone
+    now = datetime.now(timezone.utc).isoformat()
+    return {"payment_succeeded": {"plan": "pro", "paid_at": now},
+            "refunded": {"refunded_at": now}}.get(event, {})
+
 def _signed(client, payload):
     """POST a payload to `/events` signed the way Webhook_Bridge signs it.
 
@@ -166,6 +180,9 @@ def _signed(client, payload):
     duplicate-webhook assertions in this file testing the second, stronger guarantee.
     """
     payload = {"event_id": "t-%d" % next(_DELIVERY), **payload}
+    defaults = _envelope_defaults(payload.get("event"))
+    if defaults:
+        payload = {**payload, "props": {**defaults, **(payload.get("props") or {})}}
     raw = json.dumps(payload).encode()
     sig = hmac.new(b"s", raw, hashlib.sha256).hexdigest()
     return client.post("/events", content=raw, headers={"x-signature": sig, "content-type": "application/json"})
@@ -218,9 +235,20 @@ def _click(client, code, tag=None):
 
 def _signup_and_pay(client, code, email, amount=999, pid=None, tag=None):
     cid = _click(client, code, tag)
-    _signed(client, {"email": email, "event": "signed_up", "props": {"ref_code": code, "click_id": cid}})
+    _signed(client, {"email": email, "event": "signed_up",
+                     "props": {"ref_code": code, "click_id": cid}})
+    # R13.1, R13.2: eligibility comes from the SaaS relationship record, not the click. The
+    # signup above is analytics labelling only; this event is what makes the attribution
+    # earn. Dated well before the payment so the commission is `pending` and not `flagged`
+    # (R10.4), and with distinct account ids so it is not read as a self-referral (R10.6).
+    _signed(client, {"email": email, "event": "referral_linked",
+                     "props": {"referrer_account_id": "acct_" + code,
+                               "referred_account_id": "acct_" + email,
+                               "ref_code": code,
+                               "relationship_created_at": "2020-01-01T00:00:00Z"}})
     return _signed(client, {"email": email, "event": "payment_succeeded",
-                            "props": {"payment_id": pid or f"pay_{email}", "amount_inr": amount}}).json()
+                            "props": {"payment_id": pid or f"pay_{email}",
+                                      "amount_inr": amount}}).json()
 
 
 def test_affiliate_contract_and_dashboard(client):
@@ -300,15 +328,26 @@ def test_tds_after_threshold(client):
 def test_self_referral_and_inactive_links(client):
     a = _onboard(client, email="me@x.com")
     out = _signup_and_pay(client, a["code"], "me@x.com", 1000)
-    assert out["commission"] is None
+    # R10.6: refused, with the reason recorded rather than the commission
+    # merely being absent. The route wraps the engine reply, so the
+    # refusal arrives one level in.
+    assert out["commission"]["commission"] is None
+    assert out["commission"]["reason"] == "self-referral"
     assert q("SELECT status FROM attributions WHERE user_email='me@x.com'")[0]["status"] == "rejected"
-    # typed code without a click -> flagged for review, no commission until approved
-    _signed(client, {"email": "typed@x.com", "event": "signed_up", "props": {"ref_code": a["code"]}})
-    assert q("SELECT status FROM attributions WHERE user_email='typed@x.com'")[0]["status"] == "flagged"
-    client.post("/admin/attributions", data={"email": "typed@x.com", "action": "valid"})
+    # R13.6: a typed code is no longer flagged for the absence of a click. That reason is
+    # retired because it blocked a commission the relationship record says is owed.
+    _signed(client, {"email": "typed@x.com", "event": "signed_up",
+                     "props": {"ref_code": a["code"]}})
+    assert q("SELECT status FROM attributions WHERE user_email='typed@x.com'")[0][
+        "status"] == "valid"
+    # R13.2 and R3.5: the click-sourced row earns nothing. The payment is recorded and
+    # deferred until a `referral_linked` event supplies the relationship.
     pay = _signed(client, {"email": "typed@x.com", "event": "payment_succeeded",
                            "props": {"payment_id": "t1", "amount_inr": 500}}).json()
-    assert pay["commission"]["amount"] == 100.0
+    assert pay["commission"]["commission"] is None
+    assert pay["commission"]["reason"] == "no_relationship"
+    assert q("SELECT reason FROM deferred_commissions WHERE payment_id='t1'")[0][
+        "reason"] == "no_relationship"
 
 
 def test_joined_creator_stops_cold_sequence(client):
