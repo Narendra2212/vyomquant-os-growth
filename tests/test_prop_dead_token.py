@@ -42,8 +42,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 
 from growth_api.app import main, migrate, tokens  # noqa: E402
 
-from creator_planting import plant  # noqa: E402
-from saas_strategies import _BASE_MULTIPLE, Creator, Referral  # noqa: E402
+from creator_planting import fixed_creator, plant  # noqa: E402
 
 #: The alphabet and length band a real token has: `tokens.TOKEN_BYTES` bytes rendered urlsafe.
 #: A generated value in this shape exercises the lookup rather than being turned away for its
@@ -51,21 +50,6 @@ from saas_strategies import _BASE_MULTIPLE, Creator, Referral  # noqa: E402
 #: on strings no caller could ever send.
 _NEVER_ISSUED = st.text(alphabet=string.ascii_letters + string.digits + "-_",
                         min_size=1, max_size=64)
-
-
-def _fixed(label: str, amount: int) -> Creator:
-    """A `Creator` built directly rather than drawn.
-
-    These fixtures need a creator that carries data, not a generated one, and `.example()`
-    outside a test body is both discouraged by Hypothesis and needlessly random for a fixture
-    that has only to exist. Built through the same `Creator` type so `fingerprints()` is the
-    same list the generated properties use.
-    """
-    return Creator(index=0, name="Creator0" + label.capitalize(), code="c0-" + label,
-                   domain="c0-" + label + ".example",
-                   referrals=(Referral(email="a-r0@c0-" + label + ".example", plan="pro",
-                                       base_minor=amount * _BASE_MULTIPLE,
-                                       amount_minor=amount),))
 
 
 @pytest.fixture(scope="module")
@@ -77,7 +61,7 @@ def client():
 @pytest.fixture(scope="module")
 def live(client):
     """A working creator page, and the guard that keeps this property from being vacuous."""
-    subject = _fixed("live", 100_000)
+    subject = fixed_creator("live", 100_000)
     token = plant(subject)
     answer = client.get("/p/" + token)
     assert answer.status_code == 200, answer.status_code
@@ -90,12 +74,12 @@ def live(client):
 def dead(client):
     """One revoked and one superseded token, each belonging to a creator that carries data."""
     out = {}
-    revoked = _fixed("revoked", 100_001)
+    revoked = fixed_creator("revoked", 100_001)
     token = plant(revoked)
     tokens.revoke_all(tokens.resolve(token)["id"])
     out["revoked"] = (revoked, token)
 
-    superseded = _fixed("superseded", 100_002)
+    superseded = fixed_creator("superseded", 100_002)
     token = plant(superseded)
     tokens.rotate(tokens.resolve(token)["id"])
     out["superseded"] = (superseded, token)

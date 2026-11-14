@@ -11,7 +11,7 @@ from decimal import Decimal
 from growth_api.app import tokens
 from growth_api.app.db import one, q
 
-from saas_strategies import _BASE_MULTIPLE, _RATE_PCT
+from saas_strategies import _BASE_MULTIPLE, _RATE_PCT, Creator, Referral
 
 #: Unique per run rather than per process: a counter alone would collide with the rows an
 #: earlier run left behind, so a test would pass only against a fresh database.
@@ -75,3 +75,18 @@ def plant(creator) -> str:
           (aff, payment, email, rupees(r.base_minor), _RATE_PCT, rupees(r.amount_minor),
            r.base_minor, r.amount_minor, r.base_minor, r.amount_minor))
     return tokens.issue(aff)
+
+
+def fixed_creator(label: str, amount: int) -> Creator:
+    """A `Creator` built directly rather than drawn.
+
+    For the tests needing a creator that carries data but not a *generated* one. `.example()`
+    outside a test body is discouraged by Hypothesis and needlessly random for a fixture that
+    has only to exist. Built through the same `Creator` type, so `fingerprints()` returns the
+    same list the generated properties use.
+    """
+    return Creator(index=0, name="Creator0" + label.capitalize(), code="c0-" + label,
+                   domain="c0-" + label + ".example",
+                   referrals=(Referral(email="a-r0@c0-" + label + ".example", plan="pro",
+                                       base_minor=amount * _BASE_MULTIPLE,
+                                       amount_minor=amount),))
