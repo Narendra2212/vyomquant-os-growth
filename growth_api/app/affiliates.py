@@ -16,7 +16,7 @@ from pathlib import Path
 from fastapi import APIRouter, Depends, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 
-from . import fx, llm
+from . import fx, llm, tokens
 from .auth import audit, current_user
 from .common import APP_URL, require_admin, require_key, require_viewer, save_draft
 from .db import one, q
@@ -700,9 +700,13 @@ def invite_affiliate(aff_id: int, rate_override=None):
     """Approve: create code + private token, queue welcome email with contract link."""
     aff = one("SELECT * FROM affiliates WHERE id=%s", (aff_id,))
     code = aff["code"] or slugify(aff["name"])
-    token = aff["token"] or secrets.token_urlsafe(24)
-    q("""UPDATE affiliates SET code=%s, token=%s, rate_override=%s, status='invited' WHERE id=%s""",
-      (code, token, rate_override, aff_id))
+    q("""UPDATE affiliates SET code=%s, rate_override=%s, status='invited' WHERE id=%s""",
+      (code, rate_override, aff_id))
+    # `creator_tokens` is the authority (R16.1), so the first token is issued through
+    # Token_Manager rather than written straight to the mirror. A token minted only into
+    # `affiliates.token` has no `creator_tokens` row, so `tokens.resolve` would not find it
+    # and the portal would 404 for every newly invited creator.
+    token = tokens.issue(aff_id, actor_id=(current_user() or {}).get("id"))
     contact = one("SELECT id FROM contacts WHERE lower(email)=%s OR (channel_url IS NOT NULL AND channel_url=%s)",
                   (aff["email"], aff["channel_url"]))
     if contact:
@@ -884,8 +888,51 @@ def admin_decide(aff_id: int, action: str = Form(...), rate: str = Form("")):
         invite_affiliate(aff_id, r)
         audit("creator_approved", f"affiliate #{aff_id}", f"rate {r or 'tiered'}")
     else:
-        q("UPDATE affiliates SET status='declined' WHERE id=%s", (aff_id,))
+        set_status(aff_id, "declined")
         audit("creator_declined", f"affiliate #{aff_id}")
+    return RedirectResponse("/admin/affiliates", status_code=303)
+
+
+#: Affiliate statuses that keep accepting the current Creator_Token (R16.7). `terminated`
+#: and `declined` sit outside it, and reaching either revokes every token the affiliate
+#: holds (R16.6) -- which also 404s `/contract/{token}`, because that route resolves through
+#: the mirror `revoke_all` clears.
+TOKEN_BEARING_STATUSES = ("invited", "active", "paused")
+
+
+def set_status(aff_id: int, status: str, *, reason: str = "") -> int:
+    """Move an affiliate to `status`, revoking its tokens when that ends access (R16.6).
+
+    One place, so no future status change can forget the revocation -- which is the whole
+    risk here: a terminated creator whose token still resolved would keep reading payout
+    data. Returns the number of tokens revoked.
+    """
+    q("UPDATE affiliates SET status=%s WHERE id=%s", (status, aff_id))
+    if status in TOKEN_BEARING_STATUSES:
+        return 0
+    user = current_user() or {}
+    return tokens.revoke_all(aff_id, actor_id=user.get("id"),
+                             reason=reason or ("status " + status))
+
+
+@router.post("/admin/affiliates/{aff_id}/token/rotate",
+             dependencies=[Depends(require_admin)])
+def admin_rotate_token(aff_id: int, reason: str = Form("")):
+    """R16.3, R16.4: rotate, queue the new link, and record who asked and why."""
+    user = current_user() or {}
+    tokens.rotate(aff_id, actor_id=user.get("id"), reason=reason or "rotated by admin")
+    audit("creator_token_rotated", "affiliate #" + str(aff_id), reason)
+    return RedirectResponse("/admin/affiliates", status_code=303)
+
+
+@router.post("/admin/affiliates/{aff_id}/token/revoke",
+             dependencies=[Depends(require_admin)])
+def admin_revoke_token(aff_id: int, reason: str = Form("")):
+    """R16.3: revoke every token and clear the mirror, so portal and contract both 404."""
+    user = current_user() or {}
+    n = tokens.revoke_all(aff_id, actor_id=user.get("id"),
+                          reason=reason or "revoked by admin")
+    audit("creator_token_revoked", "affiliate #" + str(aff_id), str(n) + " token(s)")
     return RedirectResponse("/admin/affiliates", status_code=303)
 
 
