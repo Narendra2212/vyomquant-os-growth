@@ -17,9 +17,10 @@ from fastapi import APIRouter, Depends, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 
 from . import fx, llm, tokens
-from .auth import audit, current_user
+from .auth import ROLE_RANK, audit, current_user
 from .common import APP_URL, require_admin, require_key, require_viewer, save_draft
 from .db import one, q
+from .mask import mask_email
 # Names, not the module: this file already defines a function called `money()` (the legacy INR
 # quantiser used by run_payouts), and `from . import money` would collide with it.
 from .money import Money, convert, display, parse_currency, percent_of, to_major
@@ -818,9 +819,29 @@ def admin_affiliates():
     s_html = "".join(f"<tr><td>{html.escape(s['name'])}</td><td>{s['code']}</td><td>{s['status']}</td><td>{s['clicks']}</td>"
                      f"<td>{s['signups']}</td><td>{s['paid_users']}</td><td>₹{s['pending_inr']}</td><td>₹{s['payable_inr']}</td></tr>" for s in stats)
     flagged = q("SELECT user_email, code, flag_reason FROM attributions WHERE status='flagged' ORDER BY attributed_at DESC LIMIT 50")
-    f_html = "".join(f"""<tr><td>{html.escape(f['user_email'])}</td><td>{f['code']}</td><td>{html.escape(f['flag_reason'] or '')}</td>
-      <td><form method=post action="/admin/attributions"><input type=hidden name=email value="{html.escape(f['user_email'])}">
-      <button name=action value=valid>Valid</button><button name=action value=rejected class=bad>Reject</button></form></td></tr>""" for f in flagged)
+    # R17.6: the unmasked address is for admin and above. A viewer or editor keeps this page,
+    # since the review queue is part of their work, but reads the masked form, because the
+    # address of a referred user is not theirs to hold. The action form goes with it: POST
+    # /admin/attributions is already require_admin, so below admin it is a control that cannot
+    # fire, and rendering it would have put the real address back on the page inside a hidden
+    # input -- masking the cell while leaking the value next to it.
+    me = current_user() or {}
+    unmasked = ROLE_RANK.get(me.get("role") or "", 0) >= ROLE_RANK["admin"]
+
+    def _addr(value):
+        return html.escape(value or "") if unmasked else html.escape(mask_email(value))
+
+    def _act(email):
+        if not unmasked:
+            return ""
+        return (f'<form method=post action="/admin/attributions">'
+                f'<input type=hidden name=email value="{html.escape(email)}">'
+                '<button name=action value=valid>Valid</button>'
+                '<button name=action value=rejected class=bad>Reject</button></form>')
+
+    f_html = "".join(f"<tr><td>{_addr(f['user_email'])}</td><td>{f['code']}</td>"
+                     f"<td>{html.escape(f['flag_reason'] or '')}</td>"
+                     f"<td>{_act(f['user_email'])}</td></tr>" for f in flagged)
     # R10.4's second clause: a commission created with status `flagged` is on an admin review
     # surface. Listed and not actionable here on purpose -- resolving one is a decision about what
     # a creator is owed on revenue that predates their relationship, and the action that records
@@ -831,7 +852,7 @@ def admin_affiliates():
                             k.amount_currency, a.name
                        FROM commissions k JOIN affiliates a ON a.id = k.affiliate_id
                       WHERE k.status = 'flagged' ORDER BY k.created_at DESC LIMIT 50""")
-    k_html = "".join(f"""<tr><td>{html.escape(k['name'])}</td><td>{html.escape(k['user_email'])}</td>
+    k_html = "".join(f"""<tr><td>{html.escape(k['name'])}</td><td>{_addr(k['user_email'])}</td>
       <td>{k['rate_pct']}%</td><td>{display(Money(int(k['amount_minor'] or 0), k['amount_currency']))}</td>
       <td>{k['created_at']:%d %b %Y}</td></tr>""" for k in flagged_k)
     return admin_page("Creators", f"""<h1>Creators</h1><h2>Applications</h2>{a_html}
