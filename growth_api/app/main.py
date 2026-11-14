@@ -20,7 +20,7 @@ from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse
 from pydantic import BaseModel
 
 from . import (affiliates, compliance, dashboard, ingest, integrations, launch, llm, mailer,
-               products, readiness, referrals, studio, team)
+               portal, products, readiness, referrals, studio, team)
 from .auth import audit, bootstrap_owner, current_user
 from .ui import admin_page
 from .common import (APP_URL, AUTO_APPROVE_ACTIVATION, DAILY_SEND_CAP, EVENT_SECRET,
@@ -52,6 +52,7 @@ app = FastAPI(
     openapi_url="/openapi.json" if _EXPOSE_DOCS else None,
 )
 app.include_router(affiliates.router)
+app.include_router(portal.router)
 app.include_router(referrals.router)
 app.include_router(launch.router)
 app.include_router(dashboard.router)

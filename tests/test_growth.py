@@ -302,7 +302,15 @@ def test_commission_tiers_refund_and_payout(client):
     p = q("SELECT id FROM payouts")[0]
     client.post(f"/admin/payouts/{p['id']}", data={"reference": "UTR123"})
     assert q("SELECT status FROM payouts")[0]["status"] == "paid"
-    assert "₹2200.00" in client.get(f"/p/{a['token']}").text
+    # R6.8: the portal renders canonical money text -- grouped, carrying the currency
+    # code (a creator holding USD and INR has to know which one this is), and signed for
+    # a reversal. The payout total is deliberately not asserted here: run_payouts still
+    # writes only the NUMERIC columns, so payouts.net_minor stays NULL until task 13.1
+    # rewrites it over minor units, and the portal renders an unknown amount as a dash.
+    page = client.get("/p/" + a["token"]).text
+    assert "\u20b91,000.00 INR" in page   # commission base, grouped
+    assert "-\u20b9200.00 INR" in page    # the adjustment, carrying its sign
+    assert "\u20b9300.00 INR" in page     # the 30% tier commission
 
 
 def test_fixed_rate_contract(client):

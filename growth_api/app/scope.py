@@ -96,7 +96,7 @@ class ScopedAccessor:
         """The headline totals (R14.2). Reads `affiliate_stats_minor`, not `affiliate_stats`:
         migration `010` keeps the latter at the eleven columns `002` defines, so the
         minor-unit totals this feature needs live only on the wider view."""
-        rows = self._q("SELECT * FROM affiliate_stats_minor WHERE id = %s",
+        rows = self._q("SELECT * FROM affiliate_stats_minor a WHERE a.id = %s",
                        (self._scope.affiliate_id,))
         return dict(rows[0]) if rows else {}
 

@@ -798,44 +798,9 @@ def contract_accept(token: str, request: Request, full_name: str = Form(...)):
     return RedirectResponse(f"/p/{token}", status_code=303)
 
 
-# ---------------- creator dashboard ----------------
-
-@router.get("/p/{token}", response_class=HTMLResponse)
-def dashboard(token: str):
-    aff = one("SELECT * FROM affiliates WHERE token=%s", (token,))
-    if not aff:
-        raise HTTPException(404)
-    s = one("SELECT * FROM affiliate_stats WHERE id=%s", (aff["id"],))
-    rate = f"{aff['rate_override']}% fixed" if aff["rate_override"] is not None else f"{tier_rate(s['active_paid_users'])}% (tiered)"
-    by_content = q("""SELECT coalesce(utm_content,'(no tag)') c, count(*) n FROM clicks WHERE code=%s
-                      GROUP BY 1 ORDER BY 2 DESC LIMIT 10""", (aff["code"],))
-    pays = q("SELECT period, gross_inr, tds_inr, net_inr, status, reference FROM payouts WHERE affiliate_id=%s ORDER BY period DESC", (aff["id"],))
-    link = f"{PUBLIC_URL}/r/{aff['code']}"
-    status_note = "" if aff["status"] == "active" else \
-        f"<p class=card>Your link is not active yet. <a href='/contract/{token}'>Accept the agreement</a> to activate it.</p>"
-    rows = "".join(f"<tr><td>{html.escape(r['c'])}</td><td>{r['n']}</td></tr>" for r in by_content) or "<tr><td colspan=2 class=muted>No clicks yet</td></tr>"
-    prow = "".join(f"<tr><td>{p['period']}</td><td>₹{p['gross_inr']}</td><td>₹{p['tds_inr']}</td><td>₹{p['net_inr']}</td><td>{p['status']}</td></tr>" for p in pays) \
-        or "<tr><td colspan=5 class=muted>No payouts yet</td></tr>"
-    return f"""<!doctype html>{CSS}<title>Creator dashboard</title>
-<h2>Hi {html.escape(aff['name'].split()[0])} 👋</h2>{status_note}
-<div class=card><div class=muted>Your link</div><div><code>{link}</code></div>
-<div class=muted>Track each video/post separately: <code>{link}?c=video-name</code></div></div>
-<div class=grid>
-<div class=card><div class=muted>Clicks</div><div class=big>{s['clicks']}</div></div>
-<div class=card><div class=muted>Signups</div><div class=big>{s['signups']}</div></div>
-<div class=card><div class=muted>Paid users</div><div class=big>{s['paid_users']}</div></div>
-<div class=card><div class=muted>Your rate</div><div class=big>{rate}</div></div>
-<div class=card><div class=muted>Pending (hold {HOLD_DAYS}d)</div><div class=big>₹{s['pending_inr']}</div></div>
-<div class=card><div class=muted>Ready for payout</div><div class=big>₹{s['payable_inr']}</div></div>
-<div class=card><div class=muted>Paid to you</div><div class=big>₹{s['paid_out_inr']}</div></div></div>
-<div class=card><b>Clicks by content</b><table>{rows}</table></div>
-<div class=card><b>Payouts</b><table><tr><th>Month</th><th>Gross</th><th>TDS</th><th>Net</th><th>Status</th></tr>{prow}</table></div>
-<div class=card><b>Rules that keep your account active</b><ul>
-<li>Always disclose: “#ad / Paid partnership with VyomQuant” (ASCI influencer guidelines).</li>
-<li>Show the line “Crypto products and NFTs are unregulated and can be highly risky.”</li>
-<li>Never promise profits, returns or win rates. Backtests are history, not predictions.</li>
-<li>No spam, no fake reviews, no paid ads bidding on “VyomQuant”, no self-referrals.</li></ul>
-<a href="/contract/{token}">View your agreement</a></div>"""
+# The creator dashboard moved to `portal.py` (task 12.2). It is not re-exported here:
+# `portal.py` deliberately does not import `db`, and that import boundary is the mechanism
+# for R15.6 -- a shim in this module would hand it a query handle again.
 
 
 # ---------------- admin ----------------
