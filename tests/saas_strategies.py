@@ -843,3 +843,163 @@ def damaged_payload(draw, event=None):
         else:
             props[key] = draw(wrong_values(kind))
     return Damaged(body=body, event=name, damaged=frozenset(chosen))
+
+
+# =================================================================================================
+# Creator_World (R15.4, R22.5)
+# =================================================================================================
+
+#: Start of the lowest commission band, in minor units. Creator `i` draws its amounts from
+#: `[_BAND * 10**i, 2 * _BAND * 10**i)`, so every band sits a decade above the one below it.
+#:
+#: A decade apart, rather than adjacent, because the portal renders derived totals beside raw
+#: amounts: the "Ready for payout" card holds the sum of the payable commissions of one creator.
+#: Under adjacent spacing the sum of three band 0 amounts lands inside band 2 -- 100000 + 100001
+#: + 100002 is 300003, and band 2 would be [300000, 399999] -- so a total belonging to one
+#: creator would render the exact string of a commission belonging to another, and the isolation
+#: property would report a leak that never happened. A decade keeps any sum of up to three
+#: amounts below the next band, since 3 * (2L - 1) < 10L.
+#:
+#: The base amounts inherit the spacing, being a fixed multiple of the amount. Checked across
+#: all three bands: no sum, amount or base range of one creator meets any range of another.
+#:
+#: Disjoint by construction rather than by `assume` or `unique_by`: a filtered strategy that
+#: drew a collision would discard it, leaving the generator correct but slow, and a widened
+#: band would quietly start discarding most of its draws. A band from the index cannot collide.
+_BAND = 100_000
+
+#: The rate every generated commission is struck at, and the amount-to-base multiple that goes
+#: with it. Shared across creators deliberately: a rate does not identify a creator, and two
+#: creators on the same published rate is the ordinary case rather than a leak. Only identifying
+#: values are made disjoint -- see `Creator.fingerprints`.
+_RATE_PCT = "20.00"
+_BASE_MULTIPLE = 5
+
+#: The plan vocabulary, also shared across creators for the same reason.
+_PLANS = st.sampled_from(("starter", "pro", "scale"))
+
+#: Local parts kept plain on purpose. `local_parts()` generates the adversarial shapes that
+#: `mask_email` has to survive, and Property 16 owns those. Here an address only has to be
+#: insertable and maskable, so an identifier shape keeps a counterexample readable and leaves
+#: the masking edge cases to the property that is about them.
+_PLAIN_LOCAL = st.from_regex(r"\A[a-z][a-z0-9._-]{0,10}\Z")
+
+#: Label shape for a generated domain and code. Both get the creator index prefixed by
+#: `affiliate_world`, which is what makes them disjoint; the drawn part supplies only variety.
+#:
+#: The hyphen is excluded from the alphabet, and that exclusion is load-bearing. The index is
+#: joined on with "-", so a label allowed to hold one could reproduce the prefix of another
+#: creator: the label "c0-ab" drawn at index 1 builds "c1-c0-ab.example", which contains the
+#: whole of the index 0 domain "c0-ab.example". The disjointness check in `affiliate_world`
+#: would then raise on a draw that is otherwise legitimate -- rarely, because a random label
+#: almost never starts with another prefix, which makes it the worst kind of flake. With no
+#: hyphen in a label, the separator after the index is the only one in the string, so "c0-"
+#: cannot appear inside a domain or a code built at any other index.
+_LABEL = st.from_regex(r"\A[a-z][a-z0-9]{1,8}\Z")
+
+
+class Referral(NamedTuple):
+    """One referred account, and the single commission it earned for its creator."""
+
+    email: str
+    plan: str
+    base_minor: int
+    amount_minor: int
+
+
+class Creator(NamedTuple):
+    """One affiliate, holding every generated value that belongs to it and to no other."""
+
+    index: int
+    name: str
+    code: str
+    domain: str
+    referrals: tuple[Referral, ...]
+
+    def fingerprints(self) -> tuple[str, ...]:
+        """The rendered strings allowed to appear for this creator and for no other one.
+
+        This is the list an isolation property quantifies over, so what is left out matters as
+        much as what is included. The plan name and the rate are omitted because both come from
+        a shared vocabulary: asserting that "pro" is absent from another page would fail on
+        correct behaviour. The email local part is omitted because `mask.mask_email` destroys it.
+
+        The domain is included precisely because masking keeps it. `mask_email` returns
+        `local[0] + REPLACEMENT + "@" + domain`, so a domain is the one part of a leaked address
+        still legible once rendered -- which is why distinct domains, rather than distinct
+        addresses, are what this strategy has to guarantee.
+
+        Money is listed in its canonical rendering rather than as a bare integer, so that a match
+        is anchored by the currency symbol and code. Unanchored, `1,000.00` is a substring of
+        `11,000.00`, and an isolation assertion would report a leak that is not there.
+        """
+        money_text = []
+        for r in self.referrals:
+            money_text.append(money.display(money.Money(r.amount_minor, "INR")))
+            money_text.append(money.display(money.Money(r.base_minor, "INR")))
+        return (self.name, self.code, self.domain) + tuple(money_text)
+
+
+class CreatorWorld(NamedTuple):
+    """Two or more creators whose generated values cannot be mistaken for one another."""
+
+    creators: tuple[Creator, ...]
+
+
+@st.composite
+def creator(draw, index: int, referrals=(1, 3)):
+    """One `Creator` at `index`, drawing only values that this index owns.
+
+    Every distinguishing value carries the index: the code, the email domain, the display name
+    and the commission band. The amounts within one creator are drawn unique as well, so that a
+    rendered page holds one recognisable money string per referral rather than a repeated one.
+    """
+    label = draw(_LABEL)
+    domain = "c" + str(index) + "-" + label + ".example"
+    code = "c" + str(index) + "-" + draw(_LABEL)
+    # One word, because the portal greets with `name.split()[0]` and renders no more of it.
+    # A two-word name would put the same first word on every page, leaving the greeting --
+    # a real place for one creator to surface on the page of another -- with no isolation
+    # signal in it at all.
+    name = "Creator" + str(index) + label.capitalize()
+    low = _BAND * (10 ** index)
+    count = draw(st.integers(min_value=referrals[0], max_value=referrals[1]))
+    amounts = draw(st.lists(st.integers(min_value=low, max_value=low * 2 - 1),
+                            min_size=count, max_size=count, unique=True))
+    rows = []
+    for j, amount in enumerate(amounts):
+        local = draw(_PLAIN_LOCAL) + "-r" + str(j)
+        rows.append(Referral(email=local + "@" + domain, plan=draw(_PLANS),
+                             base_minor=amount * _BASE_MULTIPLE, amount_minor=amount))
+    return Creator(index=index, name=name, code=code, domain=domain, referrals=tuple(rows))
+
+
+@st.composite
+def affiliate_world(draw, creators=(2, 3)):
+    """A `CreatorWorld`: two or more creators with disjoint, distinguishable values (R15.4, R22.5).
+
+    What makes an isolation property worth having is that a leak is recognisable. If two creators
+    could draw the same referred domain or the same commission amount, a row of B appearing on the
+    page of A would be indistinguishable from the data of A, and the test would pass while the
+    defect shipped. So no identifying value is drawn from a shared pool.
+
+    The disjointness is asserted here rather than trusted. `_BAND`, the index prefixes and the
+    base multiple each guarantee a part of it, and a later edit to any one of them could overlap
+    two bands without breaking a single existing test. The check below fails loudly instead, and
+    it tests the strong form -- that no fingerprint is a *substring* of one belonging to another
+    creator -- because substring containment is how an anchored money string or a domain label
+    would collide in practice.
+    """
+    count = draw(st.integers(min_value=creators[0], max_value=creators[1]))
+    world = tuple(draw(creator(index=i)) for i in range(count))
+    marks = [c.fingerprints() for c in world]
+    for position, mine in enumerate(marks):
+        for theirs in marks[position + 1:]:
+            for x in mine:
+                for y in theirs:
+                    if x in y or y in x:
+                        raise ValueError(
+                            "affiliate_world drew indistinguishable values: "
+                            + repr(x) + " and " + repr(y)
+                        )
+    return CreatorWorld(creators=world)
