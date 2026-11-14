@@ -57,7 +57,11 @@ def plant(creator) -> str:
               (creator.name, "p14-" + tag + "@x.test", code))["id"]
     for serial, r in enumerate(creator.referrals):
         local, _, domain = r.email.rpartition("@")
-        email = local + "-" + tag + "@" + domain
+        # A suffix of its own, never the creator tag. The tag also goes into the affiliate
+        # code, and the portal renders that code inside the referral link, so a shared
+        # suffix would put the tail of every local part on the page legitimately and make
+        # any "no more than the first character of the local part" assertion unsound.
+        email = local + "-" + secrets.token_hex(4) + "@" + domain
         payment = "p14_" + tag + "_" + str(serial)
         q("INSERT INTO payments (payment_id,user_email,amount_inr,plan,amount_minor,currency)"
           " VALUES (%s,%s,%s,%s,%s,'INR')",
