@@ -395,6 +395,31 @@ def _validated_payload(provider: str, action: str, payload: dict[str, Any]) -> d
         if set(payload) - {"name", "email", "jobTitle", "companyId"} or not (payload.get("name") or payload.get("email")):
             raise HTTPException(422, detail="Expected name and/or email, with optional jobTitle/companyId.")
         return {"name": payload.get("name", ""), "emails": {"primaryEmail": payload.get("email", "")}, "jobTitle": payload.get("jobTitle", "")}
+    if provider == "twenty" and action == "update_person":
+        # R19.1 and R19.2: a CRM_Sync update carries the name, the email and the subscription
+        # state, and nothing else. The email is reshaped into the `emails.primaryEmail` shape
+        # that `create_person` already uses, so one wire shape serves both writes.
+        #
+        # Any non-empty subset is accepted, because the two callers R19 describes differ: a
+        # profile change updates name and email, a subscription change updates the state on
+        # its own. An empty body is still refused -- a PATCH carrying nothing is a call that
+        # cannot do its job, which is the inert write R6.5 exists to catch.
+        #
+        # `subscriptionState` is a custom field on the Twenty person object rather than part
+        # of the stock schema, so its wire name is a deployment fact rather than a Twenty
+        # constant. Task 15.3 is what exercises it against a real instance.
+        allowed = {"name", "email", "subscriptionState"}
+        if not payload or set(payload) - allowed:
+            raise HTTPException(422, detail="Expected at least one of name, email, "
+                                            "subscriptionState, and no other field.")
+        body: dict[str, Any] = {}
+        if "name" in payload:
+            body["name"] = payload["name"]
+        if "email" in payload:
+            body["emails"] = {"primaryEmail": payload["email"]}
+        if "subscriptionState" in payload:
+            body["subscriptionState"] = payload["subscriptionState"]
+        return body
     if provider == "posthog" and action == "capture_event":
         if set(payload) - {"event", "distinct_id", "properties", "timestamp"} or not isinstance(payload.get("event"), str) or not isinstance(payload.get("distinct_id"), str):
             raise HTTPException(422, detail="Expected event and distinct_id strings; optional properties/timestamp.")

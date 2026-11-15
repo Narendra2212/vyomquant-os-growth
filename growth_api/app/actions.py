@@ -18,7 +18,14 @@ ACTIONS: dict[tuple[str, str], tuple[str, str, str]] = {
     ("postmill", "list_posts"): ("GET", "/public/v1/posts", "none"),
     ("postmill", "create_post_draft"): ("POST", "/public/v1/posts", "postmill_post"),
     ("twenty", "list_people"): ("GET", "/rest/people", "none"),
+    # Filtered read, used by CRM_Sync to decide create-versus-update. The filter names the
+    # email field, so the query string carries a `{email}` placeholder rather than a path
+    # segment; `_path_segments` strips placeholders and compares whole segments, so nothing
+    # here reads as transmit vocabulary.
+    ("twenty", "find_person"): (
+        "GET", "/rest/people?filter=emails.primaryEmail[eq]:{email}&limit=1", "none"),
     ("twenty", "create_person"): ("POST", "/rest/people", "twenty_person"),
+    ("twenty", "update_person"): ("PATCH", "/rest/people/{person_id}", "twenty_person_update"),
     ("twenty", "list_companies"): ("GET", "/rest/companies", "none"),
     ("chatwoot", "list_conversations"): ("GET", "/api/v1/accounts/{account_id}/conversations", "none"),
     ("chatwoot", "list_inboxes"): ("GET", "/api/v1/accounts/{account_id}/inboxes", "none"),
@@ -60,6 +67,14 @@ CATALOG_EXEMPTIONS: dict[tuple[str, str], str] = {
         "The call creates an event record in PostHog's own event store, which is the record "
         "creation R6.7 permits, and PostHog records can_message_people=False, so R7.7's "
         "precondition does not hold for it."
+    ),
+    ("twenty", "update_person"): (
+        "Updating a person sets name, email and subscription-state fields on a CRM record in "
+        "the Twenty instance, which is the record write R6.7 permits. It delivers nothing to "
+        "any person: Twenty records can_message_people=False, so the precondition of R7.7 does "
+        "not hold for it, and the body carries only record fields, which is what R19.7 "
+        "requires. Rule 2 stays unexempted, which is what confirms the path carries no "
+        "transmit segment."
     ),
     ("sentry", "resolve_issue"): (
         "Resolving an issue sets a status field on an error record in Sentry's own issue "

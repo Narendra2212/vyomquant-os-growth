@@ -19,6 +19,7 @@ from growth_api.app.integrations import _validated_payload
 ALLOWED = {
     ("postmill", "create_post_draft"): {"title", "content", "channelIds", "scheduledAt", "status"},
     ("twenty", "create_person"): {"name", "email", "jobTitle", "companyId"},
+    ("twenty", "update_person"): {"name", "email", "subscriptionState"},
     ("posthog", "capture_event"): {"event", "distinct_id", "properties", "timestamp"},
     ("listmonk", "create_subscriber"): {"email", "name", "status", "lists", "attribs"},
     ("mautic", "create_contact"): {"firstname", "lastname", "email", "company", "tags"},
@@ -29,6 +30,7 @@ ALLOWED = {
 MINIMAL = {
     ("postmill", "create_post_draft"): {"content": "a body"},
     ("twenty", "create_person"): {"name": "Asha"},
+    ("twenty", "update_person"): {"name": "Asha"},
     ("posthog", "capture_event"): {"event": "e", "distinct_id": "d"},
     ("listmonk", "create_subscriber"): {"email": "a@b.co"},
     ("mautic", "create_contact"): {"email": "a@b.co"},
