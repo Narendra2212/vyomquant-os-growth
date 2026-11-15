@@ -12,10 +12,12 @@ server-side at redirect time. No credential and no Growth OS session token trave
 """
 from __future__ import annotations
 
+from typing import Callable
+
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import HTMLResponse, RedirectResponse
 
-from . import integrations, readiness, registry
+from . import errors, integrations, readiness, registry
 from .auth import ROLE_RANK, current_user
 from .common import require_admin
 from .safe import Reason, safe_detail
@@ -24,6 +26,13 @@ router = APIRouter(tags=["products"])
 
 #: Readiness states that mean the product is worth calling.
 _USABLE = ("connected",)
+
+#: Products whose page is richer than the generic read-action panels. Consulted *in place of*
+#: `_read_panels`, not in addition to it: validation rule 5 fixes a native route at
+#: `/admin/products/<key>`, so a product with a purpose-built page has to *be* that page rather
+#: than sit beside it. A key absent here renders the generic panels, which is every other
+#: product.
+_PANEL_RENDERERS: dict[str, Callable[[object], str]] = {"sentry": errors.render_panel}
 
 
 def _entry_or_404(key: str):
@@ -121,7 +130,8 @@ def product_page(key: str) -> str:
         body = head + caution + f'<div class="warnbox">{esc(note)}</div>'
         return admin_page(entry.label, body, entry.key)
 
-    return admin_page(entry.label, head + caution + _read_panels(entry), entry.key)
+    render = _PANEL_RENDERERS.get(entry.key, _read_panels)
+    return admin_page(entry.label, head + caution + render(entry), entry.key)
 
 
 @router.get("/go/{key}", dependencies=[Depends(require_admin)])
@@ -140,3 +150,23 @@ def hand_off(key: str) -> RedirectResponse:
     # Nothing from the Growth OS session goes onward: no cookie, no credential, no referrer.
     response.headers["Referrer-Policy"] = "no-referrer"
     return response
+
+
+@router.post("/admin/products/sentry/issues/{issue_id}/resolve",
+             dependencies=[Depends(require_admin)])
+def resolve_sentry_issue(issue_id: str) -> RedirectResponse:
+    """Resolve one Shared_Sentry_Project issue and return to the page (R20.5, R20.9).
+
+    Two checks, as everywhere else in this module: `require_admin` is the floor, and
+    `_enforce_entry_role` reads the minimum role the registry recorded for the Sentry route, so
+    the guard tightens with the registry instead of restating a literal.
+
+    Named for Sentry rather than parameterised by key. There is one Error_Bridge, and a generic
+    `/admin/products/{key}/issues/...` route would advertise an issue API for every product that
+    has none.
+    """
+    entry = _entry_or_404("sentry")
+    _enforce_entry_role(entry)
+    user = current_user()
+    errors.resolve(issue_id, actor_id=user["id"] if user else None)
+    return RedirectResponse(entry.route or "/admin/products/sentry", status_code=303)

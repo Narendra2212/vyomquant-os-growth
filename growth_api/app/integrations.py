@@ -463,6 +463,7 @@ _PATH_PARAM = re.compile(r"\{([^{}]+)\}")
 
 def call_action(provider: str, action: str, *,
                 path_params: dict[str, str] | None = None,
+                query: dict[str, str] | None = None,
                 payload: dict[str, Any] | None = None,
                 timeout: int = 10) -> tuple[int, Any]:
     """The single place a credential meets a socket (R19.1, R19.2, R22.3).
@@ -470,6 +471,11 @@ def call_action(provider: str, action: str, *,
     Refuses any pair absent from `ACTIONS`, percent-encodes every path parameter, and accepts
     no caller-supplied origin: the base comes from `_action_headers` and `_safe_base`, so there
     is no argument through which a caller could point the request at another host.
+
+    `query` is appended to the template with the same encoding, and with `&` when the template
+    already carries a query of its own. It exists because a catalog path is a fixed template
+    while a page size or a filter value is per-call data, and the alternative -- a caller
+    building its own URL -- is the second outbound path this function exists to prevent.
 
     One outbound path matters more than avoiding a refactor of a tested module. Two paths means
     two places where a credential could be logged, a redirect followed cross-host, or a
@@ -516,6 +522,12 @@ def call_action(provider: str, action: str, *,
                             detail=provider + "/" + action + " path parameters: "
                                    + "; ".join(trouble) + ".")
     path = path.format(**supplied)
+
+    # Appended after substitution, and with "&" when the template already carries a query of
+    # its own -- `twenty/find_person` does. `urlencode` percent-encodes keys and values, so a
+    # query value is data here for the same reason a path parameter is.
+    if query:
+        path = path + ("&" if "?" in path else "?") + urllib.parse.urlencode(query)
 
     base, headers = _action_headers(provider)
     if payload_mode == "posthog_event":
