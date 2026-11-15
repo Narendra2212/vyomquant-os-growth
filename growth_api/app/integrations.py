@@ -9,6 +9,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import re
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -454,24 +455,68 @@ def integration_actions_catalog() -> dict[str, Any]:
     return {"providers": grouped, "note": "Writes are restricted to record creation and draft creation; no campaign sends or social publishing are exposed here."}
 
 
-@router.api_route("/integrations/{provider}/actions/{action}", methods=["GET", "POST"], dependencies=[Depends(require_admin)])
-def run_integration_action(provider: str, action: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
-    """Execute one allow-listed API operation. Does not accept caller-controlled URLs."""
+#: Placeholders in a catalog path template, in `str.format` syntax. Named here because
+#: `call_action` has to know which parameters a template needs before it substitutes any, so
+#: that a missing one fails closed instead of travelling to the remote end inside the URL.
+_PATH_PARAM = re.compile(r"\{([^{}]+)\}")
+
+
+def call_action(provider: str, action: str, *,
+                path_params: dict[str, str] | None = None,
+                payload: dict[str, Any] | None = None,
+                timeout: int = 10) -> tuple[int, Any]:
+    """The single place a credential meets a socket (R19.1, R19.2, R22.3).
+
+    Refuses any pair absent from `ACTIONS`, percent-encodes every path parameter, and accepts
+    no caller-supplied origin: the base comes from `_action_headers` and `_safe_base`, so there
+    is no argument through which a caller could point the request at another host.
+
+    One outbound path matters more than avoiding a refactor of a tested module. Two paths means
+    two places where a credential could be logged, a redirect followed cross-host, or a
+    response body leaked into an error message.
+
+    Returns `(http_status, body)` and raises `HTTPException` for a refusal or a transport
+    failure, with the mapping the admin route has always used: 401 and 403 become 502 and name
+    only the status, 429 becomes 503, any other non-2xx becomes 502 carrying only the status
+    number, and an unreachable host becomes 502 carrying only the exception type name. No
+    response body, header, URL or credential reaches any message, which is what R22.3 asks of
+    this function in particular, since it is the one holding all three.
+
+    `payload` is the prepared body rather than caller input. `run_integration_action` applies
+    `_validated_payload` before delegating here, so the allow-list stays with the untrusted
+    HTTP surface that needs it; a caller building its own body owns the shape it sends.
+
+    The body is whatever the remote end returned, so a JSON array comes back as a list. The
+    annotation says `Any` rather than `dict` for that reason.
+    """
     spec = _ACTIONS.get((provider, action))
     if spec is None:
         raise HTTPException(status_code=404, detail="Unsupported integration action")
     method, path, payload_mode = spec
-    if method == "GET" and payload:
-        raise HTTPException(status_code=422, detail="GET actions do not accept a payload.")
-    if method in _BODY_METHODS and payload_mode == "none":
-        raise HTTPException(status_code=422, detail="This action is read-only.")
-    if method == "GET" and payload_mode != "none":
-        raise HTTPException(status_code=422, detail="This action requires POST.")
-    if provider == "chatwoot":
-        account_id = _env("CHATWOOT_ACCOUNT_ID")
-        if not account_id.isdigit():
-            raise HTTPException(status_code=424, detail="Set CHATWOOT_ACCOUNT_ID to your Chatwoot account ID.")
-        path = path.format(account_id=account_id)
+
+    # Percent-encoded with an empty safe set, so a path parameter cannot introduce a path
+    # segment, a query parameter or a fragment. An email holding "/" or "?" is data here,
+    # never structure.
+    supplied = {name: urllib.parse.quote(str(value), safe="")
+                for name, value in (path_params or {}).items()}
+    required = set(_PATH_PARAM.findall(path))
+    missing = sorted(required - set(supplied))
+    unused = sorted(set(supplied) - required)
+    if missing or unused:
+        # Fails closed, and says which. Before this check a template went out with a literal
+        # "{email}" still in it and the remote end answered 404, which reads like a missing
+        # record rather than a missing argument. An unused parameter is refused too, because a
+        # caller passing one has misread the template and the next reader would not see it.
+        trouble = []
+        if missing:
+            trouble.append("missing " + ", ".join(missing))
+        if unused:
+            trouble.append("unused " + ", ".join(unused))
+        raise HTTPException(status_code=422,
+                            detail=provider + "/" + action + " path parameters: "
+                                   + "; ".join(trouble) + ".")
+    path = path.format(**supplied)
+
     base, headers = _action_headers(provider)
     if payload_mode == "posthog_event":
         # Cloud deployments may use a dedicated ingestion origin (US/EU or self-hosted).
@@ -486,14 +531,14 @@ def run_integration_action(provider: str, action: str, payload: dict[str, Any] |
         url = ingest_base + path
     else:
         url = base + path
+
     data = None
     if method in _BODY_METHODS:
-        clean = _validated_payload(provider, action, payload or {})
-        data = json.dumps(clean, separators=(",", ":")).encode("utf-8")
+        data = json.dumps(payload or {}, separators=(",", ":")).encode("utf-8")
     request = urllib.request.Request(url, data=data, headers=headers, method=method)
     opener = _build_opener()
     try:
-        with opener.open(request, timeout=10) as response:
+        with opener.open(request, timeout=timeout) as response:
             raw = response.read(1_000_000)
             try:
                 body = json.loads(raw.decode("utf-8")) if raw else {}
@@ -501,7 +546,7 @@ def run_integration_action(provider: str, action: str, payload: dict[str, Any] |
                 body = {"text_response": raw.decode("utf-8", errors="replace")[:2000]}
             if method != "GET":
                 _audit_action(provider, action, response.status)
-            return {"provider": provider, "action": action, "ok": 200 <= response.status < 300, "http_status": response.status, "data": body}
+            return response.status, body
     except urllib.error.HTTPError as exc:
         if exc.code in (401, 403):
             raise HTTPException(status_code=502, detail=f"{provider} rejected credentials or permissions (HTTP {exc.code}).") from None
@@ -511,3 +556,42 @@ def run_integration_action(provider: str, action: str, payload: dict[str, Any] |
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
         raise HTTPException(status_code=502, detail=f"Could not reach {provider} ({type(exc).__name__}).") from None
 
+
+@router.api_route("/integrations/{provider}/actions/{action}", methods=["GET", "POST"], dependencies=[Depends(require_admin)])
+def run_integration_action(provider: str, action: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Execute one allow-listed API operation. Does not accept caller-controlled URLs.
+
+    Keeps the concerns that belong to an untrusted HTTP surface -- the method guards, the
+    payload allow-list and their 422s -- and delegates the request itself to `call_action`,
+    which is the only function in this module that opens a socket.
+
+    An action whose path template carries a placeholder is not reachable from here: this route
+    takes a body, not path parameters, so `call_action` refuses it as a missing parameter. That
+    is deliberate. Those actions exist for CRM_Sync and Error_Bridge, which supply the person
+    id or issue id they are addressing; a caller-controlled path segment arriving over HTTP is
+    exactly what the catalog exists to prevent.
+    """
+    spec = _ACTIONS.get((provider, action))
+    if spec is None:
+        raise HTTPException(status_code=404, detail="Unsupported integration action")
+    method, _path, payload_mode = spec
+    if method == "GET" and payload:
+        raise HTTPException(status_code=422, detail="GET actions do not accept a payload.")
+    if method in _BODY_METHODS and payload_mode == "none":
+        raise HTTPException(status_code=422, detail="This action is read-only.")
+    if method == "GET" and payload_mode != "none":
+        raise HTTPException(status_code=422, detail="This action requires POST.")
+
+    # Configuration rather than per-call data: the account id is an environment fact, so it is
+    # resolved here and handed over as a path parameter like any other.
+    path_params: dict[str, str] = {}
+    if provider == "chatwoot":
+        account_id = _env("CHATWOOT_ACCOUNT_ID")
+        if not account_id.isdigit():
+            raise HTTPException(status_code=424, detail="Set CHATWOOT_ACCOUNT_ID to your Chatwoot account ID.")
+        path_params["account_id"] = account_id
+
+    clean = _validated_payload(provider, action, payload or {}) if method in _BODY_METHODS else None
+    status, body = call_action(provider, action, path_params=path_params, payload=clean)
+    return {"provider": provider, "action": action, "ok": 200 <= status < 300,
+            "http_status": status, "data": body}
