@@ -242,15 +242,15 @@ run takes roughly **20 minutes** against PostgreSQL.
       `None` — each is a way `mask_email` can return its input
     - _Requirements: 2.3, 2.4, 17.2_
 
-  - [~] 5.5 Write the signature verification property test
+  - [x] 5.5 Write the signature verification property test
     - **Property 1: Signature verification admits exactly the correctly signed bodies**
     - **Validates: Requirements 1.2, 1.3**
 
-  - [~] 5.6 Write the rejected-payload property test
+  - [x] 5.6 Write the rejected-payload property test
     - **Property 2: A rejected payload is recorded once, and nothing downstream happens**
     - **Validates: Requirements 2.3, 2.4, 3.6**
 
-  - [~] 5.7 Write the currency refusal property test
+  - [x] 5.7 Write the currency refusal property test
     - **Property 3: An unrecognised currency code is refused everywhere it is read**
     - **Validates: Requirements 2.8, 6.3**
 
@@ -270,7 +270,7 @@ run takes roughly **20 minutes** against PostgreSQL.
       cover it
     - _Requirements: 1.4, 2.1, 2.2, 21.2, 21.5, 21.6_
 
-- [ ] 6. Fx_Rate_Record lookup
+- [x] 6. Fx_Rate_Record lookup
   - [x] 6.1 Create `growth_api/app/fx.py`
     - `FxRate` frozen dataclass; `RateUnavailable`; `rate_for(base, quote, on)`
     - Source is Frankfurter at `FX_RATE_BASE_URL`, defaulting to `https://api.frankfurter.dev`, with
@@ -283,7 +283,7 @@ run takes roughly **20 minutes** against PostgreSQL.
       for that pair and day and the multi-currency tests run with no network by seeding the cache
     - _Requirements: 6.6_
 
-  - [~] 6.2 Write the FX example tests
+  - [x] 6.2 Write the FX example tests
     - Each failure mode returns `RateUnavailable`; a weekend request records the returned date; a
       cached pair issues no HTTP call; a zero rate is refused by the table's CHECK
     - _Requirements: 6.6_
@@ -359,7 +359,7 @@ run takes roughly **20 minutes** against PostgreSQL.
   - Ensure all tests pass, ask the user if questions arise.
 
 - [~] 9. Referrer_Classifier, Link_Registry and Unmatched_Queue
-  - [ ] 9.1 Create `growth_api/app/linking.py`
+  - [x] 9.1 Create `growth_api/app/linking.py`
     - `classify`, `rate_for`, `record_relationship`, `propose_link`, `confirm_link`, `unmatched`
     - Classification is a lookup, not a heuristic: a confirmed `link_registry` row means
       Creator_Referrer, its absence means User_Referrer. An email match between `affiliates.email`
@@ -403,8 +403,8 @@ run takes roughly **20 minutes** against PostgreSQL.
     - Classification reads `link_registry` and the relationship record, and never `clicks`
     - _Requirements: 8.1_
 
-- [ ] 10. Token_Manager
-  - [-] 10.1 Create `growth_api/app/tokens.py`
+- [x] 10. Token_Manager
+  - [x] 10.1 Create `growth_api/app/tokens.py`
     - `issue`, `rotate`, `revoke_all`, `resolve`
     - `rotate` issues `secrets.token_urlsafe(24)` — 192 bits — and revokes the previous token **in
       the same transaction**, which needs a single `db.conn()` block rather than two `q()` calls
@@ -416,14 +416,14 @@ run takes roughly **20 minutes** against PostgreSQL.
       compliance gate like every other outbound message
     - _Requirements: 16.1, 16.3, 16.4, 16.5_
 
-  - [~] 10.2 Add the rotate and revoke routes and the status-driven revocation hook
+  - [x] 10.2 Add the rotate and revoke routes and the status-driven revocation hook
     - Both routes carry `Depends(require_admin)`
     - The affiliate status handler calls `tokens.revoke_all` and NULLs the mirror when a status
       becomes `terminated` or `declined`, which makes `/contract/{token}` 404 as well. Statuses
       `invited`, `active` and `paused` keep accepting the current token
     - _Requirements: 16.3, 16.6, 16.7, 16.8_
 
-  - [~] 10.3 Write the token lifecycle property test
+  - [x] 10.3 Write the token lifecycle property test
     - **Property 23: Exactly one Creator_Token is active, at every point in any lifecycle**
     - **Validates: Requirements 16.1, 16.3, 16.4, 16.5, 16.6, 16.7**
 
@@ -448,8 +448,8 @@ run takes roughly **20 minutes** against PostgreSQL.
       REPLACEMENT`, so its length is exactly `1 + len(REPLACEMENT)` regardless of input length. A
       substring search would false-pass on an input whose characters coincide with the replacement run
 
-- [ ] 12. Scoped_Accessor and Creator_Portal
-  - [~] 12.1 Create `growth_api/app/scope.py`
+- [x] 12. Scoped_Accessor and Creator_Portal
+  - [x] 12.1 Create `growth_api/app/scope.py`
     - `Scope` frozen dataclass; `ScopedAccessor.for_token` as the **only** constructor, returning
       `None` when the token does not resolve to exactly one affiliate, so no instance exists without
       a bound identifier
@@ -463,7 +463,7 @@ run takes roughly **20 minutes** against PostgreSQL.
       Scoped_Accessor as this feature's enforcement mechanism
     - _Requirements: 15.1, 15.2, 15.3, 15.6, 15.7, 17.4_
 
-  - [~] 12.2 Create `growth_api/app/portal.py` and move `GET /p/{token}` out of `affiliates.py`
+  - [x] 12.2 Create `growth_api/app/portal.py` and move `GET /p/{token}` out of `affiliates.py`
     - Same path. `portal.py` imports `scope`, `money`, `mask` and the product facts, and **must not
       import `db`** — that import boundary is the mechanism for R15.1 and R15.6, and it makes the
       claim "the portal issues no query outside Scoped_Accessor" a property of the import graph
@@ -478,7 +478,7 @@ run takes roughly **20 minutes** against PostgreSQL.
     - Remove the old `dashboard(token)` handler from `affiliates.py`
     - _Requirements: 14.1, 14.2, 14.3, 14.4, 14.5, 14.6, 14.7, 15.1, 15.5, 16.2, 17.4, 17.5, 18.2_
 
-  - [~] 12.3 Add the `affiliate_world()` strategy to `tests/saas_strategies.py`
+  - [x] 12.3 Add the `affiliate_world()` strategy to `tests/saas_strategies.py`
     - Two or more affiliates with **disjoint, distinguishable** generated values: distinct email
       domains, distinct amount ranges, distinct codes
     - This is what decides whether the isolation property is worth having. If both affiliates can
@@ -486,7 +486,7 @@ run takes roughly **20 minutes** against PostgreSQL.
       indistinguishable from A's own data and the test passes while the defect ships
     - _Requirements: 15.4, 22.5_
 
-  - [~] 12.4 Write the creator isolation property test
+  - [x] 12.4 Write the creator isolation property test
     - **Property 14: Creator row isolation**
     - **Validates: Requirements 15.4, 22.5**
     - Build two affiliates from `affiliate_world()`, render for the first, and assert the returned
@@ -495,7 +495,7 @@ run takes roughly **20 minutes** against PostgreSQL.
       present, so the test cannot pass against an empty page. A property that passes on an empty
       string is not a property
 
-  - [~] 12.5 Write the non-resolving token property test
+  - [x] 12.5 Write the non-resolving token property test
     - **Property 15: A token that is not an active token reveals nothing**
     - **Validates: Requirements 15.5, 16.2**
 
@@ -503,15 +503,15 @@ run takes roughly **20 minutes** against PostgreSQL.
     - **Property 20: The portal renders every documented row and field**
     - **Validates: Requirements 14.1, 14.2, 14.3, 14.4, 14.5, 17.4**
 
-  - [~] 12.7 Write the portal disclosure property test
+  - [x] 12.7 Write the portal disclosure property test
     - **Property 21: The portal discloses no forbidden figure, no full address and no session**
     - **Validates: Requirements 14.7, 17.5, 18.2**
 
-  - [~] 12.8 Write the scoped-query property test
+  - [x] 12.8 Write the scoped-query property test
     - **Property 22: Every query Scoped_Accessor issues carries the resolved affiliate identifier**
     - **Validates: Requirements 15.2, 15.3**
 
-  - [~] 12.9 Write the import-boundary and masking example tests
+  - [x] 12.9 Write the import-boundary and masking example tests
     - `portal.py`'s imports exclude `db`, and `scope.py` is the only module issuing creator-scoped SQL
     - The portal template interpolates from `product_facts.json` and holds no hardcoded claim string
     - The admin area shows the unmasked address to a signed-in admin and refuses below admin
@@ -574,7 +574,7 @@ run takes roughly **20 minutes** against PostgreSQL.
   - Ensure all tests pass, ask the user if questions arise.
 
 - [ ] 15. CRM_Sync into Twenty
-  - [~] 15.1 Extract `integrations.call_action` as the single outbound entry point
+  - [x] 15.1 Extract `integrations.call_action` as the single outbound entry point
     - `call_action(provider, action, *, path_params=None, payload=None, timeout=10)` refuses any pair
       absent from `ACTIONS`, percent-encodes every path parameter, and accepts no caller-supplied
       origin. `run_integration_action` delegates to it and keeps its HTTP-specific concerns — the
@@ -588,7 +588,7 @@ run takes roughly **20 minutes** against PostgreSQL.
       name. No response body, header or origin in any message
     - _Requirements: 19.1, 19.2, 22.3_
 
-  - [~] 15.2 Add the three catalog entries and update the mirrored allow-list
+  - [x] 15.2 Add the three catalog entries and update the mirrored allow-list
     - `("twenty", "find_person")` GET `/rest/people?filter=emails.primaryEmail[eq]:{email}&limit=1`
     - `("twenty", "update_person")` PATCH `/rest/people/{person_id}`
     - `("sentry", "resolve_issue")` PUT `/api/0/issues/{issue_id}/`
@@ -670,7 +670,7 @@ run takes roughly **20 minutes** against PostgreSQL.
       the generators are re-run
     - _Requirements: 22.1, 22.8_
 
-  - [~] 16.4 Create `growth_api/app/errors.py` and dispatch to it from `products.py`
+  - [x] 16.4 Create `growth_api/app/errors.py` and dispatch to it from `products.py`
     - `Issue` frozen dataclass; `list_unresolved(limit=50)` against
       `GET /api/0/organizations/{org_slug}/issues/`, which applies a default `is:unresolved` query;
       `resolve(issue_id, *, actor_id)` via `PUT /api/0/issues/{issue_id}/` with

@@ -433,6 +433,16 @@
         "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
         "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
         "timestamp": 1793938498757
+      },
+      {
+        "executionId": "a862b9d2-d471-445b-8cda-ff3ec499f9d0",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1794732813092
+      },
+      {
+        "executionId": "a862b9d2-d471-445b-8cda-ff3ec499f9d0",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1794736844175
       }
     ],
     "5.6 Write the rejected-payload property test": [
@@ -440,6 +450,16 @@
         "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
         "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
         "timestamp": 1793938501510
+      },
+      {
+        "executionId": "7f855461-92de-4ddf-838e-1142673c7e9e",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1795068372009
+      },
+      {
+        "executionId": "7bf0fea5-b165-4171-a5ea-d08c4d1ce5d0",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1795244113336
       }
     ],
     "5.7 Write the currency refusal property test": [
@@ -447,6 +467,11 @@
         "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
         "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
         "timestamp": 1793938503949
+      },
+      {
+        "executionId": "7bf0fea5-b165-4171-a5ea-d08c4d1ce5d0",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1795244131732
       }
     ],
     "5.10 Write the Event_Ingest example tests": [
@@ -498,6 +523,16 @@
         "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
         "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
         "timestamp": 1793938518249
+      },
+      {
+        "executionId": "19134935-c6a3-4248-84d1-d3d9c692af53",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1794720628975
+      },
+      {
+        "executionId": "19134935-c6a3-4248-84d1-d3d9c692af53",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1794722746463
       }
     ],
     "7.1 Rewrite `on_payment` in `affiliates.py`": [
@@ -673,6 +708,11 @@
         "executionId": "c74a9cbc-3394-40a7-94d3-0cfe2fc7aa2c",
         "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
         "timestamp": 1794137847941
+      },
+      {
+        "executionId": "ddee09df-1221-4c33-b7bb-a05dae05b1b7",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1794730913901
       }
     ],
     "9.2 Add the Unmatched_Queue page and both confirmation routes": [
@@ -757,6 +797,11 @@
         "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
         "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
         "timestamp": 1793938577137
+      },
+      {
+        "executionId": "04a1c6e7-11d1-4dcc-8395-f69705204d71",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1794646648152
       }
     ],
     "10.3 Write the token lifecycle property test": [
@@ -764,6 +809,11 @@
         "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
         "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
         "timestamp": 1793938580349
+      },
+      {
+        "executionId": "5bb7720d-cf1e-4882-b25b-1e227bf53963",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1794674799857
       }
     ],
     "11.1 Create `growth_api/app/mask.py`": [
@@ -805,6 +855,11 @@
         "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
         "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
         "timestamp": 1793938589396
+      },
+      {
+        "executionId": "912aefe4-42f8-46b4-85e1-81bfb7aa0107",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1794677322398
       }
     ],
     "12.2 Create `growth_api/app/portal.py` and move `GET /p/{token}` out of `affiliates.py`": [
@@ -812,6 +867,11 @@
         "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
         "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
         "timestamp": 1793938592058
+      },
+      {
+        "executionId": "3f5b358f-eca6-46c9-9801-880b301d972b",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1794685855485
       }
     ],
     "12.3 Add the `affiliate_world()` strategy to `tests/saas_strategies.py`": [
@@ -819,6 +879,11 @@
         "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
         "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
         "timestamp": 1793938593670
+      },
+      {
+        "executionId": "3f5b358f-eca6-46c9-9801-880b301d972b",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1794686393082
       }
     ],
     "12.4 Write the creator isolation property test": [
@@ -826,6 +891,11 @@
         "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
         "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
         "timestamp": 1793938595480
+      },
+      {
+        "executionId": "3f5b358f-eca6-46c9-9801-880b301d972b",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1794688830678
       }
     ],
     "12.5 Write the non-resolving token property test": [
@@ -833,6 +903,11 @@
         "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
         "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
         "timestamp": 1793938598167
+      },
+      {
+        "executionId": "3f5b358f-eca6-46c9-9801-880b301d972b",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1794689938709
       }
     ],
     "12.7 Write the portal disclosure property test": [
@@ -840,6 +915,11 @@
         "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
         "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
         "timestamp": 1793938600109
+      },
+      {
+        "executionId": "3f5b358f-eca6-46c9-9801-880b301d972b",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1794692949868
       }
     ],
     "12.8 Write the scoped-query property test": [
@@ -847,6 +927,11 @@
         "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
         "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
         "timestamp": 1793938602655
+      },
+      {
+        "executionId": "3f5b358f-eca6-46c9-9801-880b301d972b",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1794693629397
       }
     ],
     "12.9 Write the import-boundary and masking example tests": [
@@ -854,6 +939,11 @@
         "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
         "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
         "timestamp": 1793938604741
+      },
+      {
+        "executionId": "3f5b358f-eca6-46c9-9801-880b301d972b",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1794695604424
       }
     ],
     "12.10 Record the row-level-security upgrade path in the README": [
@@ -920,6 +1010,16 @@
         "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
         "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
         "timestamp": 1793938623365
+      },
+      {
+        "executionId": "19134935-c6a3-4248-84d1-d3d9c692af53",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1794718223205
+      },
+      {
+        "executionId": "19134935-c6a3-4248-84d1-d3d9c692af53",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1794720592051
       }
     ],
     "15.2 Add the three catalog entries and update the mirrored allow-list": [
@@ -927,6 +1027,16 @@
         "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
         "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
         "timestamp": 1793938625608
+      },
+      {
+        "executionId": "19134935-c6a3-4248-84d1-d3d9c692af53",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1794716201420
+      },
+      {
+        "executionId": "19134935-c6a3-4248-84d1-d3d9c692af53",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1794718202547
       }
     ],
     "15.3 Create `growth_api/app/crmsync.py`": [
@@ -1006,6 +1116,16 @@
         "executionId": "824ce8dd-a128-48cb-a843-5be607dd2281",
         "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
         "timestamp": 1793938642086
+      },
+      {
+        "executionId": "ddee09df-1221-4c33-b7bb-a05dae05b1b7",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1794728387302
+      },
+      {
+        "executionId": "ddee09df-1221-4c33-b7bb-a05dae05b1b7",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1794730845444
       }
     ],
     "16.5 Initialise Sentry in Growth_OS with the system tag": [
@@ -1168,6 +1288,27 @@
         "executionId": "da8eb3d0-641e-4f38-ae66-3ec13415ae8a",
         "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
         "timestamp": 1794048792571
+      }
+    ],
+    "10. Token_Manager": [
+      {
+        "executionId": "5bb7720d-cf1e-4882-b25b-1e227bf53963",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1794674801992
+      }
+    ],
+    "12. Scoped_Accessor and Creator_Portal": [
+      {
+        "executionId": "3f5b358f-eca6-46c9-9801-880b301d972b",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1794695606350
+      }
+    ],
+    "6. Fx_Rate_Record lookup": [
+      {
+        "executionId": "19134935-c6a3-4248-84d1-d3d9c692af53",
+        "chatSessionId": "sess_31309d48-f446-4251-8a5a-5ea3690acb95",
+        "timestamp": 1794722751103
       }
     ]
   }
