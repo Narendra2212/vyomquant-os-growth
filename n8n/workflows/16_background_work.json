@@ -1,0 +1,176 @@
+{
+  "id": "dJaKmMaHcIoKgKnC",
+  "name": "16 Background work (every 15 minutes)",
+  "nodes": [
+    {
+      "id": "fcb34d72-9a89-49f6-bf32-536b88ceeb44",
+      "name": "Every 15 minutes at :05",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        240,
+        300
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "5,20,35,50 * * * *"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "a1bae168-c249-490b-a669-499858538bea",
+      "name": "Task deadline sweep",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        480,
+        300
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{$env.GROWTH_API_URL}}/tasks/deadline-sweep",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "x-api-key",
+              "value": "={{$env.GROWTH_API_KEY}}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 300000
+        }
+      }
+    },
+    {
+      "id": "f04cb7af-0fe4-4331-9235-991d6c284605",
+      "name": "Run queued jobs",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        720,
+        300
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{$env.GROWTH_API_URL}}/jobs/run",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "x-api-key",
+              "value": "={{$env.GROWTH_API_KEY}}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 300000
+        }
+      }
+    },
+    {
+      "id": "10fa8e0c-c209-4c9b-87fa-93a36a98191c",
+      "name": "Anything gave up?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        960,
+        300
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "loose"
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "leftValue": "={{$json.failed}}",
+              "rightValue": 0,
+              "operator": {
+                "type": "number",
+                "operation": "gt"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "27389121-6073-4afc-be85-246586a053b4",
+      "name": "Failed job alert",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1200,
+        300
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "=https://api.telegram.org/bot{{$env.TELEGRAM_BOT_TOKEN}}/sendMessage",
+        "options": {},
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({chat_id: $env.TELEGRAM_FOUNDER_CHAT_ID, text: `\u26a0\ufe0f ${$json.failed} background job(s) gave up after their retries`+`\\n${$env.GROWTH_PUBLIC_URL}/admin/jobs`, disable_web_page_preview: true}) }}"
+      }
+    }
+  ],
+  "connections": {
+    "Every 15 minutes at :05": {
+      "main": [
+        [
+          {
+            "node": "Task deadline sweep",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Task deadline sweep": {
+      "main": [
+        [
+          {
+            "node": "Run queued jobs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Run queued jobs": {
+      "main": [
+        [
+          {
+            "node": "Anything gave up?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Anything gave up?": {
+      "main": [
+        [
+          {
+            "node": "Failed job alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Kolkata"
+  },
+  "active": false
+}

@@ -3,7 +3,7 @@
   "name": "03 Send approved emails (hourly, capped)",
   "nodes": [
     {
-      "id": "5aee48e7-1f87-46f9-af53-bdf02e61e884",
+      "id": "502fc269-332b-48fc-8867-819802fde61f",
       "name": "Hourly 10-18 weekdays",
       "type": "n8n-nodes-base.scheduleTrigger",
       "typeVersion": 1.2,
@@ -23,7 +23,7 @@
       }
     },
     {
-      "id": "a7f5df12-478b-4d91-a3bb-8310f8ab64c0",
+      "id": "319db4a0-27fe-478d-b20a-74a8f14f4809",
       "name": "Send approved",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,

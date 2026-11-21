@@ -3,7 +3,7 @@
   "name": "12 Launch platforms reminder (weekly)",
   "nodes": [
     {
-      "id": "2b9185c5-dbf4-480e-8d1e-36c964c95fdd",
+      "id": "3be4a926-40b0-4c81-bbca-81642c98c342",
       "name": "Monday 09:15",
       "type": "n8n-nodes-base.scheduleTrigger",
       "typeVersion": 1.2,
@@ -23,7 +23,7 @@
       }
     },
     {
-      "id": "f279d679-d360-45dc-9f32-d7935d8e9904",
+      "id": "f3809af3-70aa-4d03-ac00-c2c069bcd3b9",
       "name": "Next platforms",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
@@ -58,7 +58,7 @@
       }
     },
     {
-      "id": "7b5d0c0b-e1bf-499b-a023-9292246d660f",
+      "id": "9603e1c4-4fba-4f99-90b9-55cf2ea47f3c",
       "name": "Format list",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
@@ -71,7 +71,7 @@
       }
     },
     {
-      "id": "fef67de4-89b6-4e12-828d-e26370d4ff30",
+      "id": "7cf1c59d-5494-4f6f-b3b8-351a7725e1c2",
       "name": "Send list",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,

@@ -3,7 +3,7 @@
   "name": "08 Weekly growth report",
   "nodes": [
     {
-      "id": "ce1e2933-4733-4d86-99c4-71b0f05da6cb",
+      "id": "41920873-74b8-4c4f-be55-74a13ee6bb53",
       "name": "Monday 08:30",
       "type": "n8n-nodes-base.scheduleTrigger",
       "typeVersion": 1.2,
@@ -23,7 +23,7 @@
       }
     },
     {
-      "id": "78f6e12c-45d8-4535-955b-30e6da5b266f",
+      "id": "7f57263b-73a4-4336-aacd-62110ebd155f",
       "name": "Compute + write report",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
@@ -49,7 +49,7 @@
       }
     },
     {
-      "id": "a3c930ea-76d7-4aad-b13e-a8e717d34ff0",
+      "id": "8e892e42-e9f2-4b72-973a-0f834912e3bb",
       "name": "Send to founder",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,

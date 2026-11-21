@@ -3,7 +3,7 @@
   "name": "01 Creator discovery (YouTube -> CRM)",
   "nodes": [
     {
-      "id": "a5b96ea5-99ea-442a-b79c-a0fd133ca62b",
+      "id": "be8c73bd-12c8-4344-80e8-800222c14d85",
       "name": "Every Monday 09:00",
       "type": "n8n-nodes-base.scheduleTrigger",
       "typeVersion": 1.2,
@@ -23,7 +23,7 @@
       }
     },
     {
-      "id": "24e56068-ef7b-4a5e-8843-de27818e6508",
+      "id": "a049fecb-48df-4e91-bd82-606deed6331e",
       "name": "Search queries",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
@@ -36,7 +36,7 @@
       }
     },
     {
-      "id": "af15bd68-63fd-4b35-bb81-0c1f4df19847",
+      "id": "28b99765-f0a0-4bf2-84bd-72bb5879bdbb",
       "name": "YouTube search channels",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
@@ -51,7 +51,7 @@
       }
     },
     {
-      "id": "ed667ab9-643c-4233-b105-b129396ab170",
+      "id": "4b54a429-c2e7-414c-ac06-ce485324a0d1",
       "name": "Unique channel ids (batches of 50)",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
@@ -64,7 +64,7 @@
       }
     },
     {
-      "id": "7ed55ad2-1258-4278-b1d7-ddacaf0f3f6e",
+      "id": "569066fb-d844-4ee8-b250-b514d5a4ba7c",
       "name": "YouTube channel details",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
@@ -79,7 +79,7 @@
       }
     },
     {
-      "id": "9cd09224-4aaa-42e9-848e-78a8c5f95580",
+      "id": "5ccc23ab-b58d-47fa-a03b-b9e2fbbbcf25",
       "name": "Map to creator profiles",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
@@ -92,7 +92,7 @@
       }
     },
     {
-      "id": "f1d24fad-3b1a-4c0f-907c-c9ef2e7865e3",
+      "id": "5d4020cd-549f-4642-9928-4ed432c83cb6",
       "name": "Score + save to CRM",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
@@ -121,7 +121,7 @@
       }
     },
     {
-      "id": "4765907c-88a5-4cea-89b9-14da34ddba11",
+      "id": "3bf438ef-b889-4db6-acd8-5c0fd8e67b71",
       "name": "Tell founder",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,

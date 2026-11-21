@@ -3,7 +3,7 @@
   "name": "09e Publish approved articles: Dev.to",
   "nodes": [
     {
-      "id": "ff5fe8e4-ee53-40c3-af2f-90edba4603be",
+      "id": "48c79fc2-aa74-4d2f-b23b-b324d9629837",
       "name": "Every 2 hours 9-21",
       "type": "n8n-nodes-base.scheduleTrigger",
       "typeVersion": 1.2,
@@ -23,7 +23,7 @@
       }
     },
     {
-      "id": "a4296557-22be-4fc9-95a5-0837a827e861",
+      "id": "f2831d0f-25b3-43a8-8e91-26ac52b6ea68",
       "name": "Get approved posts",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
@@ -58,7 +58,7 @@
       }
     },
     {
-      "id": "9cfe0e49-03ef-4efc-863a-762585b7dde1",
+      "id": "b27894ea-819d-4ec1-b6f0-c1dece6fb846",
       "name": "Has post?",
       "type": "n8n-nodes-base.if",
       "typeVersion": 2,
@@ -88,7 +88,7 @@
       }
     },
     {
-      "id": "c7af4047-8ef6-4b7c-8bc4-4a8769aa375a",
+      "id": "3d3aec0a-d93c-4ae3-b984-aa33092d8fd8",
       "name": "Publish on Dev.to",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
@@ -115,7 +115,7 @@
       }
     },
     {
-      "id": "2f567234-5473-42c4-99cc-e79d1faa3abd",
+      "id": "1ae3476e-d450-4f12-aa22-1668f7523316",
       "name": "Mark published",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,

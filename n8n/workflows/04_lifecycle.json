@@ -3,7 +3,7 @@
   "name": "04 Lifecycle nudges (daily)",
   "nodes": [
     {
-      "id": "d8f4517c-9e3a-4ca6-97d0-fdea062b85f8",
+      "id": "8ef7b9bc-d9ea-46e0-bb03-857b8b1d7c0e",
       "name": "Daily 11:00",
       "type": "n8n-nodes-base.scheduleTrigger",
       "typeVersion": 1.2,
@@ -23,7 +23,7 @@
       }
     },
     {
-      "id": "ced88a05-4531-456e-86a5-2327ed86748f",
+      "id": "f81a1455-8634-45ee-89d5-49d9ba3a530e",
       "name": "Build activation drafts",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
@@ -49,7 +49,7 @@
       }
     },
     {
-      "id": "8957836f-b3d1-446f-9c46-e25d62af832c",
+      "id": "8b322b1b-6b6e-48db-9118-9a2e1a7bce3d",
       "name": "Summary",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,

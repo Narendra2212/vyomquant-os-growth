@@ -63,8 +63,19 @@ class NavGroup:
 #: within each group, so no role sees an entry move relative to the old horizontal nav.
 FIRST_PARTY: tuple[PageEntry, ...] = (
     PageEntry("dashboard", "/admin", "Dashboard", "viewer", "Growth", 10),
+    # Task management. 'viewer' because a member must reach their own assignments; the team
+    # dashboard and every write are gated inside tasks.py, where the rule can express "the
+    # person this task is assigned to" -- which a route-level role floor cannot.
+    PageEntry("tasks", "/admin/tasks", "Tasks", "viewer", "Growth", 20),
     PageEntry("studio", "/admin/studio", "Content studio", "editor", "Content", 10),
+    # Media library. 'viewer' so anyone who can read the admin area can see what exists;
+    # uploading and planning destinations require 'editor', gated on the routes themselves.
+    PageEntry("media", "/admin/media", "Media library", "viewer", "Content", 15),
     PageEntry("approvals", "/approvals", "Approvals", "editor", "Content", 20),
+    # Publishing approvals. 'viewer' so the queue is readable; every decision is gated on
+    # `manager` inside publishing.py, where the refusal can explain itself.
+    PageEntry("publishing", "/admin/publishing", "Publishing approvals", "viewer",
+              "Content", 25),
     PageEntry("manual", "/admin/manual", "Post manually", "editor", "Content", 30),
     PageEntry("creators", "/admin/affiliates", "Creators", "viewer", "Revenue", 10),
     PageEntry("payouts", "/admin/payouts", "Payouts", "admin", "Revenue", 20),
@@ -72,7 +83,13 @@ FIRST_PARTY: tuple[PageEntry, ...] = (
     PageEntry("integrations", "/admin/integrations", "Integrations", "admin", "Operations", 10),
     PageEntry("readiness", "/admin/readiness", "Readiness", "admin", "Operations", 15),
     PageEntry("activity", "/admin/activity", "Activity", "admin", "Operations", 20),
+    # Added by the Growth OS expansion. order_hint places them after the pre-existing
+    # Operations entries, so nothing a role already saw has moved relative to anything else --
+    # which is the property test_prop_nav_regression asserts.
+    PageEntry("jobs", "/admin/jobs", "Background jobs", "admin", "Operations", 25),
     PageEntry("team", "/admin/team", "Team", "owner", "Operations", 30),
+    PageEntry("notifications", "/admin/notifications", "Notifications", "viewer",
+              "Operations", 35),
     PageEntry("account", "/account", "My account", "viewer", "Operations", 40),
 )
 

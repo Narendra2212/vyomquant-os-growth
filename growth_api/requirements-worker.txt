@@ -1,0 +1,36 @@
+# Media worker dependencies. NOT installed into the growth-api image.
+#
+# Why this file is separate from requirements.txt. The Dockerfile installs requirements.txt into
+# the runtime image that serves growth.vyomquant.in, which runs on a 2 GB / 2 vCPU Lightsail
+# instance shared with PostgreSQL, n8n, Caddy and listmonk. The media pipeline needs FFmpeg and
+# an HTTP client stack that the web host must not grow: an H.264 transcode there would take both
+# vCPUs for minutes and push the box into swap, which starves the API.
+#
+# So the render, voiceover and b-roll stages run on a separate worker host built from
+# Dockerfile.worker, and the web image stays six lines long. The same application code runs in
+# both; growth_api/app/video.py probes for ffmpeg and edge-tts and reports what the host is
+# missing rather than failing obscurely.
+#
+# The base application requirements are installed first, then this file on top.
+-r requirements.txt
+
+# Voice synthesis. Free and needs no API key, which is why it survived the port from the
+# notebook. Pinned to a minor range: edge-tts tracks an undocumented Microsoft endpoint and
+# breaks without warning, so an unpinned install is a pipeline that stops working on a Tuesday.
+edge-tts==7.*
+
+# S3 storage backend, used when MEDIA_BACKEND=s3. Absent from the API image deliberately:
+# storage.s3_available() reports that rather than raising an ImportError at upload time.
+boto3>=1.35
+
+# YouTube Data API v3 for the private-upload workflow.
+# The notebook's Cell 4 pickles OAuth credentials to token.pickle. That is not carried over:
+# unpickling executes arbitrary code in the pickle, and the file is an unencrypted refresh token
+# on disk. The replacement stores an encrypted refresh token in PostgreSQL -- see
+# docs/growth-os-expansion.md for the remaining work and the exact environment variables.
+google-api-python-client>=2.140
+google-auth-oauthlib>=1.2
+google-auth>=2.34
+
+# Authenticated-at-rest token storage for social platform credentials.
+cryptography>=43.0

@@ -3,7 +3,7 @@
   "name": "14 SaaS reconciliation (daily)",
   "nodes": [
     {
-      "id": "b28a86cf-88ee-4df8-a17a-232c2b755506",
+      "id": "f57e3a70-696f-4feb-8805-6623f510f8fe",
       "name": "Daily 05:00",
       "type": "n8n-nodes-base.scheduleTrigger",
       "typeVersion": 1.2,
@@ -23,7 +23,7 @@
       }
     },
     {
-      "id": "d4c1a383-276d-4888-b03c-e4caa55816eb",
+      "id": "95429bba-55cf-4509-8181-21ed7b845bd7",
       "name": "Reconcile against SaaS",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
@@ -49,7 +49,7 @@
       }
     },
     {
-      "id": "08af576f-ee42-439f-a15f-3acb0fcdf6d8",
+      "id": "aa799391-66ea-4821-84e6-8f02d68372ac",
       "name": "Count divergences",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
@@ -62,7 +62,7 @@
       }
     },
     {
-      "id": "9556427a-fe8b-465e-acc4-69fcccbd47cb",
+      "id": "f6919917-5da8-4d04-bab1-6d395d9260f1",
       "name": "Any divergence?",
       "type": "n8n-nodes-base.if",
       "typeVersion": 2,
@@ -99,7 +99,7 @@
       }
     },
     {
-      "id": "0adc0317-05f1-4dc3-b653-e68c13a98964",
+      "id": "93a12dc5-441c-4fdf-8803-ac3a901676d4",
       "name": "Divergence alert",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,

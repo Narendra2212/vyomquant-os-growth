@@ -284,6 +284,44 @@ return [{json: {count, text}}];""", r)
     w.api("Retry deferred", "POST", "/commissions/retry-deferred", t)
     w.save("15_commission_retry.json")
 
+    # 16 Background work. The driver for everything the Growth OS expansion added: without this
+    # workflow active, `jobs` rows accumulate in 'queued' forever, no task deadline warning is
+    # ever sent, and no media or publishing stage runs. It is the one workflow whose absence is
+    # silent -- the others fail visibly or notify -- so it is the first to activate after import.
+    #
+    # One workflow for both endpoints rather than two schedules, and in this order, because the
+    # order is load-bearing: the sweep writes notifications, and a notification whose category
+    # has email enabled enqueues a `notification_email` job. Sweeping first means that email
+    # leaves in the same cycle instead of waiting fifteen minutes for the next tick.
+    #
+    # Fifteen minutes is therefore also the precision of a deadline warning: the "24 hours
+    # before" warning lands within fifteen minutes of that mark, not at the second.
+    # `task_deadline_alerts` is keyed on (task, threshold, deadline), so running more often
+    # costs queries and sends nothing twice.
+    #
+    # :05/:20/:35/:50 keeps it clear of every other schedule in this file -- :00 (03 sender,
+    # 06 publisher), :15 (09a-e publishers, 12 launch) and :40 (15 commission retry). On a 2 GB
+    # instance shared with PostgreSQL, Caddy and n8n, two workflows starting in the same minute
+    # is worth avoiding.
+    w = WF("16 Background work (every 15 minutes)")
+    t = w.cron("Every 15 minutes at :05", "5,20,35,50 * * * *")
+    sweep = w.api("Task deadline sweep", "POST", "/tasks/deadline-sweep", t)
+    tick = w.api("Run queued jobs", "POST", "/jobs/run", sweep)
+    # Only speaks when a job has exhausted its retries. A job that failed once is already
+    # scheduled to try again with backoff, and announcing that would be noise; a job in 'failed'
+    # has stopped on its own and needs somebody to look at /admin/jobs. The same reasoning as
+    # workflow 14's gate, for the same reason -- an alert that fires nightly is an alert nobody
+    # reads.
+    gate = w.add("Anything gave up?", "n8n-nodes-base.if",
+                 {"conditions": {"options": {"caseSensitive": True, "typeValidation": "loose"},
+                  "combinator": "and", "conditions": [
+                      {"leftValue": "={{$json.failed}}", "rightValue": 0,
+                       "operator": {"type": "number", "operation": "gt"}}]}}, 2, tick)
+    w.notify("Failed job alert",
+             "`\u26a0\ufe0f ${$json.failed} background job(s) gave up after their retries"
+             "`+`\\n${$env.GROWTH_PUBLIC_URL}/admin/jobs`", (gate, 0))
+    w.save("16_background_work.json")
+
     print("written:", sorted(p.name for p in OUT.glob("*.json")))
 
 

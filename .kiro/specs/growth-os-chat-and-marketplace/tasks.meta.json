@@ -1,0 +1,495 @@
+{
+  "pbtResults": {},
+  "executionHistory": {
+    "1.1 Amendment 1 — add a `reopened` Decision_Kind, amending **R20.11** and the Decision_Kind glossary entry": [
+      {
+        "executionId": "15d29766-1036-4a4f-8ec8-c0f7f44714a9",
+        "chatSessionId": "sess_c5d1d54e-f20c-45d4-9a49-9b0208b74c5e",
+        "timestamp": 1795069534418
+      },
+      {
+        "executionId": "15d29766-1036-4a4f-8ec8-c0f7f44714a9",
+        "chatSessionId": "sess_c5d1d54e-f20c-45d4-9a49-9b0208b74c5e",
+        "timestamp": 1795069729803
+      },
+      {
+        "executionId": "15d29766-1036-4a4f-8ec8-c0f7f44714a9",
+        "chatSessionId": "sess_c5d1d54e-f20c-45d4-9a49-9b0208b74c5e",
+        "timestamp": 1795070632913
+      }
+    ],
+    "1.2 Amendment 2 — narrow **R8.12** so **R8.8**'s video element can play": [
+      {
+        "executionId": "15d29766-1036-4a4f-8ec8-c0f7f44714a9",
+        "chatSessionId": "sess_c5d1d54e-f20c-45d4-9a49-9b0208b74c5e",
+        "timestamp": 1795069536473
+      },
+      {
+        "executionId": "15d29766-1036-4a4f-8ec8-c0f7f44714a9",
+        "chatSessionId": "sess_c5d1d54e-f20c-45d4-9a49-9b0208b74c5e",
+        "timestamp": 1795070652457
+      },
+      {
+        "executionId": "15d29766-1036-4a4f-8ec8-c0f7f44714a9",
+        "chatSessionId": "sess_c5d1d54e-f20c-45d4-9a49-9b0208b74c5e",
+        "timestamp": 1795071481882
+      }
+    ],
+    "1.3 Amendment 3 — re-publishing after attempt exhaustion routes through the `/admin/jobs` retry control, amending the operator path implied by **R26.4**": [
+      {
+        "executionId": "15d29766-1036-4a4f-8ec8-c0f7f44714a9",
+        "chatSessionId": "sess_c5d1d54e-f20c-45d4-9a49-9b0208b74c5e",
+        "timestamp": 1795069538556
+      },
+      {
+        "executionId": "15d29766-1036-4a4f-8ec8-c0f7f44714a9",
+        "chatSessionId": "sess_c5d1d54e-f20c-45d4-9a49-9b0208b74c5e",
+        "timestamp": 1795071494051
+      },
+      {
+        "executionId": "15d29766-1036-4a4f-8ec8-c0f7f44714a9",
+        "chatSessionId": "sess_c5d1d54e-f20c-45d4-9a49-9b0208b74c5e",
+        "timestamp": 1795072377446
+      }
+    ],
+    "2.1 Write `growth_api/app/sql/016_chat.sql`": [
+      {
+        "executionId": "15d29766-1036-4a4f-8ec8-c0f7f44714a9",
+        "chatSessionId": "sess_c5d1d54e-f20c-45d4-9a49-9b0208b74c5e",
+        "timestamp": 1795069539053
+      },
+      {
+        "executionId": "15d29766-1036-4a4f-8ec8-c0f7f44714a9",
+        "chatSessionId": "sess_c5d1d54e-f20c-45d4-9a49-9b0208b74c5e",
+        "timestamp": 1795069733032
+      },
+      {
+        "executionId": "15d29766-1036-4a4f-8ec8-c0f7f44714a9",
+        "chatSessionId": "sess_c5d1d54e-f20c-45d4-9a49-9b0208b74c5e",
+        "timestamp": 1795070635338
+      }
+    ],
+    "2.2 Extend `scripts/check_migrations.py` and verify double application": [
+      {
+        "executionId": "15d29766-1036-4a4f-8ec8-c0f7f44714a9",
+        "chatSessionId": "sess_c5d1d54e-f20c-45d4-9a49-9b0208b74c5e",
+        "timestamp": 1795069539620
+      },
+      {
+        "executionId": "15d29766-1036-4a4f-8ec8-c0f7f44714a9",
+        "chatSessionId": "sess_c5d1d54e-f20c-45d4-9a49-9b0208b74c5e",
+        "timestamp": 1795070653032
+      },
+      {
+        "executionId": "15d29766-1036-4a4f-8ec8-c0f7f44714a9",
+        "chatSessionId": "sess_c5d1d54e-f20c-45d4-9a49-9b0208b74c5e",
+        "timestamp": 1795071483464
+      }
+    ],
+    "3.1 Create `growth_api/app/chat.py` with the permission table and the configuration": [
+      {
+        "executionId": "15d29766-1036-4a4f-8ec8-c0f7f44714a9",
+        "chatSessionId": "sess_c5d1d54e-f20c-45d4-9a49-9b0208b74c5e",
+        "timestamp": 1795069539929
+      },
+      {
+        "executionId": "15d29766-1036-4a4f-8ec8-c0f7f44714a9",
+        "chatSessionId": "sess_c5d1d54e-f20c-45d4-9a49-9b0208b74c5e",
+        "timestamp": 1795071499442
+      },
+      {
+        "executionId": "15d29766-1036-4a4f-8ec8-c0f7f44714a9",
+        "chatSessionId": "sess_c5d1d54e-f20c-45d4-9a49-9b0208b74c5e",
+        "timestamp": 1795072388322
+      }
+    ],
+    "3.2 Implement `capabilities_of`, `check_group_action`, `available_group_actions` and the body-masking pair": [
+      {
+        "executionId": "15d29766-1036-4a4f-8ec8-c0f7f44714a9",
+        "chatSessionId": "sess_c5d1d54e-f20c-45d4-9a49-9b0208b74c5e",
+        "timestamp": 1795069540467
+      },
+      {
+        "executionId": "15d29766-1036-4a4f-8ec8-c0f7f44714a9",
+        "chatSessionId": "sess_c5d1d54e-f20c-45d4-9a49-9b0208b74c5e",
+        "timestamp": 1795072395000
+      },
+      {
+        "executionId": "15d29766-1036-4a4f-8ec8-c0f7f44714a9",
+        "chatSessionId": "sess_c5d1d54e-f20c-45d4-9a49-9b0208b74c5e",
+        "timestamp": 1795073840975
+      }
+    ],
+    "4.1 Implement `membership`, `get_group`, `require_group`, `list_groups` and `oversight_groups`": [
+      {
+        "executionId": "15d29766-1036-4a4f-8ec8-c0f7f44714a9",
+        "chatSessionId": "sess_c5d1d54e-f20c-45d4-9a49-9b0208b74c5e",
+        "timestamp": 1795069541577
+      }
+    ],
+    "4.2 Implement the message, thread, pin and read-position reads": [
+      {
+        "executionId": "15d29766-1036-4a4f-8ec8-c0f7f44714a9",
+        "chatSessionId": "sess_c5d1d54e-f20c-45d4-9a49-9b0208b74c5e",
+        "timestamp": 1795069542968
+      }
+    ],
+    "4.3 Create `tests/test_chat.py` and `tests/chat_strategies.py`, with the read tests": [
+      {
+        "executionId": "15d29766-1036-4a4f-8ec8-c0f7f44714a9",
+        "chatSessionId": "sess_c5d1d54e-f20c-45d4-9a49-9b0208b74c5e",
+        "timestamp": 1795069543515
+      }
+    ],
+    "5.1 Implement `create_group`, `update_group_settings` and the membership writes": [
+      {
+        "executionId": "15d29766-1036-4a4f-8ec8-c0f7f44714a9",
+        "chatSessionId": "sess_c5d1d54e-f20c-45d4-9a49-9b0208b74c5e",
+        "timestamp": 1795069544260
+      }
+    ],
+    "5.2 Implement the role, capability, ownership and status writes": [
+      {
+        "executionId": "15d29766-1036-4a4f-8ec8-c0f7f44714a9",
+        "chatSessionId": "sess_c5d1d54e-f20c-45d4-9a49-9b0208b74c5e",
+        "timestamp": 1795069545801
+      }
+    ],
+    "6.1 Implement `post_message` with attachments and reply references": [
+      {
+        "executionId": "15d29766-1036-4a4f-8ec8-c0f7f44714a9",
+        "chatSessionId": "sess_c5d1d54e-f20c-45d4-9a49-9b0208b74c5e",
+        "timestamp": 1795069546359
+      }
+    ],
+    "6.2 Implement `edit_message`, `delete_message` and `moderate_message`": [
+      {
+        "executionId": "15d29766-1036-4a4f-8ec8-c0f7f44714a9",
+        "chatSessionId": "sess_c5d1d54e-f20c-45d4-9a49-9b0208b74c5e",
+        "timestamp": 1795069546800
+      }
+    ],
+    "6.3 Implement `toggle_reaction`, `set_pin` and `advance_read_position`": [
+      {
+        "executionId": "15d29766-1036-4a4f-8ec8-c0f7f44714a9",
+        "chatSessionId": "sess_c5d1d54e-f20c-45d4-9a49-9b0208b74c5e",
+        "timestamp": 1795069547239
+      }
+    ],
+    "7.1 Implement `LIMITS` and `check_limit`": [
+      {
+        "executionId": "15d29766-1036-4a4f-8ec8-c0f7f44714a9",
+        "chatSessionId": "sess_c5d1d54e-f20c-45d4-9a49-9b0208b74c5e",
+        "timestamp": 1795069547885
+      }
+    ],
+    "8.1 Add the chat read routes": [
+      {
+        "executionId": "15d29766-1036-4a4f-8ec8-c0f7f44714a9",
+        "chatSessionId": "sess_c5d1d54e-f20c-45d4-9a49-9b0208b74c5e",
+        "timestamp": 1795069548457
+      }
+    ],
+    "8.2 Add `GET /admin/chat/{id}/updates` — the two-statement poll": [
+      {
+        "executionId": "15d29766-1036-4a4f-8ec8-c0f7f44714a9",
+        "chatSessionId": "sess_c5d1d54e-f20c-45d4-9a49-9b0208b74c5e",
+        "timestamp": 1795069549102
+      }
+    ],
+    "8.3 Add the attachment route — **amendment 2 (task 1.2) is applied here**": [
+      {
+        "executionId": "15d29766-1036-4a4f-8ec8-c0f7f44714a9",
+        "chatSessionId": "sess_c5d1d54e-f20c-45d4-9a49-9b0208b74c5e",
+        "timestamp": 1795069550157
+      }
+    ],
+    "8.4 Add the chat write routes": [
+      {
+        "executionId": "15d29766-1036-4a4f-8ec8-c0f7f44714a9",
+        "chatSessionId": "sess_c5d1d54e-f20c-45d4-9a49-9b0208b74c5e",
+        "timestamp": 1795069551838
+      }
+    ],
+    "8.5 Add the chat renderers and the inline update script": [
+      {
+        "executionId": "15d29766-1036-4a4f-8ec8-c0f7f44714a9",
+        "chatSessionId": "sess_c5d1d54e-f20c-45d4-9a49-9b0208b74c5e",
+        "timestamp": 1795069552909
+      }
+    ],
+    "9.1 Implement `search_messages` and the search route": [
+      {
+        "executionId": "15d29766-1036-4a4f-8ec8-c0f7f44714a9",
+        "chatSessionId": "sess_c5d1d54e-f20c-45d4-9a49-9b0208b74c5e",
+        "timestamp": 1795069553645
+      }
+    ],
+    "10.1 Implement the six chat notification kinds": [
+      {
+        "executionId": "15d29766-1036-4a4f-8ec8-c0f7f44714a9",
+        "chatSessionId": "sess_c5d1d54e-f20c-45d4-9a49-9b0208b74c5e",
+        "timestamp": 1795069554812
+      }
+    ],
+    "10.2 Implement `retention_sweep_job`, `activity_digest_job` and `seed_chat_jobs`": [
+      {
+        "executionId": "15d29766-1036-4a4f-8ec8-c0f7f44714a9",
+        "chatSessionId": "sess_c5d1d54e-f20c-45d4-9a49-9b0208b74c5e",
+        "timestamp": 1795069555426
+      }
+    ],
+    "11.1 Include `chat.router` in `growth_api/app/main.py`": [
+      {
+        "executionId": "15d29766-1036-4a4f-8ec8-c0f7f44714a9",
+        "chatSessionId": "sess_c5d1d54e-f20c-45d4-9a49-9b0208b74c5e",
+        "timestamp": 1795069555975
+      }
+    ],
+    "11.2 Add `\"chat\"` to `jobs._HANDLER_MODULES`": [
+      {
+        "executionId": "15d29766-1036-4a4f-8ec8-c0f7f44714a9",
+        "chatSessionId": "sess_c5d1d54e-f20c-45d4-9a49-9b0208b74c5e",
+        "timestamp": 1795069556524
+      }
+    ],
+    "11.3 Add the chat `nav.PageEntry` and generalise the badge map": [
+      {
+        "executionId": "15d29766-1036-4a4f-8ec8-c0f7f44714a9",
+        "chatSessionId": "sess_c5d1d54e-f20c-45d4-9a49-9b0208b74c5e",
+        "timestamp": 1795069557078
+      }
+    ],
+    "11.4 Add the chat configuration variables to `.env.example`": [
+      {
+        "executionId": "15d29766-1036-4a4f-8ec8-c0f7f44714a9",
+        "chatSessionId": "sess_c5d1d54e-f20c-45d4-9a49-9b0208b74c5e",
+        "timestamp": 1795069557630
+      }
+    ],
+    "12. Checkpoint — chat is complete": [
+      {
+        "executionId": "15d29766-1036-4a4f-8ec8-c0f7f44714a9",
+        "chatSessionId": "sess_c5d1d54e-f20c-45d4-9a49-9b0208b74c5e",
+        "timestamp": 1795069558374
+      }
+    ],
+    "13.1 Write `growth_api/app/sql/017_marketplace.sql`": [
+      {
+        "executionId": "15d29766-1036-4a4f-8ec8-c0f7f44714a9",
+        "chatSessionId": "sess_c5d1d54e-f20c-45d4-9a49-9b0208b74c5e",
+        "timestamp": 1795069558996
+      }
+    ],
+    "13.2 Extend `scripts/check_migrations.py` and verify double application": [
+      {
+        "executionId": "15d29766-1036-4a4f-8ec8-c0f7f44714a9",
+        "chatSessionId": "sess_c5d1d54e-f20c-45d4-9a49-9b0208b74c5e",
+        "timestamp": 1795069560382
+      }
+    ],
+    "14.1 Create `growth_api/app/marketplace.py` with `STATUSES`, `DECISION_KINDS` and `ACTIONS`": [
+      {
+        "executionId": "15d29766-1036-4a4f-8ec8-c0f7f44714a9",
+        "chatSessionId": "sess_c5d1d54e-f20c-45d4-9a49-9b0208b74c5e",
+        "timestamp": 1795069562700
+      }
+    ],
+    "14.2 Implement `check_action`, `available_actions` and `second_reviewer_available`": [
+      {
+        "executionId": "15d29766-1036-4a4f-8ec8-c0f7f44714a9",
+        "chatSessionId": "sess_c5d1d54e-f20c-45d4-9a49-9b0208b74c5e",
+        "timestamp": 1795069564618
+      }
+    ],
+    "15.1 Implement `canonicalise`, `reviewable_content` and `fingerprint`": [
+      {
+        "executionId": "15d29766-1036-4a4f-8ec8-c0f7f44714a9",
+        "chatSessionId": "sess_c5d1d54e-f20c-45d4-9a49-9b0208b74c5e",
+        "timestamp": 1795069566180
+      }
+    ],
+    "16.1 Implement `create_listing`, `validate_fields` and `set_reviewable_fields`": [
+      {
+        "executionId": "15d29766-1036-4a4f-8ec8-c0f7f44714a9",
+        "chatSessionId": "sess_c5d1d54e-f20c-45d4-9a49-9b0208b74c5e",
+        "timestamp": 1795069567091
+      }
+    ],
+    "16.2 Implement the supporting document surface": [
+      {
+        "executionId": "15d29766-1036-4a4f-8ec8-c0f7f44714a9",
+        "chatSessionId": "sess_c5d1d54e-f20c-45d4-9a49-9b0208b74c5e",
+        "timestamp": 1795069568465
+      }
+    ],
+    "16.3 Implement the performance and backtesting figure surface": [
+      {
+        "executionId": "15d29766-1036-4a4f-8ec8-c0f7f44714a9",
+        "chatSessionId": "sess_c5d1d54e-f20c-45d4-9a49-9b0208b74c5e",
+        "timestamp": 1795069570562
+      }
+    ],
+    "16.4 Create `tests/test_marketplace.py` and `tests/marketplace_strategies.py`": [
+      {
+        "executionId": "15d29766-1036-4a4f-8ec8-c0f7f44714a9",
+        "chatSessionId": "sess_c5d1d54e-f20c-45d4-9a49-9b0208b74c5e",
+        "timestamp": 1795069572368
+      }
+    ],
+    "17.1 Implement `run_compliance` and `compliance_is_current`": [
+      {
+        "executionId": "15d29766-1036-4a4f-8ec8-c0f7f44714a9",
+        "chatSessionId": "sess_c5d1d54e-f20c-45d4-9a49-9b0208b74c5e",
+        "timestamp": 1795069577515
+      }
+    ],
+    "18.1 Implement `perform`": [
+      {
+        "executionId": "15d29766-1036-4a4f-8ec8-c0f7f44714a9",
+        "chatSessionId": "sess_c5d1d54e-f20c-45d4-9a49-9b0208b74c5e",
+        "timestamp": 1795069577820
+      }
+    ],
+    "18.2 Implement bulk decisions and the history reads": [
+      {
+        "executionId": "15d29766-1036-4a4f-8ec8-c0f7f44714a9",
+        "chatSessionId": "sess_c5d1d54e-f20c-45d4-9a49-9b0208b74c5e",
+        "timestamp": 1795069578640
+      }
+    ],
+    "19.1 Implement the registry, the payload and the dispatcher": [
+      {
+        "executionId": "15d29766-1036-4a4f-8ec8-c0f7f44714a9",
+        "chatSessionId": "sess_c5d1d54e-f20c-45d4-9a49-9b0208b74c5e",
+        "timestamp": 1795069581631
+      }
+    ],
+    "19.2 Implement `publish_job` and `withdraw_job` on the retry-versus-refusal line": [
+      {
+        "executionId": "15d29766-1036-4a4f-8ec8-c0f7f44714a9",
+        "chatSessionId": "sess_c5d1d54e-f20c-45d4-9a49-9b0208b74c5e",
+        "timestamp": 1795069585288
+      }
+    ],
+    "19.3 Implement `publication_state` — **amendment 3 (task 1.3) is applied here**": [
+      {
+        "executionId": "15d29766-1036-4a4f-8ec8-c0f7f44714a9",
+        "chatSessionId": "sess_c5d1d54e-f20c-45d4-9a49-9b0208b74c5e",
+        "timestamp": 1795069596106
+      }
+    ],
+    "20.1 Add the creator routes and the single action route": [
+      {
+        "executionId": "15d29766-1036-4a4f-8ec8-c0f7f44714a9",
+        "chatSessionId": "sess_c5d1d54e-f20c-45d4-9a49-9b0208b74c5e",
+        "timestamp": 1795069598956
+      }
+    ],
+    "20.2 Add the review queue, the review screen and the bulk route": [
+      {
+        "executionId": "15d29766-1036-4a4f-8ec8-c0f7f44714a9",
+        "chatSessionId": "sess_c5d1d54e-f20c-45d4-9a49-9b0208b74c5e",
+        "timestamp": 1795069607445
+      }
+    ],
+    "20.3 Add the marketplace renderers — **amendment 3 (task 1.3) is rendered here**": [
+      {
+        "executionId": "15d29766-1036-4a4f-8ec8-c0f7f44714a9",
+        "chatSessionId": "sess_c5d1d54e-f20c-45d4-9a49-9b0208b74c5e",
+        "timestamp": 1795069609447
+      }
+    ],
+    "21.1 Implement the marketplace notifications and audit rows": [
+      {
+        "executionId": "15d29766-1036-4a4f-8ec8-c0f7f44714a9",
+        "chatSessionId": "sess_c5d1d54e-f20c-45d4-9a49-9b0208b74c5e",
+        "timestamp": 1795069612122
+      }
+    ],
+    "22.1 Include `marketplace.router` in `growth_api/app/main.py`": [
+      {
+        "executionId": "15d29766-1036-4a4f-8ec8-c0f7f44714a9",
+        "chatSessionId": "sess_c5d1d54e-f20c-45d4-9a49-9b0208b74c5e",
+        "timestamp": 1795069614920
+      }
+    ],
+    "22.2 Add `\"marketplace\"` to `jobs._HANDLER_MODULES`": [
+      {
+        "executionId": "15d29766-1036-4a4f-8ec8-c0f7f44714a9",
+        "chatSessionId": "sess_c5d1d54e-f20c-45d4-9a49-9b0208b74c5e",
+        "timestamp": 1795069616279
+      }
+    ],
+    "22.3 Add the two marketplace `nav.PageEntry` records and the review badge": [
+      {
+        "executionId": "15d29766-1036-4a4f-8ec8-c0f7f44714a9",
+        "chatSessionId": "sess_c5d1d54e-f20c-45d4-9a49-9b0208b74c5e",
+        "timestamp": 1795069618740
+      }
+    ],
+    "22.4 Add the credential names to `safe.py` and the variables to `.env.example`": [
+      {
+        "executionId": "15d29766-1036-4a4f-8ec8-c0f7f44714a9",
+        "chatSessionId": "sess_c5d1d54e-f20c-45d4-9a49-9b0208b74c5e",
+        "timestamp": 1795069620793
+      }
+    ],
+    "23. Checkpoint — the marketplace is complete": [
+      {
+        "executionId": "15d29766-1036-4a4f-8ec8-c0f7f44714a9",
+        "chatSessionId": "sess_c5d1d54e-f20c-45d4-9a49-9b0208b74c5e",
+        "timestamp": 1795069621643
+      }
+    ],
+    "25.1 Update the implementation status matrix": [
+      {
+        "executionId": "15d29766-1036-4a4f-8ec8-c0f7f44714a9",
+        "chatSessionId": "sess_c5d1d54e-f20c-45d4-9a49-9b0208b74c5e",
+        "timestamp": 1795069624536
+      }
+    ],
+    "25.2 Update the \"Next increment, in order\" section": [
+      {
+        "executionId": "15d29766-1036-4a4f-8ec8-c0f7f44714a9",
+        "chatSessionId": "sess_c5d1d54e-f20c-45d4-9a49-9b0208b74c5e",
+        "timestamp": 1795069626198
+      }
+    ],
+    "25.3 Update the known-limitations list": [
+      {
+        "executionId": "15d29766-1036-4a4f-8ec8-c0f7f44714a9",
+        "chatSessionId": "sess_c5d1d54e-f20c-45d4-9a49-9b0208b74c5e",
+        "timestamp": 1795069628878
+      }
+    ],
+    "26. Final checkpoint": [
+      {
+        "executionId": "15d29766-1036-4a4f-8ec8-c0f7f44714a9",
+        "chatSessionId": "sess_c5d1d54e-f20c-45d4-9a49-9b0208b74c5e",
+        "timestamp": 1795069632205
+      }
+    ],
+    "2. Add the chat schema as `016_chat.sql`": [
+      {
+        "executionId": "15d29766-1036-4a4f-8ec8-c0f7f44714a9",
+        "chatSessionId": "sess_c5d1d54e-f20c-45d4-9a49-9b0208b74c5e",
+        "timestamp": 1795071484796
+      }
+    ],
+    "1. Carry the three requirement amendments the design surfaced": [
+      {
+        "executionId": "15d29766-1036-4a4f-8ec8-c0f7f44714a9",
+        "chatSessionId": "sess_c5d1d54e-f20c-45d4-9a49-9b0208b74c5e",
+        "timestamp": 1795072386718
+      }
+    ],
+    "3. Build the chat rule core as pure functions": [
+      {
+        "executionId": "15d29766-1036-4a4f-8ec8-c0f7f44714a9",
+        "chatSessionId": "sess_c5d1d54e-f20c-45d4-9a49-9b0208b74c5e",
+        "timestamp": 1795073845526
+      }
+    ]
+  }
+}

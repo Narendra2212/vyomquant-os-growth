@@ -19,8 +19,9 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
 from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse
 from pydantic import BaseModel
 
-from . import (affiliates, compliance, dashboard, ingest, integrations, launch, llm, mailer,
-               portal, products, readiness, referrals, studio, team)
+from . import (affiliates, compliance, dashboard, ingest, integrations, jobs, launch, llm,
+               mailer, media, notify, portal, products, publishing, readiness, referrals,
+               studio, tasks, team)
 from .auth import audit, bootstrap_owner, current_user
 from .ui import admin_page
 from .common import (APP_URL, AUTO_APPROVE_ACTIVATION, DAILY_SEND_CAP, EVENT_SECRET,
@@ -36,6 +37,10 @@ async def lifespan(_app):
     logging.getLogger().addFilter(RedactingFilter())
     migrate.run()
     bootstrap_owner()
+    # Populate jobs.HANDLERS at start rather than on the first tick, so an import error in a
+    # handler module appears in the startup log where a deploy is being watched, instead of
+    # fifteen minutes later inside whichever n8n run happened to call POST /jobs/run.
+    jobs.register_handlers()
     yield
 
 
@@ -61,6 +66,11 @@ app.include_router(readiness.router)
 app.include_router(products.router)
 app.include_router(studio.router)
 app.include_router(team.router)
+app.include_router(notify.router)
+app.include_router(jobs.router)
+app.include_router(tasks.router)
+app.include_router(media.router)
+app.include_router(publishing.router)
 
 JOIN_URL = f"{affiliates.PUBLIC_URL}/join"
 

@@ -3,7 +3,7 @@
   "name": "02 Outreach drafts (weekdays)",
   "nodes": [
     {
-      "id": "b18564e7-da2a-4447-9c47-ded780d2363e",
+      "id": "394ee70b-9be8-48ac-aeb3-a2375b7c8e35",
       "name": "Weekdays 10:00",
       "type": "n8n-nodes-base.scheduleTrigger",
       "typeVersion": 1.2,
@@ -23,7 +23,7 @@
       }
     },
     {
-      "id": "0bef225e-eeeb-46fd-893d-c703b7052d7a",
+      "id": "fe23f4c5-72ac-4a7b-a909-6d7ef9e70365",
       "name": "Draft due outreach + follow-ups",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
@@ -58,7 +58,7 @@
       }
     },
     {
-      "id": "636ce1ef-e8fa-4584-9869-15360a6c4c61",
+      "id": "92a524b4-f569-4e28-a58a-152bb085e796",
       "name": "Approval ping",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,

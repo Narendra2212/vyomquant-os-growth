@@ -3,7 +3,7 @@
   "name": "11 Creator program nudges (daily)",
   "nodes": [
     {
-      "id": "ec364a6b-d684-4f75-a74e-2ffe85416a8b",
+      "id": "aa2441db-132f-4011-8fe9-fcd6ed83be0e",
       "name": "Daily 12:00",
       "type": "n8n-nodes-base.scheduleTrigger",
       "typeVersion": 1.2,
@@ -23,7 +23,7 @@
       }
     },
     {
-      "id": "19cb162e-1a53-4cc4-bc11-91cca4d57072",
+      "id": "a8798034-3517-468c-9052-005d5f0c662d",
       "name": "Contract reminders + content ideas",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,

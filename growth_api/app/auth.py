@@ -19,10 +19,18 @@ from fastapi import HTTPException, Request
 
 from .db import one, q
 
-ROLE_RANK = {"viewer": 1, "editor": 2, "admin": 3, "owner": 4}
+#: Ascending rank. Insertion order is load-bearing: team.py renders the role picker from
+#: `list(ROLE_RANK)[::-1]`, so a role added out of order would appear out of order there.
+#:
+#: The numbers themselves are not load-bearing -- every comparison in the codebase is relative
+#: (`rank(a) >= rank(b)`), which is what made inserting 'manager' between editor and admin a
+#: renumbering rather than a migration. The `users_role_check` constraint is widened in
+#: `012_org_jobs_notifications.sql`; 004 declared it and 004 is SHA-pinned.
+ROLE_RANK = {"viewer": 1, "editor": 2, "manager": 3, "admin": 4, "owner": 5}
 ROLE_HELP = {
     "owner": "Everything, including team management",
     "admin": "Everything except team management: creators, payouts, approvals, content",
+    "manager": "Assigns and approves team tasks; content studio and approvals",
     "editor": "Content studio, approvals, manual posting, launch tracker",
     "viewer": "Dashboard and read-only pages",
 }
@@ -141,7 +149,9 @@ def session_user(request: Request):
     token = request.cookies.get(SESSION_COOKIE)
     if not token:
         return None
-    return one("""SELECT u.id, u.email, u.name, u.role FROM sessions s JOIN users u ON u.id=s.user_id
+    # org_id rides along on the session lookup so orgs.require_org() needs no second query:
+    # every new-module page would otherwise pay a round trip to learn its own tenant.
+    return one("""SELECT u.id, u.email, u.name, u.role, u.org_id FROM sessions s JOIN users u ON u.id=s.user_id
                   WHERE s.token_hash=%s AND s.expires_at > now() AND u.active""", (_h(token),))
 
 

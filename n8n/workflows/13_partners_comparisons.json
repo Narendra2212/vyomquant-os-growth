@@ -3,7 +3,7 @@
   "name": "13 Partners + comparison pages (weekly)",
   "nodes": [
     {
-      "id": "41e00bb7-fa84-4118-8bf1-640b050c8596",
+      "id": "76d1fcc3-b4a6-4274-950e-04d05f11a7aa",
       "name": "Tuesday 10:30",
       "type": "n8n-nodes-base.scheduleTrigger",
       "typeVersion": 1.2,
@@ -23,7 +23,7 @@
       }
     },
     {
-      "id": "23cd8f78-ffe7-4e1e-bd01-58da4e2ce0d7",
+      "id": "e8dcddcb-a26e-49a2-b7e4-2b308f0f2f90",
       "name": "Draft partner pitches",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
@@ -58,7 +58,7 @@
       }
     },
     {
-      "id": "5c76db42-846e-4854-ba5e-27d6b65f669d",
+      "id": "4bee9f39-018a-44da-a50d-93f48c3ad753",
       "name": "Draft next comparison page",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,

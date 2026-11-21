@@ -3,7 +3,7 @@
   "name": "15 Deferred commission retry (hourly)",
   "nodes": [
     {
-      "id": "f8fdcd4e-7be1-49fd-a642-f893fc7dfd97",
+      "id": "47bdab3e-726c-405a-b390-714aad0a3e9c",
       "name": "Hourly at :40",
       "type": "n8n-nodes-base.scheduleTrigger",
       "typeVersion": 1.2,
@@ -23,7 +23,7 @@
       }
     },
     {
-      "id": "7c1f2952-866b-460d-b526-57f760044fa3",
+      "id": "1fa62ddc-7956-48a8-abaf-b8eb1b9a7da8",
       "name": "Retry deferred",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,

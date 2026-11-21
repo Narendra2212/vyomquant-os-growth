@@ -3,7 +3,7 @@
   "name": "09a Publish approved posts: X",
   "nodes": [
     {
-      "id": "5b895e15-1824-4d9e-a976-132c657ed0a8",
+      "id": "8f455572-1918-4eb1-babd-6dae47a415b0",
       "name": "Every 2 hours 9-21",
       "type": "n8n-nodes-base.scheduleTrigger",
       "typeVersion": 1.2,
@@ -23,7 +23,7 @@
       }
     },
     {
-      "id": "2ef91f32-c278-4cc7-8640-f920c003430f",
+      "id": "9940e77c-8f75-495d-8fb9-667c8d18eedf",
       "name": "Get approved posts",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
@@ -58,7 +58,7 @@
       }
     },
     {
-      "id": "f5c982f1-f694-425c-823b-601411fff439",
+      "id": "806d1d99-566f-4f6e-b1e6-f055bdba8e50",
       "name": "Has post?",
       "type": "n8n-nodes-base.if",
       "typeVersion": 2,
@@ -88,7 +88,7 @@
       }
     },
     {
-      "id": "96e63269-d32d-46c4-b565-872b3e471532",
+      "id": "c752a610-2982-4ca4-b92d-f5ba333175ee",
       "name": "Post to X",
       "type": "n8n-nodes-base.twitter",
       "typeVersion": 2,
@@ -102,7 +102,7 @@
       }
     },
     {
-      "id": "ecac277b-c26b-4fd4-9287-661c06dd17bf",
+      "id": "30001ba5-a7e8-4d84-b17d-e760aa5a569f",
       "name": "Mark published",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,

@@ -3,7 +3,7 @@
   "name": "07 Inbound replies (IMAP)",
   "nodes": [
     {
-      "id": "7ed28be4-346d-48c1-8faa-4c2946057f25",
+      "id": "beb62242-c9ae-4523-888a-9d43830345bc",
       "name": "New email in outreach inbox",
       "type": "n8n-nodes-base.emailReadImap",
       "typeVersion": 2,
@@ -18,7 +18,7 @@
       }
     },
     {
-      "id": "492c0822-1bfa-4681-b521-707c65d1fc84",
+      "id": "22f0056a-b55d-486f-bad1-9fd04fe31471",
       "name": "Classify + update CRM",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
@@ -47,7 +47,7 @@
       }
     },
     {
-      "id": "9a06d2f5-4ebe-4ec7-b660-9479b9447497",
+      "id": "7efc5883-fd02-42bd-9319-f918425a19e0",
       "name": "Interested or question?",
       "type": "n8n-nodes-base.if",
       "typeVersion": 2,
@@ -84,7 +84,7 @@
       }
     },
     {
-      "id": "67640305-2bf6-44e8-86f5-f8df670f3329",
+      "id": "c9b055ee-9ca7-4ba8-a1c2-4b88b0b3cf90",
       "name": "Hot lead alert",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,

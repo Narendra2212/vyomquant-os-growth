@@ -3,7 +3,7 @@
   "name": "05 Content engine (Mon/Wed/Fri)",
   "nodes": [
     {
-      "id": "fb2ea847-53f8-4b2a-b714-9a77baa58977",
+      "id": "a5ab2aeb-ed72-47a3-b1f6-9983a26fd61a",
       "name": "Mon/Wed/Fri 08:00",
       "type": "n8n-nodes-base.scheduleTrigger",
       "typeVersion": 1.2,
@@ -23,7 +23,7 @@
       }
     },
     {
-      "id": "d0f502e9-7fc9-4831-9fb7-7536ab6f0f12",
+      "id": "7d3075d3-e6b0-47f7-9063-9970ff1b66c8",
       "name": "Pick topic",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
@@ -36,7 +36,7 @@
       }
     },
     {
-      "id": "e908f699-1bd9-4430-8c12-3492864c5ab8",
+      "id": "5d21ec38-4229-44cd-a675-f07c9644ba15",
       "name": "Draft posts",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
@@ -65,7 +65,7 @@
       }
     },
     {
-      "id": "04a6d116-7efa-450c-854d-a333afb60ff4",
+      "id": "3ea2c7e0-6e89-415f-b071-5c6cca90e1e2",
       "name": "Approval ping",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
