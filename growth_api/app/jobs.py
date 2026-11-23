@@ -80,7 +80,7 @@ def handler(kind: str):
 #: Modules that register handlers with `@handler`. Imported for the side effect, by name rather
 #: than by a package scan: a scan would import whatever happened to be in the directory, and the
 #: failure mode of a typo here is a missing handler, which `run_one` reports loudly.
-_HANDLER_MODULES = ("notify", "tasks", "media", "publishing", "video")
+_HANDLER_MODULES = ("notify", "tasks", "media", "publishing", "video", "crmsync")
 
 
 def register_handlers() -> None:
