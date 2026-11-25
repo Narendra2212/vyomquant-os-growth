@@ -509,6 +509,28 @@ async def product_event(request: Request, response: Response, x_signature: str =
     return body
 
 
+#: When a `last_active` row says the user was last active (R21.6), as a SQL expression over a
+#: `product_events` row aliased `a`.
+#:
+#: `props.last_active_at` is **accepted and never validated**: R21.5 and R21.6 say Event_Ingest
+#: shall accept those timestamps, and `ingest.REQUIRED_PROPS` deliberately does not list them, so
+#: the column can hold any JSON string a bridge sent -- including `"yesterday"`. A bare
+#: `(a.props->>'last_active_at')::timestamptz` would raise *invalid input syntax* on such a row,
+#: and because `/activation/run` loops over every nudge in one request, one malformed value would
+#: take down all four audiences rather than just this one. The regex guard is what keeps a bad
+#: value a skipped row instead of a failed job; `CASE` is what keeps the cast from being evaluated
+#: for a row the guard rejected.
+#:
+#: The fallbacks are ordered by how directly each knows the answer: the SaaS-supplied timestamp,
+#: then `source_ts` -- the row-change time the digest is taken over, which for a `last_active`
+#: row *is* when activity was observed -- and finally `occurred_at`, when Growth_OS recorded the
+#: delivery. A `last_active` row always yields some time, so a guard failure costs precision and
+#: never silently drops the user out of the audience.
+LAST_ACTIVE_AT = """COALESCE(
+        CASE WHEN a.props->>'last_active_at' ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}'
+             THEN (a.props->>'last_active_at')::timestamptz END,
+        a.source_ts, a.occurred_at)"""
+
 NUDGE_SQL = {
     "no_backtest": """SELECT DISTINCT s.user_email FROM product_events s WHERE s.event='signed_up'
         AND s.occurred_at < now()-interval '24 hours' AND s.occurred_at > now()-interval '14 days'
@@ -519,20 +541,39 @@ NUDGE_SQL = {
     "paper_7d": """SELECT DISTINCT s.user_email FROM product_events s WHERE s.event='paper_deployed'
         AND s.occurred_at < now()-interval '7 days'
         AND NOT EXISTS (SELECT 1 FROM product_events b WHERE b.user_email=s.user_email AND b.event='subscribed')""",
+    # R21.6: churn is decided by the last-active timestamp, not by the absence of other events.
+    # The old test -- "no event other than `subscribed` in ten days" -- called a paying, happy
+    # user idle because nothing else happened to be recorded for them, and called a user active
+    # because an unrelated event arrived. `last_active` now carries the fact directly, so the
+    # query reads it and a user with no `last_active` row is **not** nudged: absent telemetry is
+    # not evidence of churn, and the failure that matters here is mailing a healthy subscriber.
     "churn_risk": """SELECT DISTINCT s.user_email FROM product_events s WHERE s.event='subscribed'
-        AND NOT EXISTS (SELECT 1 FROM product_events b WHERE b.user_email=s.user_email
-                        AND b.event<>'subscribed' AND b.occurred_at > now()-interval '10 days')
-        AND NOT EXISTS (SELECT 1 FROM product_events x WHERE x.user_email=s.user_email AND x.event='cancelled')""",
+        AND NOT EXISTS (SELECT 1 FROM product_events x WHERE x.user_email=s.user_email AND x.event='cancelled')
+        AND EXISTS (SELECT 1 FROM product_events a WHERE a.user_email=s.user_email AND a.event='last_active')
+        AND NOT EXISTS (SELECT 1 FROM product_events a WHERE a.user_email=s.user_email
+                        AND a.event='last_active' AND """ + LAST_ACTIVE_AT + """ > now()-interval '10 days')""",
 }
+
+
+def nudge_audience(nudge: str, limit: int = 50) -> list[dict]:
+    """Who one nudge is due for: the audience query, minus the suppressed and the already-sent.
+
+    A named function rather than an expression inside the loop, so that a test can assert the
+    audience a nudge actually selects. The composition is the part worth testing -- the `%s`
+    placeholders, and the braces a quantifier in `LAST_ACTIVE_AT` puts inside an f-string -- and a
+    test that rebuilt the query itself would assert its own copy rather than this one.
+    """
+    return q(f"""{NUDGE_SQL[nudge]} AND s.user_email NOT IN (SELECT email FROM suppression)
+             AND NOT EXISTS (SELECT 1 FROM nudges_sent n
+                             WHERE n.user_email=s.user_email AND n.nudge=%s)
+             LIMIT %s""", (nudge, limit))
 
 
 @app.post("/activation/run", dependencies=[Depends(require_key)])
 def run_activation(max_per_nudge: int = 50):
     created = {}
-    for nudge, sql in NUDGE_SQL.items():
-        users = q(f"""{sql} AND s.user_email NOT IN (SELECT email FROM suppression)
-                  AND NOT EXISTS (SELECT 1 FROM nudges_sent n WHERE n.user_email=s.user_email AND n.nudge=%s)
-                  LIMIT %s""", (nudge, max_per_nudge))
+    for nudge in NUDGE_SQL:
+        users = nudge_audience(nudge, max_per_nudge)
         if not users:
             continue
         # One LLM call per nudge type; personalise only with the safe greeting.
