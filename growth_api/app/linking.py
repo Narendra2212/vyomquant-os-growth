@@ -14,8 +14,24 @@ import os
 from decimal import Decimal
 from typing import Literal
 
-from . import ingest
+from fastapi import APIRouter, Depends, Form, HTTPException, Request
+from fastapi.responses import HTMLResponse, RedirectResponse
+
+from . import ingest, tokens
+from .affiliates import _h
+from .auth import client_ip, current_user
+from .common import require_admin
 from .db import one, q
+from .money import Money, display
+from .ui import admin_page, esc
+
+router = APIRouter()
+
+#: Settlement_Currency for the provisional totals on the queue page (R6.7). Read from the
+#: environment for the reason `portal.py` gives: the amounts summed here come from
+#: `commissions.amount_minor`, and `UNMATCHED_SQL` groups by referrer rather than by currency, so
+#: there is no per-row currency to render. Configuration is the only honest label.
+SETTLEMENT = os.getenv("PAYOUT_SETTLEMENT_CURRENCY", "INR").strip().upper() or "INR"
 
 Classification = Literal["creator_referrer", "user_referrer"]
 CREATOR: Classification = "creator_referrer"
@@ -230,4 +246,95 @@ def _recompute_provisional(affiliate_id, account_id) -> int:
 def unmatched() -> list[dict]:
     """Referrers with no confirmed link, and what an admin needs to decide (R9.7)."""
     return q(UNMATCHED_SQL)
+
+
+# ---------------- Unmatched_Queue surface (task 9.2; R9.1, R9.3, R9.7, R9.8, R9.9) ----------------
+
+@router.get("/admin/unmatched", response_class=HTMLResponse,
+            dependencies=[Depends(require_admin)])
+def unmatched_page():
+    """R9.7, R9.9. One row per unconfirmed referrer, and what the decision rests on.
+
+    `confirm_token` is deliberately not rendered. It is a live Creator_Token -- the same value
+    that opens `/p/{token}` -- and this page is the one place an admin would see it written
+    down. The columns here are the five R9.7 names and nothing else.
+    """
+    rows = unmatched()
+    body = []
+    for r in rows:
+        proposed = r.get("proposed_affiliate_id")
+        proposal = ("affiliate #" + esc(proposed) if proposed is not None
+                    else "<span class=muted>none</span>")
+        # The proposal pre-fills the field and never submits on its own: R9.2 is explicit that an
+        # email match classifies nobody, so a human still presses the button.
+        body.append(
+            "<tr><td><code>" + esc(r["account_id"]) + "</code></td>"
+            "<td><code>" + esc(r["code"]) + "</code></td>"
+            "<td>" + esc(r["referred_accounts"]) + "</td>"
+            "<td>" + esc(display(Money(int(r["provisional_minor"] or 0), SETTLEMENT))) + "</td>"
+            "<td>" + proposal + "</td>"
+            "<td><form method=post action='/admin/unmatched/confirm'>"
+            "<input type=hidden name=account_id value='" + esc(r["account_id"]) + "'>"
+            "<input name=affiliate_id type=number min=1 required placeholder='affiliate id'"
+            " value='" + (esc(proposed) if proposed is not None else "") + "'>"
+            " <button>Confirm link</button></form></td></tr>")
+    table = ("<table><tr><th>Referrer account</th><th>Code</th><th>Referred</th>"
+             "<th>Provisional</th><th>Proposed link</th><th></th></tr>"
+             + ("".join(body) or "<tr><td colspan=6 class=muted>"
+                                 "Nothing waiting: every referrer with a relationship has a "
+                                 "confirmed link.</td></tr>")
+             + "</table>")
+    note = ("<p class=muted>While a referrer sits here, commissions are created at the "
+            "user-referrer rate and marked provisional. Confirming a link recomputes each one "
+            "at the creator rate and writes one rate-correction adjustment per commission, so a "
+            "statement that has already been settled is never rewritten.</p>")
+    return admin_page("Unmatched referrers",
+                      "<div class=card><b>Unmatched referrers</b>" + note + table + "</div>",
+                      active="/admin/unmatched")
+
+
+@router.post("/admin/unmatched/confirm", dependencies=[Depends(require_admin)])
+def confirm_from_queue(account_id: str = Form(...), affiliate_id: int = Form(...)):
+    """R9.1, R9.8. The admin half of confirmation; the actor is recorded, not inferred.
+
+    The acting user comes from `current_user()` -- the contextvar `require_role` sets -- rather
+    than from a second `Depends(require_admin)` parameter. Both forms work, and the first draft
+    had both; mutation testing then showed that deleting the route's `dependencies=[...]` failed
+    no test, because the parameter was still enforcing the role. Two enforcement points mean
+    neither one is load bearing and removing either is invisible. With one, deleting it turns
+    every role test on this route red.
+    """
+    recomputed = confirm_link(affiliate_id, account_id, actor=current_user())
+    return RedirectResponse("/admin/unmatched?recomputed=" + str(recomputed), status_code=303)
+
+
+@router.post("/p/{token}/confirm-link", dependencies=[])
+def confirm_from_portal(token: str, request: Request):
+    """R9.3, R9.8. The creator half: the Creator_Token is the whole authorisation.
+
+    **The account is read from the creator's own proposal, never from the request.** A form field
+    naming the account would let any token holder confirm a link to any SaaS account -- and
+    confirmation moves money, because it recomputes every provisional commission for that
+    referrer at the creator rate. So the only thing this route will confirm is a `proposed` row
+    that already names this affiliate.
+
+    No proposal is a 404 rather than a 400, matching `portal.py`: a creator with nothing to
+    confirm and a token that does not resolve are indistinguishable from outside, so neither
+    tells a prober which it was.
+
+    The token used, the timestamp and a hash of the source address are all recorded by
+    `confirm_link` (R9.8). The address is hashed with `affiliates._h`, the helper the contract
+    acceptance route already uses for exactly this, and read through `auth.client_ip` so that the
+    value behind Caddy is the creator's address rather than the proxy's.
+    """
+    affiliate = tokens.resolve(token)
+    if affiliate is None:
+        raise HTTPException(404)
+    proposal = one("SELECT account_id FROM link_registry WHERE affiliate_id=%s"
+                   " AND state='proposed' ORDER BY id LIMIT 1", (affiliate["id"],))
+    if proposal is None:
+        raise HTTPException(404)
+    confirm_link(affiliate["id"], proposal["account_id"],
+                 token=token, ip_hash=_h(client_ip(request)))
+    return RedirectResponse("/p/" + token, status_code=303)
 
