@@ -38,6 +38,12 @@ HOSTS = st.text(
 ).map(lambda tail: HOST_PREFIX + tail)
 
 CONNECTOR = next(c for c in I.CONNECTORS if c.auth_kind == "bearer")
+
+#: Pinned (task 16.8), for the reason the same line in `test_prop_readiness_states.py` carries:
+#: `CONNECTORS` follows the registry's case-folded label order, the Error_Bridge added `sentry` as
+#: a second bearer connector, and Mautic keeps the selection only by sorting ahead of it. The
+#: leakage property is about *a* bearer credential, so which one it is must not change silently.
+assert CONNECTOR.key == "mautic", CONNECTOR.key
 ENTRY = registry.get(CONNECTOR.key)
 
 

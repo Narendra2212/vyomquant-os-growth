@@ -60,12 +60,22 @@ def test_exactly_one_entry_is_active():
 
 
 def test_declared_products_are_not_links():
+    """Retargeted from `sentry` to `glitchtip` (task 16.8).
+
+    The entry is built inline, so this test passed either way -- which is the problem it had.
+    Sentry became Tier_Native when the Error_Bridge landed, so an inline entry calling it
+    `declared` asserted nothing false but told the next reader something untrue about the
+    registry. GlitchTip is the error-tracking product that *is* still declared, retained as the
+    alternative Sentry was chosen over, so it carries the same meaning and is now also accurate.
+    """
     from growth_api.app.registry import RegistryEntry
 
     entry = RegistryEntry(
-        key="sentry", label="Sentry", group="Operations", tier="declared",
-        overlap_group="error_tracking", version="26.10.0", vendored_dir="sentry-master",
-        purpose="Error tracking.", backlog_reason="Overlaps GlitchTip; no winner chosen yet.",
+        key="glitchtip", label="GlitchTip", group="Alternatives", tier="declared",
+        overlap_group="error_tracking", version="6.2", vendored_dir="glitchtip-master",
+        purpose="Sentry-compatible error tracking with a lighter footprint.",
+        backlog_reason="Withdrawn in favour of Sentry, which is the integrated error tracker;"
+                       " kept as an alternative.",
     )
     item = nav._product_item(entry)
     assert item.href is None

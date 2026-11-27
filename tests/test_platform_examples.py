@@ -160,6 +160,14 @@ def test_an_under_ranked_session_is_refused_on_both_methods(owner):
 
 NATIVE = next(entry for entry in registry.REGISTRY if entry.tier == "native")
 
+#: Pinned (task 16.8). `REGISTRY` is sorted by case-folded label, so this selection is decided by
+#: alphabetical accident rather than by anything about the test, and the Error_Bridge added a
+#: native entry (`sentry`) that could have changed it. It did not -- Chatwoot still sorts first --
+#: but "the first native entry" is only a useful subject while everyone knows which one it is.
+#: A registry change that reselects silently now fails here instead of quietly re-pointing every
+#: assertion below at a different product.
+assert NATIVE.key == "chatwoot", NATIVE.key
+
 
 def test_an_unreachable_product_renders_the_page_and_names_what_to_check(owner, unreachable):
     """R9.1, R9.2, R9.3. The failure is reported in the page, in plain language, with the

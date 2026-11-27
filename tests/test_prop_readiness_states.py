@@ -91,6 +91,13 @@ def _opener(outcome):
 #: A bearer connector is the simplest fully-authenticated shape.
 CONNECTOR = next(c for c in I.CONNECTORS if c.auth_kind == "bearer")
 
+#: Pinned (task 16.8). `CONNECTORS` follows the registry's case-folded label order, and the
+#: Error_Bridge added `sentry` -- also a bearer connector. Mautic still sorts ahead of it, so the
+#: selection is unchanged, but it was one label away from moving and nothing here would have said
+#: so. Three bearer connectors now exist (mautic, sentry, twenty); this names which one the
+#: assertions below are about.
+assert CONNECTOR.key == "mautic", CONNECTOR.key
+
 OUTCOMES = st.sampled_from([200, 201, 204, 400, 401, 403, 404, 418, 429, 500, 503,
                             "timeout", "urlerror", "oserror", "unexpected"])
 
