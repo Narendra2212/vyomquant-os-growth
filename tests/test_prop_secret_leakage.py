@@ -10,9 +10,12 @@ hide behind a hardcoded fixture that happens to look innocuous.
 """
 import logging
 import os
+import pathlib
+import re
 import urllib.error
 from contextlib import contextmanager
 
+import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
@@ -221,3 +224,106 @@ def test_the_host_prefix_cannot_occur_in_registry_text():
         for text in (entry.key, entry.label, entry.group, entry.purpose, entry.tier_text,
                      entry.backlog_reason, entry.vendored_dir, entry.version):
             assert HOST_PREFIX not in text, (entry.key, text)
+# ---------------- task 20.2: the names this feature added (R20.7, R22.2, R22.3) ----------------
+#
+# Property 26: no declared credential value reaches a page, a log record or an error detail.
+#
+# The properties above bind a generated secret to one bearer connector and sweep the operator
+# surfaces. These extend that to the variables this feature introduced, and add the half the task
+# asks for in its own words: every first-party declared *name* must be renderable by `safe_detail`
+# without raising.
+#
+# That second half is not cosmetic. `_check_var` enforces membership in `_permitted_names()` as
+# soon as that set is non-empty, and it is non-empty, so a name the application passes but has not
+# declared makes `safe_detail` raise `UnsafeDetail` -- on the unhappy path, which is the only path
+# that renders the message. The operator loses the one sentence telling them which variable to
+# set, and gains a 500 instead.
+
+#: The six first-party names, pinned. Adding a variable to `sync_env_example.EXTRAS` without
+#: declaring it here is the mistake this catches, and it is silent until something fails.
+NEW_FIRST_PARTY = (
+    "FX_RATE_API_KEY", "FX_RATE_BASE_URL", "PAYOUT_SETTLEMENT_CURRENCY",
+    "REF_USER_RATE_PCT", "SAAS_READONLY_DSN", "SENTRY_ORG_SLUG",
+)
+
+#: The credential-shaped ones among the variables this feature added. A value bound to any of
+#: these must not reach rendered output, a log record or an error detail.
+NEW_CREDENTIALS = ("SENTRY_AUTH_TOKEN", "SAAS_READONLY_DSN", "FX_RATE_API_KEY")
+
+#: `check_vars=` literals, as written in the application source.
+_CHECK_VARS_LITERAL = re.compile(r"check_vars\s*=\s*[\(\[]([^)\]]*)[\)\]]")
+_QUOTED_NAME = re.compile(r"[\"']([A-Z][A-Z0-9_]{2,})[\"']")
+
+
+def test_the_first_party_declaration_is_exactly_the_pinned_set():
+    assert sorted(safe.DECLARED_FIRST_PARTY_ENVS) == sorted(NEW_FIRST_PARTY)
+
+
+@pytest.mark.parametrize("name", sorted(set(NEW_FIRST_PARTY)))
+def test_every_first_party_name_is_renderable_without_raising(name):
+    """Task 20.2, in its own terms. The name must reach the operator, not an exception."""
+    for reason in safe.Reason:
+        text = safe.safe_detail(reason, check_vars=[name])
+        assert name in text
+        assert "Check: " in text
+
+
+@settings(max_examples=60, deadline=None)
+@given(name=st.sampled_from(sorted(safe._permitted_names())))
+def test_every_permitted_name_is_renderable_without_raising(name):
+    """The same claim over the whole permitted set, registry-declared half included, so a
+    registry entry whose variable `safe_detail` would reject is caught here too."""
+    text = safe.safe_detail(safe.Reason.NOT_CONFIGURED, check_vars=[name])
+    assert name in text
+
+
+def test_a_name_outside_the_permitted_set_is_still_refused():
+    """The gate has to stay a gate: this is what makes the renderability claim above mean
+    something other than "the check was removed"."""
+    for bad in ("TOTALLY_UNDECLARED_VAR", "lowercase_name", "SENTRY_DSN"):
+        with pytest.raises(safe.UnsafeDetail):
+            safe.safe_detail(safe.Reason.NOT_CONFIGURED, check_vars=[bad])
+
+
+def test_every_check_vars_literal_in_the_application_is_permitted():
+    """A static sweep, because the failure is invisible until the unhappy path runs.
+
+    Every literal name passed to `check_vars=` anywhere in the application must be in
+    `_permitted_names()`. `SENTRY_DSN` is the live example of a documented variable that is *not*
+    declared, so a `check_vars=("SENTRY_DSN",)` added in good faith would raise instead of
+    helping. Nothing passes it today; this is what notices the day something does.
+    """
+    permitted = safe._permitted_names()
+    app = pathlib.Path(safe.__file__).parent
+    offenders = []
+    for path in sorted(app.glob("*.py")):
+        source = path.read_text(encoding="utf-8")
+        for block in _CHECK_VARS_LITERAL.findall(source):
+            for name in _QUOTED_NAME.findall(block):
+                if name not in permitted:
+                    offenders.append((path.name, name))
+    assert offenders == [], offenders
+
+
+@settings(max_examples=60, deadline=None)
+@given(token=SECRETS, name=st.sampled_from(sorted(NEW_CREDENTIALS)))
+def test_a_value_in_a_new_credential_variable_never_reaches_a_detail(token, name):
+    """R22.2, R22.3: every reason, every surface `safe_detail` feeds."""
+    with _env(**{name: token}):
+        for reason in safe.Reason:
+            text = safe.safe_detail(reason, http_status=502, check_vars=[name])
+            assert token not in text
+            assert name in text, "the name is the useful half and must survive"
+
+
+@settings(max_examples=60, deadline=None)
+@given(token=SECRETS, name=st.sampled_from(sorted(NEW_CREDENTIALS)))
+def test_a_value_in_a_new_credential_variable_is_scrubbed_from_a_log_record(token, name):
+    """R20.7, R8.4. `_secret_values` reads the registry's secret names plus the first-party
+    ones, so a value bound to any of them is removed whichever handler emits the record."""
+    with _env(**{name: token}):
+        with _capture_logs() as records:
+            logging.getLogger("growth.test").error("leaking %s now", token)
+        blob = " ".join(records)
+    assert token not in blob
+    assert safe.REDACTED in blob
