@@ -295,6 +295,44 @@ def _growth_lag(window: Range) -> tuple[Decimal | None, Decimal | None]:
 
 # ---------------- reconcile ----------------
 
+#: One SQL statement per SaaS-side count, so each can be attempted -- and fail -- on its own.
+#: Held as a mapping rather than inlined in one function because R4.5 requires a refused query to
+#: be *recorded* while the remaining measures are still attempted, and a single function reading
+#: all four in sequence cannot offer that: the first failure takes the other three with it.
+_SAAS_COUNTS: dict[str, str] = {
+    "account_count":
+        "SELECT count(*) AS n FROM " + ACCOUNTS + " WHERE created_at >= %s AND created_at < %s",
+    "payment_count":
+        "SELECT count(*) AS n FROM " + PAYMENTS + " WHERE paid_at >= %s AND paid_at < %s",
+    "refund_count":
+        "SELECT count(*) AS n FROM " + PAYMENTS
+        + " WHERE refunded_at >= %s AND refunded_at < %s",
+    "relationship_count":
+        "SELECT count(*) AS n FROM " + RELATIONSHIPS
+        + " WHERE created_at >= %s AND created_at < %s",
+}
+
+_SAAS_TOTALS = (
+    "SELECT currency, coalesce(sum(amount_minor), 0) AS total FROM " + PAYMENTS
+    + " WHERE paid_at >= %s AND paid_at < %s GROUP BY currency")
+
+
+def _attempt(c: psycopg.Connection, sql: str, window: Range):
+    """Run one measure's query, rolling the transaction back if it fails.
+
+    **The rollback is not optional.** A failed statement leaves a PostgreSQL transaction in an
+    aborted state, and every later statement on that connection answers *"current transaction is
+    aborted, commands ignored until end of transaction block"*. Without this, one missing view
+    would turn into four identical refusals and R4.5's "the remaining measures are still
+    attempted" would be false in a way that looks like four separate faults.
+    """
+    try:
+        return c.execute(sql, window.bounds).fetchall()
+    except Exception:
+        c.rollback()
+        raise
+
+
 def reconcile(window: Range) -> ReconcileReport:
     """Compare the six measures over `window` and record one row per difference (R5.3, R5.4).
 
@@ -311,13 +349,25 @@ def reconcile(window: Range) -> ReconcileReport:
 
     saas_counts: dict[str, Decimal] = {}
     saas_totals: dict[str, Decimal] = {}
+    totals_read = False
     try:
         with readonly() as c:
-            saas_counts, saas_totals = _read_saas(c, window)
-    except Exception as exc:  # noqa: BLE001 - recorded, then the lag is still observed
+            for measure, sql in _SAAS_COUNTS.items():
+                try:
+                    saas_counts[measure] = _as_decimal(_attempt(c, sql, window)[0]["n"])
+                except Exception as exc:  # noqa: BLE001 - recorded; the rest still run
+                    errors.append(_refusal(exc))
+            try:
+                rows = _attempt(c, _SAAS_TOTALS, window)
+                saas_totals = {str(r["currency"]).strip().upper(): _as_decimal(r["total"])
+                               for r in rows}
+                totals_read = True
+            except Exception as exc:  # noqa: BLE001
+                errors.append(_refusal(exc))
+    except Exception as exc:  # noqa: BLE001 - the connection itself; no SaaS measure is readable
         errors.append(_refusal(exc))
 
-    for measure in ("account_count", "payment_count", "refund_count", "relationship_count"):
+    for measure in _SAAS_COUNTS:
         if measure not in saas_counts:
             continue
         examined.append(measure)
@@ -325,7 +375,7 @@ def reconcile(window: Range) -> ReconcileReport:
             divergences.append(Divergence(measure, saas_counts[measure],
                                           growth_counts[measure], window.start, window.end))
 
-    if saas_counts:
+    if totals_read:
         examined.append("payment_total")
         # Every currency either side knows about, so a currency present in one and absent in the
         # other is a divergence against zero rather than a row quietly skipped.
@@ -350,35 +400,6 @@ def reconcile(window: Range) -> ReconcileReport:
 
     return ReconcileReport(window=window, divergences=tuple(divergences),
                            measures_examined=tuple(examined), errors=tuple(errors))
-
-
-def _read_saas(c: psycopg.Connection, window: Range
-               ) -> tuple[dict[str, Decimal], dict[str, Decimal]]:
-    """The four counts and the per-currency totals, from Readonly_View. SELECT only."""
-    start, end = window.bounds
-
-    def scalar(sql: str) -> Decimal:
-        return _as_decimal(c.execute(sql, (start, end)).fetchone()["n"])
-
-    counts = {
-        "account_count": scalar(
-            "SELECT count(*) AS n FROM " + ACCOUNTS
-            + " WHERE created_at >= %s AND created_at < %s"),
-        "payment_count": scalar(
-            "SELECT count(*) AS n FROM " + PAYMENTS
-            + " WHERE paid_at >= %s AND paid_at < %s"),
-        "refund_count": scalar(
-            "SELECT count(*) AS n FROM " + PAYMENTS
-            + " WHERE refunded_at >= %s AND refunded_at < %s"),
-        "relationship_count": scalar(
-            "SELECT count(*) AS n FROM " + RELATIONSHIPS
-            + " WHERE created_at >= %s AND created_at < %s"),
-    }
-    rows = c.execute(
-        "SELECT currency, coalesce(sum(amount_minor), 0) AS total FROM " + PAYMENTS
-        + " WHERE paid_at >= %s AND paid_at < %s GROUP BY currency", (start, end)).fetchall()
-    totals = {str(r["currency"]).strip().upper(): _as_decimal(r["total"]) for r in rows}
-    return counts, totals
 
 
 # ---------------- backfill ----------------
