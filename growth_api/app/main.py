@@ -21,7 +21,7 @@ from pydantic import BaseModel
 
 from . import (affiliates, compliance, dashboard, ingest, integrations, jobs, launch, llm,
                linking, mailer, media, notify, portal, products, publishing, readiness,
-               referrals, studio, tasks, team)
+               referrals, saaslink, studio, tasks, team)
 from .auth import audit, bootstrap_owner, current_user
 from .ui import admin_page
 from .common import (APP_URL, AUTO_APPROVE_ACTIVATION, DAILY_SEND_CAP, EVENT_SECRET,
@@ -131,6 +131,7 @@ app.include_router(tasks.router)
 app.include_router(media.router)
 app.include_router(publishing.router)
 app.include_router(linking.router)
+app.include_router(saaslink.router)
 
 JOIN_URL = f"{affiliates.PUBLIC_URL}/join"
 

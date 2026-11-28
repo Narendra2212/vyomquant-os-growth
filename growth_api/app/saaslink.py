@@ -20,16 +20,20 @@ from __future__ import annotations
 import os
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any, Iterator
 
 import psycopg
+from fastapi import APIRouter, Depends, Form
+from fastapi.responses import HTMLResponse, RedirectResponse
 from psycopg.rows import dict_row
 
 from . import ingest, safe
+from .common import require_admin, require_key
 from .db import q
 from .safe import Reason
+from .ui import admin_page, esc
 
 #: The environment variable holding the Readonly_Role DSN (R4.4). Named once so the refusal
 #: message and the connection read the same string.
@@ -477,3 +481,140 @@ def _jsonable(value):
     if isinstance(value, (str, int, float, bool)) or value is None:
         return value
     return str(value)
+
+
+# ---------------- the endpoints and the admin surface (task 18.2) ----------------
+
+router = APIRouter()
+
+#: Deferrals past this many retries are listed for review (R5.5). The same variable the
+#: hourly sweep reads, so the page lists exactly what the sweep has given up on.
+def _retry_limit() -> int:
+    try:
+        return max(0, int(os.getenv("COMMISSION_RETRY_LIMIT", "24").strip() or 24))
+    except ValueError:
+        return 24
+
+
+def _yesterday() -> Range:
+    """The default reconcile window: the last complete UTC day.
+
+    Complete, and that is the point. Reconciling *today* compares a window the SaaS platform is
+    still writing into against one Growth_OS is still receiving, so the two sides legitimately
+    differ and the run reports divergence that resolves itself an hour later. A scheduled
+    reconciler that cries wolf daily is one nobody reads.
+    """
+    today = datetime.now(timezone.utc).date()
+    return Range(today - timedelta(days=1), today)
+
+
+def _window_from(start: date | None, end: date | None) -> Range:
+    if start is None or end is None:
+        return _yesterday()
+    return Range(start, end)
+
+
+@router.post("/saas/reconcile", dependencies=[Depends(require_key)])
+def reconcile_route(start: date | None = None, end: date | None = None) -> dict[str, Any]:
+    """R5.1, R5.4. Machine-driven, so `require_key` and no page.
+
+    Answers with `ReconcileReport.as_dict()`, whose shape is what
+    `n8n/workflows/14_saas_reconcile.json` already parses.
+    """
+    return reconcile(_window_from(start, end)).as_dict()
+
+
+@router.post("/admin/saas/backfill", dependencies=[Depends(require_admin)])
+def backfill_route(start: date = Form(...), end: date = Form(...),
+                   limit: int = Form(5000)):
+    """R5.1. Admin-started over a bounded range, deliberately not scheduled.
+
+    An unbounded historical load is not something a cron expression should be able to start: it
+    reads another system's whole history through a connection shared with live traffic. A human
+    picking two dates is the rate limit.
+    """
+    report = backfill(Range(start, end), limit=max(1, min(int(limit), 50000)))
+    return RedirectResponse(
+        "/admin/reconciliation?backfilled=" + str(report.inserted)
+        + "&examined=" + str(report.examined), status_code=303)
+
+
+@router.get("/admin/reconciliation", response_class=HTMLResponse,
+            dependencies=[Depends(require_admin)])
+def reconciliation_page(backfilled: int | None = None, examined: int | None = None):
+    """R3.6, R5.4, R5.5: the four things an admin has to be able to see in one place.
+
+    Unresolved divergences, the dead-letter rows with their reasons, the Event_Id mismatches, and
+    the deferrals the retry sweep has given up on. Four queries rather than one union: they are
+    four different kinds of unresolved thing and a combined list would need a type column to be
+    readable anyway.
+    """
+    divergences = q("""SELECT measure, range_start, range_end, saas_value, growth_value,
+                              currency, observed_at
+                       FROM reconciliation_open ORDER BY observed_at DESC, measure LIMIT 200""")
+    dead = q("""SELECT id, received_at, reason, event_name FROM ingest_dead_letters
+                WHERE resolved_at IS NULL ORDER BY received_at DESC LIMIT 100""")
+    mismatched = q("""SELECT event_id, event, user_email, occurred_at FROM product_events
+                      WHERE id_mismatch ORDER BY occurred_at DESC LIMIT 100""")
+    stuck = q("""SELECT payment_id, user_email, reason, attempts, last_error, created_at
+                 FROM deferred_commissions
+                 WHERE resolved_at IS NULL AND attempts >= %s
+                 ORDER BY attempts DESC, created_at LIMIT 100""", (_retry_limit(),))
+
+    def table(head: str, rows: list[str], empty: str) -> str:
+        cols = head.count("<th>") or 1
+        body = "".join(rows) or ("<tr><td colspan=" + str(cols) + " class=muted>"
+                                 + empty + "</td></tr>")
+        return "<table><tr>" + head + "</tr>" + body + "</table>"
+
+    def money(value, currency) -> str:
+        return "&mdash;" if value is None else esc(str(value)) + (
+            " " + esc(currency) if currency else "")
+
+    flash = ""
+    if backfilled is not None:
+        flash = ("<p class=muted>Backfill examined " + esc(examined) + " rows and inserted "
+                 + esc(backfilled) + ". Re-running the same window inserts none.</p>")
+
+    divergence_rows = [
+        "<tr><td>" + esc(r["measure"]) + "</td><td>" + esc(r["range_start"]) + " &rarr; "
+        + esc(r["range_end"]) + "</td><td>" + money(r["saas_value"], r["currency"])
+        + "</td><td>" + money(r["growth_value"], r["currency"]) + "</td><td>"
+        + esc(r["observed_at"]) + "</td></tr>" for r in divergences]
+    dead_rows = [
+        "<tr><td>" + esc(r["received_at"]) + "</td><td><code>" + esc(r["reason"])
+        + "</code></td><td>" + esc(r["event_name"] or "&mdash;") + "</td></tr>" for r in dead]
+    mismatch_rows = [
+        "<tr><td><code>" + esc((r["event_id"] or "")[:16]) + "</code></td><td>"
+        + esc(r["event"]) + "</td><td>" + esc(r["user_email"]) + "</td><td>"
+        + esc(r["occurred_at"]) + "</td></tr>" for r in mismatched]
+    stuck_rows = [
+        "<tr><td><code>" + esc(r["payment_id"]) + "</code></td><td>" + esc(r["user_email"])
+        + "</td><td>" + esc(r["reason"]) + "</td><td>" + esc(r["attempts"]) + "</td><td>"
+        + esc(r["last_error"] or "&mdash;") + "</td></tr>" for r in stuck]
+
+    body = (
+        "<div class=card><b>Backfill a range</b>"
+        "<p class=muted>Reads SaaS_Platform history and records any event it has not already "
+        "seen. Safe to repeat: a row already delivered computes the same Event_Id and is "
+        "ignored.</p>"
+        "<form method=post action='/admin/saas/backfill'>"
+        "<label>From</label> <input type=date name=start required> "
+        "<label>To (exclusive)</label> <input type=date name=end required> "
+        "<button>Backfill</button></form>" + flash + "</div>"
+        + "<div class=card><b>Unresolved divergences</b>"
+        + table("<th>Measure</th><th>Range</th><th>SaaS</th><th>Growth OS</th><th>Observed</th>",
+                divergence_rows, "No divergences: the two systems agree on every measure.")
+        + "</div><div class=card><b>Rejected payloads</b>"
+        + table("<th>Received</th><th>Reason</th><th>Event</th>", dead_rows,
+                "No rejected payloads.")
+        + "</div><div class=card><b>Event id mismatches</b>"
+        "<p class=muted>Accepted and recorded, with the digest flagged: the delivery did not "
+        "match the id its own source facts imply.</p>"
+        + table("<th>Event id</th><th>Event</th><th>Account</th><th>Occurred</th>",
+                mismatch_rows, "No mismatches.")
+        + "</div><div class=card><b>Deferrals past " + esc(_retry_limit()) + " retries</b>"
+        + table("<th>Payment</th><th>Account</th><th>Reason</th><th>Attempts</th>"
+                "<th>Last error</th>", stuck_rows, "Nothing stuck.")
+        + "</div>")
+    return admin_page("Reconciliation", body, active="/admin/reconciliation")

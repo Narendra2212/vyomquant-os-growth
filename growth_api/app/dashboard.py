@@ -12,6 +12,20 @@ router = APIRouter(dependencies=[Depends(require_viewer)])
 TZ = os.getenv("DISPLAY_TZ", "Asia/Kolkata")
 
 
+def _defer_alert_hours() -> int:
+    """Age at which an FX-deferred commission is worth alerting on (R5.5, task 18.3).
+
+    Read per call rather than at import so a restart is not needed to change it, and floored at
+    one hour: zero would count every deferral ever created, including the one written a second
+    ago that the hourly sweep is about to clear, and a card that always shows a number nobody
+    needs to act on is a card people learn to ignore.
+    """
+    try:
+        return max(1, int(os.getenv("FX_DEFER_ALERT_HOURS", "24").strip() or 24))
+    except ValueError:
+        return 24
+
+
 def can(role: str) -> bool:
     from .auth import ROLE_RANK, current_user
     u = current_user()
@@ -50,7 +64,17 @@ def dashboard():
       (SELECT count(*) FROM drafts WHERE status='pending') pending,
       (SELECT count(*) FROM drafts WHERE status='sent' AND sent_at > now()-interval '7 days') sent_7d,
       (SELECT count(*) FROM attributions WHERE kind='referral' AND attributed_at > now()-interval '30 days') referral_signups_30d,
-      (SELECT coalesce(sum(amount_inr),0) FROM commissions WHERE status IN ('pending','payable','adjustment') AND payout_id IS NULL) commissions_owed""")
+      (SELECT coalesce(sum(amount_inr),0) FROM commissions WHERE status IN ('pending','payable','adjustment') AND payout_id IS NULL) commissions_owed,
+      -- R5.5 (task 18.3). Read from `reconciliation_open` rather than counting the base table,
+      -- because the view is what defines "unresolved" and a second copy of that predicate here
+      -- would be a second thing to keep true.
+      (SELECT count(*) FROM reconciliation_open) open_divergences,
+      -- Deferrals older than FX_DEFER_ALERT_HOURS. Age, not attempt count: a deferral the sweep
+      -- has retried many times in an hour is working as designed, while one sitting untouched
+      -- for a day means the thing it waits for is not coming.
+      (SELECT count(*) FROM deferred_commissions WHERE resolved_at IS NULL
+         AND created_at < now() - make_interval(hours => %s)) stale_deferrals""",
+            (_defer_alert_hours(),))
 
     days = q(f"""SELECT to_char(d, 'DD Mon') label,
                    (SELECT count(DISTINCT user_email) FROM product_events
@@ -86,6 +110,15 @@ def dashboard():
         ("Sent / posted (7d)", f"{k['sent_7d']}", ""),
         ("Commissions owed", inr(k["commissions_owed"]),
          '<a href="/admin/payouts">Payouts →</a>' if can("admin") else ""),
+        # R5.5, task 18.3: beside "Commissions owed" on purpose. An unresolved divergence means
+        # the two systems disagree about money, so it belongs next to the money figure rather
+        # than on a page an admin visits only when already suspicious.
+        ("Open divergences", f"{k['open_divergences']}",
+         ('<a href="/admin/reconciliation">Reconciliation →</a>' if can("admin") else "")
+         if k["open_divergences"] else '<span class=muted>Systems agree</span>'),
+        ("Deferred over " + str(_defer_alert_hours()) + "h", f"{k['stale_deferrals']}",
+         ('<a href="/admin/reconciliation">Review →</a>' if can("admin") else "")
+         if k["stale_deferrals"] else '<span class=muted>Nothing waiting</span>'),
     ]
     kpi_html = "".join(f'<div class="card kpi"><div class=l>{l}</div><div class=v>{v}</div><div class=s>{s}</div></div>' for l, v, s in kpis)
 

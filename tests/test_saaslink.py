@@ -32,7 +32,9 @@ os.environ.setdefault("ADMIN_USER", "admin")
 os.environ.setdefault("PRODUCT_WEBHOOK_SECRET", "s")
 os.environ.setdefault("SMTP_FROM", "n@vyomquant.in")
 
-from growth_api.app import ingest, migrate, saaslink  # noqa: E402
+from fastapi.testclient import TestClient  # noqa: E402
+
+from growth_api.app import auth, ingest, main, migrate, saaslink  # noqa: E402
 from growth_api.app.db import DSN, one, q  # noqa: E402
 from growth_api.app.safe import Reason  # noqa: E402
 
@@ -62,6 +64,7 @@ _STUB_SCHEMA = (
 @pytest.fixture(scope="module", autouse=True)
 def schema():
     migrate.run()
+    auth.bootstrap_owner()
     for statement in _STUB_SCHEMA:
         q(statement)
 
@@ -447,3 +450,179 @@ def test_the_module_writes_only_the_divergence_ledger():
                       "DELETE FROM payouts", "INSERT INTO payments",
                       "INSERT INTO commissions", "INSERT INTO payouts"):
         assert forbidden not in source, forbidden
+
+# ---------------- task 18.2: the endpoints and the admin surface ----------------
+
+def _org_id() -> int:
+    """An organisation to attach a test user to, created if the table is empty.
+
+    **Not simply `SELECT org_id FROM users LIMIT 1`.** That is what the first version did, and it
+    passed three consecutive runs of this file alone and then failed twelve times inside the full
+    suite: another test file empties `users`, so by the time these tests ran there was no row to
+    read an org from and `seed["org_id"]` raised `TypeError: 'NoneType' object is not
+    subscriptable`. Running alone, leftover rows from previous runs hid it entirely.
+
+    Bootstrapping on demand makes the helper independent of what any other file does to `users`,
+    which is the only version of this that can be trusted in a suite of fifty files.
+    """
+    seed = one("SELECT org_id FROM users WHERE org_id IS NOT NULL ORDER BY id LIMIT 1")
+    if seed is None:
+        auth.bootstrap_owner()
+        seed = one("SELECT org_id FROM users WHERE org_id IS NOT NULL ORDER BY id LIMIT 1")
+    return seed["org_id"] if seed else 1
+
+
+def _session(role):
+    tag = secrets.token_hex(4)
+    uid = one("INSERT INTO users (email,name,role,active,org_id)"
+              " VALUES (%s,%s,%s,true,%s) RETURNING id",
+              ("sl-" + tag + "@x.test", "Role " + role, role, _org_id()))["id"]
+    token = secrets.token_urlsafe(32)
+    q("INSERT INTO sessions (token_hash,user_id,expires_at)"
+      " VALUES (%s,%s, now() + interval '1 day')", (auth._h(token), uid))
+    client = TestClient(main.app)
+    client.cookies.set(auth.SESSION_COOKIE, token)
+    return client
+
+
+class TestReconcileEndpoint:
+    def test_it_needs_the_machine_key(self):
+        assert TestClient(main.app).post("/saas/reconcile").status_code == 401
+
+    def test_with_the_key_it_answers_the_report_shape(self, configured):
+        response = TestClient(main.app).post(
+            "/saas/reconcile?start=2033-04-01&end=2033-04-08",
+            headers={"X-API-Key": os.environ["GROWTH_API_KEY"]})
+        assert response.status_code == 200
+        payload = response.json()
+        assert isinstance(payload["divergences"], list)
+        assert payload["divergence_count"] == len(payload["divergences"])
+        assert payload["range_start"] == "2033-04-01"
+
+    def test_it_renders_no_page(self, configured):
+        response = TestClient(main.app).post(
+            "/saas/reconcile", headers={"X-API-Key": os.environ["GROWTH_API_KEY"]})
+        assert "text/html" not in response.headers.get("content-type", "")
+
+    def test_the_default_window_is_the_last_complete_day(self):
+        window = saaslink._yesterday()
+        assert (window.end - window.start) == timedelta(days=1)
+        assert window.end == datetime.now(timezone.utc).date()
+
+
+class TestReconciliationPage:
+    def test_a_signed_out_visitor_is_sent_to_sign_in(self):
+        response = TestClient(main.app).get("/admin/reconciliation", follow_redirects=False)
+        assert response.status_code == 303
+        assert "/login" in response.headers["location"]
+
+    @pytest.mark.parametrize("role", ["viewer", "editor", "manager"])
+    def test_a_role_below_admin_is_refused(self, role):
+        assert _session(role).get("/admin/reconciliation").status_code == 403
+
+    def test_an_admin_sees_all_four_kinds_of_unresolved_thing(self, configured):
+        q("""INSERT INTO reconciliation_divergences
+               (measure, range_start, range_end, saas_value, growth_value)
+             VALUES ('payment_count',%s,%s,7,4)""", (START, END))
+        q("""INSERT INTO ingest_dead_letters (reason, event_name, body)
+             VALUES ('bad_currency','payment_succeeded','{}')""")
+        q("""INSERT INTO product_events (user_email, event, props, source, event_id,
+                                         id_mismatch, occurred_at)
+             VALUES (%s,'signed_up','{}','webhook',%s,true,%s)""",
+          ("mm-" + _RUN + "@x.test", "evt-mm-" + _RUN, _ts(2)))
+        q("""INSERT INTO deferred_commissions (payment_id, user_email, reason, attempts)
+             VALUES (%s,%s,'no_relationship',99)""",
+          ("pay-stuck-" + _RUN, "stuck-" + _RUN + "@x.test"))
+
+        page = _session("admin").get("/admin/reconciliation")
+
+        assert page.status_code == 200
+        assert "payment_count" in page.text
+        assert "bad_currency" in page.text
+        assert "evt-mm-" in page.text or "evt-mm" in page.text
+        assert "pay-stuck-" + _RUN in page.text
+        assert "Backfill a range" in page.text
+
+
+class TestBackfillEndpoint:
+    @pytest.mark.parametrize("role", ["viewer", "editor", "manager"])
+    def test_a_role_below_admin_cannot_start_a_backfill(self, role):
+        response = _session(role).post("/admin/saas/backfill",
+                                       data={"start": "2033-04-01", "end": "2033-04-08"})
+        assert response.status_code == 403
+
+    def test_a_cross_site_post_is_blocked(self):
+        response = _session("admin").post(
+            "/admin/saas/backfill", data={"start": "2033-04-01", "end": "2033-04-08"},
+            headers={"Origin": "https://evil.example"})
+        assert response.status_code == 403
+
+    def test_an_admin_backfill_redirects_with_its_counts(self, configured):
+        _saas_account(1)
+        response = _session("admin").post(
+            "/admin/saas/backfill", data={"start": "2033-04-01", "end": "2033-04-08"},
+            follow_redirects=False)
+        assert response.status_code == 303
+        assert "backfilled=1" in response.headers["location"]
+
+    def test_the_retry_deferred_endpoint_is_machine_keyed(self):
+        """Task 18.2 names it alongside reconcile; task 7.3 added it. Asserted, not assumed."""
+        assert TestClient(main.app).post("/commissions/retry-deferred").status_code == 401
+
+
+# ---------------- task 18.3: the dashboard cards ----------------
+
+class TestDashboardCards:
+    def test_the_divergence_card_shows_the_open_count_and_links_to_the_page(self):
+        q("""INSERT INTO reconciliation_divergences
+               (measure, range_start, range_end, saas_value, growth_value)
+             VALUES ('account_count',%s,%s,3,1)""", (START, END))
+        # A *resolved* row as well, which is the only input that distinguishes the
+        # `reconciliation_open` view from a bare count of the base table. Without it the card
+        # would read the same either way and the task's "read from reconciliation_open" would be
+        # unverifiable.
+        q("""INSERT INTO reconciliation_divergences
+               (measure, range_start, range_end, saas_value, growth_value, resolved_at)
+             VALUES ('payment_count',%s,%s,9,9, now())""", (START, END))
+        open_count = one("SELECT count(*) AS n FROM reconciliation_open")["n"]
+        total = one("SELECT count(*) AS n FROM reconciliation_divergences")["n"]
+        assert open_count < total, "the resolved row must not be counted as open"
+
+        page = _session("admin").get("/admin")
+
+        assert page.status_code == 200
+        assert "Open divergences" in page.text
+        assert ">" + str(open_count) + "<" in page.text
+        assert "/admin/reconciliation" in page.text
+
+    def test_the_deferral_card_counts_by_age_not_by_attempts(self, monkeypatch):
+        """R5.5: a deferral retried many times within the hour is working as designed."""
+        monkeypatch.setenv("FX_DEFER_ALERT_HOURS", "24")
+        q("""INSERT INTO deferred_commissions (payment_id, user_email, reason, attempts,
+                                               created_at)
+             VALUES (%s,%s,'fx_unavailable',1, now() - interval '48 hours')""",
+          ("pay-old-" + _RUN, "old-" + _RUN + "@x.test"))
+        q("""INSERT INTO deferred_commissions (payment_id, user_email, reason, attempts,
+                                               created_at)
+             VALUES (%s,%s,'fx_unavailable',50, now())""",
+          ("pay-new-" + _RUN, "new-" + _RUN + "@x.test"))
+
+        page = _session("admin").get("/admin")
+
+        assert "Deferred over 24h" in page.text
+        stale = one("""SELECT count(*) AS n FROM deferred_commissions
+                       WHERE resolved_at IS NULL
+                         AND created_at < now() - interval '24 hours'""")["n"]
+        assert ">" + str(stale) + "<" in page.text
+
+    def test_the_alert_window_is_configurable(self, monkeypatch):
+        monkeypatch.setenv("FX_DEFER_ALERT_HOURS", "6")
+        page = _session("admin").get("/admin")
+        assert "Deferred over 6h" in page.text
+
+    def test_a_bad_alert_window_falls_back_to_the_default(self, monkeypatch):
+        from growth_api.app import dashboard
+        monkeypatch.setenv("FX_DEFER_ALERT_HOURS", "not-a-number")
+        assert dashboard._defer_alert_hours() == 24
+        monkeypatch.setenv("FX_DEFER_ALERT_HOURS", "0")
+        assert dashboard._defer_alert_hours() == 1

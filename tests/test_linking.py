@@ -94,13 +94,29 @@ def _click(code):
     q("INSERT INTO clicks (id, kind, code) VALUES (%s,'affiliate',%s)", (_tag("clk"), code))
 
 
+def _org_id() -> int:
+    """An organisation to attach a test user to, bootstrapped if `users` is empty.
+
+    `test_platform_examples.py` and `test_prop_registry_routes.py` both run
+    `TRUNCATE users, sessions, login_attempts, audit_log RESTART IDENTITY CASCADE`, so any later
+    file that assumes a user exists reads nothing. This file happens to sort *before* both of
+    them and so has never failed, which is alphabetical luck rather than a property of the test
+    -- rename it, or add a file between, and it breaks. `test_saaslink.py` sorts after them and
+    failed twelve times in the full suite for exactly this reason while passing alone.
+    """
+    seed = one("SELECT org_id FROM users WHERE org_id IS NOT NULL ORDER BY id LIMIT 1")
+    if seed is None:
+        auth.bootstrap_owner()
+        seed = one("SELECT org_id FROM users WHERE org_id IS NOT NULL ORDER BY id LIMIT 1")
+    return seed["org_id"] if seed else 1
+
+
 def _session_for(role):
     """A signed-in client at `role`, by inserting the user and session rows directly."""
     tag = secrets.token_hex(4)
-    seed = one("SELECT org_id FROM users ORDER BY id LIMIT 1")
     user = one("INSERT INTO users (email,name,role,active,org_id)"
                " VALUES (%s,%s,%s,true,%s) RETURNING id",
-               ("lk-" + tag + "@x.test", "Role " + role, role, seed["org_id"]))["id"]
+               ("lk-" + tag + "@x.test", "Role " + role, role, _org_id()))["id"]
     token = secrets.token_urlsafe(32)
     q("INSERT INTO sessions (token_hash,user_id,expires_at)"
       " VALUES (%s,%s, now() + interval '1 day')", (auth._h(token), user))
