@@ -28,13 +28,72 @@ from .common import (APP_URL, AUTO_APPROVE_ACTIVATION, DAILY_SEND_CAP, EVENT_SEC
                      MIN_CREATOR_SCORE, require_editor, require_key, save_draft)
 from .db import one, q
 
+#: The tag that tells the two systems apart in Shared_Sentry_Project (R20.1, R20.4).
+#:
+#: It must be a key of `errors.SYSTEMS`, which is what the Error_Bridge reads back to label an
+#: issue's origin: a tag this side and a lookup the other side are one vocabulary, and an issue
+#: tagged with anything else renders as `errors.UNKNOWN`. A test asserts the membership rather
+#: than importing the value from `errors`, because the two agreeing is the thing being checked.
+SENTRY_SYSTEM_TAG = "growth-os"
+
+
+def init_sentry() -> bool:
+    """Start error reporting when `SENTRY_DSN` is set; do nothing when it is not (R20.1).
+
+    Returns whether the SDK was initialised, so a test can assert both branches rather than
+    inspecting SDK internals.
+
+    **Absent configuration is a no-op, not a failure.** A developer running this on a laptop has
+    no DSN, and a missing one must not keep the application from starting -- which is also why
+    `sentry_sdk` is imported inside the function: the module is a runtime dependency, but an
+    import error in it should disable error reporting rather than take down every route.
+
+    `send_default_pii=False` is explicit rather than relied upon. The default is already False,
+    but this application holds creator email addresses and payout data, and the cost of that
+    default changing under us in a later SDK release is PII leaving the host. R8.2 and R8.3 keep
+    credentials out of messages; this keeps subject data out of events.
+
+    **Maintenance note, found by running it.** sentry-sdk 2.77 emits a DeprecationWarning for
+    `send_default_pii` and points at a `data_collection` option instead. The option still works
+    and is still honoured, and `requirements.txt` pins `sentry-sdk==2.*`, so it will keep working
+    for the life of that pin -- deprecations of this kind are removed in a major. When the pin
+    moves to 3.x, this is the line that has to change, and the PII default is the reason it
+    matters rather than a style preference.
+    """
+    dsn = os.getenv("SENTRY_DSN", "").strip()
+    if not dsn:
+        log.info("sentry: no SENTRY_DSN set, error reporting disabled")
+        return False
+    try:
+        import sentry_sdk
+    except Exception:  # noqa: BLE001 - reporting is not worth a failed boot
+        log.exception("sentry: sentry-sdk is not importable, error reporting disabled")
+        return False
+    try:
+        sentry_sdk.init(
+            dsn=dsn,
+            send_default_pii=False,
+            traces_sample_rate=0.0,
+            environment=os.getenv("SENTRY_ENVIRONMENT", "production").strip() or "production",
+        )
+        sentry_sdk.set_tag("system", SENTRY_SYSTEM_TAG)
+    except Exception:  # noqa: BLE001 - same reasoning; a bad DSN must not stop the boot
+        log.exception("sentry: initialisation failed, error reporting disabled")
+        return False
+    log.info("sentry: initialised with system=%s", SENTRY_SYSTEM_TAG)
+    return True
+
+
 @asynccontextmanager
 async def lifespan(_app):
     from . import migrate
     from .safe import RedactingFilter
 
     # Installed on the root logger so no handler can emit an unredacted credential (R8.4).
+    # Before Sentry, deliberately: the SDK attaches its own logging integration, and the filter
+    # must already be on the root logger so a breadcrumb cannot carry an unredacted credential.
     logging.getLogger().addFilter(RedactingFilter())
+    init_sentry()
     migrate.run()
     bootstrap_owner()
     # Populate jobs.HANDLERS at start rather than on the first tick, so an import error in a

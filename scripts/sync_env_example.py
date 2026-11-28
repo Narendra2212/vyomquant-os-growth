@@ -41,6 +41,10 @@ EXTRAS: dict[str, tuple[str, str]] = {
     # declaring it would scrub the company name out of every log line that mentions it.
     "SENTRY_ORG_SLUG": ("", "Sentry organisation slug; read by the issue list and resolve action"),
     "SENTRY_DSN": ("", "where both systems report errors; unset disables error reporting"),
+    # Declared rather than read undeclared. Task 20.2 added a sweep asserting every variable the
+    # application names is declared somewhere, and an environment label that only existed in
+    # main.py would be exactly the undocumented surface that sweep exists to prevent.
+    "SENTRY_ENVIRONMENT": ("production", "separates staging error streams from production ones"),
     "SAAS_READONLY_DSN": (
         "", "read-only DSN for the SaaS database; unset disables backfill and reconcile"
     ),

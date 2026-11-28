@@ -4,3 +4,4 @@ psycopg[binary]==3.2.*
 anthropic>=0.40
 python-multipart==0.0.*
 pydantic>=2.7
+sentry-sdk==2.*
