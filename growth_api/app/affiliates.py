@@ -971,8 +971,42 @@ def admin_payouts():
       <td>{r['period']}</td><td>₹{r['gross_inr']}</td><td>₹{r['tds_inr']}</td><td><b>₹{r['net_inr']}</b></td><td>{r['status']}</td>
       <td>{'' if r['status'] == 'paid' else f'<form method=post action="/admin/payouts/{r["id"]}"><input name=reference placeholder="UTR / UPI ref" required><button>Mark paid</button></form>'}</td></tr>"""
                  for r in rows)
+    # Task 13.2. The two fields were displayed above and nothing set them, so a creator could sit
+    # at "method? · PAN ✗" with no way to fix it from the product. Listed separately from the
+    # payouts table on purpose: that table joins `payouts`, so it shows only creators who already
+    # have a payout row -- and PAN has to be collected *before* the first one, which is exactly
+    # the creator this page could not reach. Ordered so the incomplete ones come first.
+    # Incomplete first, then newest first. `created_at DESC` rather than `name`, because this is
+    # a to-do list and the alphabet is not a priority: ordering by name puts whoever signed up
+    # most recently in the middle of the list, and the LIMIT then hides them entirely once the
+    # roster grows past it. The creator an admin most likely needs is the one who just joined.
+    creators = q("""SELECT id, name, email, kind, payout_method, pan_provided FROM affiliates
+                    WHERE status IN ('active','applied')
+                    ORDER BY pan_provided, (payout_method IS NOT NULL), created_at DESC
+                    LIMIT 200""")
+    options = "".join(
+        f'<option value="{m}">{m}</option>' for m in PAYOUT_METHODS)
+    detail_rows = "".join(f"""<tr><td>{html.escape(c['name'] or '')}
+      <div class=muted>{html.escape(c['email'] or '')} · {html.escape(c['kind'] or '')}</div></td>
+      <td>{html.escape(c['payout_method'] or '—')}</td>
+      <td>{'✓' if c['pan_provided'] else '✗'}</td>
+      <td><form method=post action="/admin/affiliates/{c['id']}/payout-details">
+        <select name=payout_method required>
+          <option value="">method…</option>{options}</select>
+        <label class=chk><input type=checkbox name=pan_provided value=on> PAN collected</label>
+        <button>Save</button></form></td></tr>""" for c in creators)
+    details = ("<div class=card><b>Creator payout details</b>"
+               "<p class=muted>Section 194H deduction precedes a first payout, so the PAN "
+               "indicator and the method are recorded here. The indicator is a yes/no: no PAN "
+               "number is stored anywhere in Growth OS, and account details are collected out of "
+               "band.</p><table>"
+               "<tr><th>Creator</th><th>Method</th><th>PAN</th><th></th></tr>"
+               + (detail_rows or "<tr><td colspan=4 class=muted>No creators yet.</td></tr>")
+               + "</table></div>")
+
     return admin_page("Payouts", f"""<h1>Payouts</h1><div class=card><table>
 <tr><th>Creator</th><th>Month</th><th>Gross</th><th>TDS</th><th>Net</th><th>Status</th><th></th></tr>{tr}</table></div>
+{details}
 <p class=muted>Deposit TDS and file TDS returns with your CA. Collect PAN before the first payout.</p>""", "payouts")
 
 
@@ -981,6 +1015,49 @@ def mark_paid(payout_id: int, reference: str = Form(...)):
     q("UPDATE payouts SET status='paid', reference=%s, paid_at=now(), paid_by=%s WHERE id=%s",
       (reference.strip(), current_user()["id"], payout_id))
     audit("payout_marked_paid", f"payout #{payout_id}", reference.strip())
+    return RedirectResponse("/admin/payouts", status_code=303)
+
+
+#: The payout methods `002` documents for `affiliates.payout_method`: "'UPI' / 'bank' (collect
+#: details out of band)". A closed list rather than free text, and that is a privacy decision
+#: rather than tidiness. A free-text field sitting next to the word "payout" is exactly where
+#: somebody pastes a bank account number, a UPI handle or a PAN -- and `002` is explicit that the
+#: details are collected out of band, so this column has no business holding any of them. An
+#: allow-list means the worst a mistyped value can do is be refused.
+PAYOUT_METHODS: tuple[str, ...] = ("UPI", "bank")
+
+
+@router.post("/admin/affiliates/{affiliate_id}/payout-details",
+             dependencies=[Depends(require_admin)])
+def set_payout_details(affiliate_id: int, payout_method: str = Form(...),
+                       pan_provided: str = Form("")):
+    """Record the PAN indicator and the payout method (task 13.2; R21.7, R21.8).
+
+    **`pan_provided` is a boolean and nothing else, by design.** R21.8 says Growth_OS sources the
+    indicator from its own admin area and sources no PAN value from SaaS_Platform; this handler
+    holds the other half of that promise, which is that no PAN value is stored *here* either.
+    Section 194H needs to know whether a PAN was collected, not what it is, so the column answers
+    only that -- and there is deliberately no field on the form to type one into. A screen that
+    offered one would collect PANs into a table that has no business holding them, whatever the
+    intent of whoever built the form.
+
+    The method is checked against `PAYOUT_METHODS` rather than stored as typed, for the reason
+    that constant records.
+    """
+    method = payout_method.strip()
+    if method not in PAYOUT_METHODS:
+        raise HTTPException(422, "Payout method must be one of: " + ", ".join(PAYOUT_METHODS))
+    # Unchecked checkboxes are not submitted at all, so an absent value is a deliberate "no".
+    has_pan = pan_provided.strip().lower() in {"on", "1", "true", "yes"}
+
+    row = one("UPDATE affiliates SET payout_method=%s, pan_provided=%s WHERE id=%s"
+              " RETURNING name", (method, has_pan, affiliate_id))
+    if row is None:
+        raise HTTPException(404, "No such creator")
+    # The acting user is recorded: a PAN indicator decides whether tax is deducted, so who set it
+    # is part of the record a CA would ask about.
+    audit("payout_details_set", f"affiliate #{affiliate_id}",
+          f"method={method} pan_provided={has_pan}")
     return RedirectResponse("/admin/payouts", status_code=303)
 
 
