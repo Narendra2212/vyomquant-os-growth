@@ -23,7 +23,8 @@ from .db import one, q
 from .mask import mask_email
 # Names, not the module: this file already defines a function called `money()` (the legacy INR
 # quantiser used by run_payouts), and `from . import money` would collide with it.
-from .money import Money, convert, display, parse_currency, percent_of, to_major
+from .money import (Money, convert, display, from_major, parse_currency, percent_of,
+                    to_major)
 from .ui import admin_page
 
 router = APIRouter()
@@ -935,32 +936,165 @@ def _fy_start(d: date) -> date:
     return date(d.year if d.month >= 4 else d.year - 1, 4, 1)
 
 
+def _hold_reason(aff: dict) -> str | None:
+    """Why this creator cannot be paid yet, or None (R12.4, R21.7).
+
+    Section 194H deduction precedes a first payout, so a missing PAN indicator is not a reason to
+    skip the creator silently -- it is a reason to produce the statement and hold the transfer.
+    Both gaps are reported together: telling an admin about one, waiting for a run, then telling
+    them about the other is two weeks instead of one conversation.
+    """
+    missing = []
+    if not aff.get("pan_provided"):
+        missing.append("PAN indicator not recorded")
+    if not (aff.get("payout_method") or "").strip():
+        missing.append("no payout method")
+    return "; ".join(missing) or None
+
+
 @router.post("/payouts/run", dependencies=[Depends(require_key)])
 def run_payouts(period: str | None = None):
+    """Create one payout per creator for `period`, in Settlement_Currency (task 13.1).
+
+    **Aggregated over `amount_minor`, not `amount_inr`.** That is the multi-currency fix R6.7
+    asks for and it was a real arithmetic error, not a tidy-up: `commissions.amount_inr` is only
+    constrained to mirror the minor units *when the currency is INR*
+    (`commissions_currency_mirror`), so for a USD commission it holds whatever was written and
+    summing it mixed two currencies into one number. `amount_minor` is the Settlement_Currency
+    amount by construction: the engine converts at the recorded rate and keeps what the payment
+    was actually made in on the separate `src_*` columns. So a creator whose referrals paid in
+    USD and in INR still has one currency on `amount_currency` and receives one payout -- the
+    conversion already happened, upstream, at a rate `fx_rate` records.
+
+    **Both money representations are written on every insert**, which closes the gap
+    `017_payout_holds.sql` describes: the old code wrote only the NUMERIC columns, so every
+    payout row carried NULL minor units, `payouts_currency_mirror` permitted it (a CHECK rejects
+    only on FALSE and a comparison against NULL is NULL), and `affiliate_stats_minor` COALESCEd
+    the NULL sum to zero -- a creator who had been paid read "Paid to you" as zero on their own
+    portal.
+
+    **Only commissions already in Settlement_Currency are summed, and only those are attached.**
+    Both the aggregate and the attaching UPDATE carry `amount_currency = settlement`, which makes
+    the addition sound by construction rather than by assumption. Converting the rest here is not
+    an option: it would apply a rate nobody recorded to money that was already struck at a
+    recorded one, so the payout and the commission would disagree about the same referral. The
+    commission engine owns conversion; this function owns addition.
+
+    A commission outside Settlement_Currency therefore stays `payable` with no payout, and the
+    response names it under `unsettled` so a run does not pass over money in silence. That is a
+    report, not a fix -- it only arises if `PAYOUT_SETTLEMENT_CURRENCY` changed after commissions
+    had been struck, and deciding what rate to restate history at belongs to whoever owns the
+    books.
+
+    **A held payout still attaches its commissions as `paid`, exactly as before this task.** The
+    hold is a fact about the transfer and it lives on the payout row; `commissions.status='paid'`
+    has always meant "settled into a struck statement" rather than "money has moved", because the
+    old code set it while the payout was still `to_pay`. Keeping that meaning is what keeps
+    `on_refund` correct: its three outcomes are an unseen payment, a live claim with no payout,
+    and a claim inside a statement, and the third is answered with a contra `adjustment` row that
+    nets off the next run. Leaving a held payout's commissions `payable` would invent a fourth
+    state -- `payable` with a `payout_id` -- that neither branch matches, so a refund against a
+    held payout would withdraw nothing at all. The creator-facing total is unaffected either way:
+    `affiliate_stats.paid_out_inr` sums payouts `WHERE status='paid'`, so a held payout reads as
+    zero paid out whatever its commissions say.
+    """
     period = period or date.today().strftime("%Y-%m")
+    settlement = settlement_currency()
     q(f"""UPDATE commissions k SET status='payable' FROM payments p
           WHERE p.payment_id=k.payment_id AND k.status='pending' AND p.refunded_at IS NULL
             AND k.created_at < now() - interval '{HOLD_DAYS} days'""")
     created = []
-    for a in q("""SELECT affiliate_id, sum(amount_inr) total FROM commissions
-                 WHERE status IN ('payable','adjustment') AND payout_id IS NULL GROUP BY affiliate_id"""):
-        gross = money(a["total"])
-        if gross < MIN_PAYOUT or one("SELECT 1 FROM payouts WHERE affiliate_id=%s AND period=%s", (a["affiliate_id"], period)):
-            continue
-        fy_paid = one("SELECT coalesce(sum(gross_inr),0) s FROM payouts WHERE affiliate_id=%s AND created_at >= %s",
-                      (a["affiliate_id"], _fy_start(date.today())))["s"]
-        tds = money(gross * TDS_RATE) if Decimal(fy_paid) + gross > TDS_THRESHOLD else Decimal("0.00")
-        p = one("""INSERT INTO payouts (affiliate_id, period, gross_inr, tds_inr, net_inr) VALUES (%s,%s,%s,%s,%s)
-                   RETURNING id""", (a["affiliate_id"], period, gross, tds, gross - tds))
-        q("""UPDATE commissions SET payout_id=%s, status=CASE WHEN status='payable' THEN 'paid' ELSE status END
-             WHERE affiliate_id=%s AND status IN ('payable','adjustment') AND payout_id IS NULL""", (p["id"], a["affiliate_id"]))
+    for a in q("""SELECT affiliate_id,
+                         coalesce(sum(amount_minor)
+                                  FILTER (WHERE amount_currency = %s), 0) total_minor
+                  FROM commissions
+                  WHERE status IN ('payable','adjustment') AND payout_id IS NULL
+                  GROUP BY affiliate_id""", (settlement,)):
+        if one("SELECT 1 FROM payouts WHERE affiliate_id=%s AND period=%s",
+               (a["affiliate_id"], period)):
+            continue  # one payout per creator per period; a re-run changes nothing
         aff = one("SELECT * FROM affiliates WHERE id=%s", (a["affiliate_id"],))
-        save_draft("affiliate", "email", f"Your VyomQuant earnings for {period}: ₹{gross - tds}",
-                   f"Hi {aff['name'].split()[0]},\n\nYour creator earnings for {period}:\nGross ₹{gross}\nTDS ₹{tds}\n"
-                   f"Net payable ₹{gross - tds}\n\nWe'll transfer this within 7 days. Full breakdown: {PUBLIC_URL}/p/{aff['token']}\n\nNarendra",
+        if aff is None:  # pragma: no cover - commissions.affiliate_id is a foreign key
+            continue
+
+        gross = Money(int(a["total_minor"]), settlement)
+        gross_major = to_major(gross)
+        if gross_major < MIN_PAYOUT:
+            # Below the minimum, or nothing in Settlement_Currency to add up. Carried to the next
+            # period, which is why no row is written: a payout row is a statement, and a
+            # statement of an amount too small to transfer is one an admin has to dismiss.
+            continue
+
+        # R12.4: hold the transfer and say why, instead of booking a payout an admin cannot send.
+        reason = _hold_reason(aff)
+
+        fy_minor = one("""SELECT coalesce(sum(gross_minor),0) s FROM payouts
+                          WHERE affiliate_id=%s AND created_at >= %s AND currency=%s""",
+                       (a["affiliate_id"], _fy_start(date.today()), settlement))["s"]
+        fy_paid = to_major(Money(int(fy_minor or 0), settlement))
+        # TDS_THRESHOLD_INR and AFF_MIN_PAYOUT_INR keep their names and are read as
+        # Settlement_Currency amounts. The `_INR` suffix is misleading once a deployment settles
+        # in anything else, and renaming them would be worse: every existing `.env` would fall
+        # back to the code default, moving a live payout threshold and a live tax threshold
+        # without anyone editing a number.
+        tds_major = (money(gross_major * TDS_RATE)
+                     if fy_paid + gross_major > TDS_THRESHOLD else Decimal("0.00"))
+        tds = from_major(tds_major, settlement)
+        net = Money(gross.minor - tds.minor, settlement)
+
+        payout = one("""INSERT INTO payouts (affiliate_id, period, gross_inr, tds_inr, net_inr,
+                                             gross_minor, tds_minor, net_minor, currency,
+                                             status, hold_reason)
+                        VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
+                     (a["affiliate_id"], period, gross_major, tds_major, to_major(net),
+                      gross.minor, tds.minor, net.minor, settlement,
+                      "held" if reason else "to_pay", reason))
+
+        # Attached whether or not the payout is held, so the statement stops moving under the
+        # admin while they collect a PAN. `amount_currency=%s` is the load-bearing addition: the
+        # gross above counted only Settlement_Currency commissions, so attaching any other one
+        # would mark it settled by a payout that never included it.
+        q("""UPDATE commissions SET payout_id=%s,
+                 status=CASE WHEN status='payable' THEN 'paid' ELSE status END
+             WHERE affiliate_id=%s AND status IN ('payable','adjustment')
+               AND payout_id IS NULL AND amount_currency=%s""",
+          (payout["id"], a["affiliate_id"], settlement))
+
+        save_draft("affiliate", "email",
+                   f"Your VyomQuant earnings for {period}: {display(net)}",
+                   f"Hi {(aff['name'] or 'there').split()[0]},\n\n"
+                   f"Your creator earnings for {period}:\nGross {display(gross)}\n"
+                   f"TDS {display(tds)}\nNet payable {display(net)}\n\n"
+                   + ("We'll transfer this within 7 days."
+                      if reason is None else
+                      "This is on hold until we have your payout details: " + reason + ".")
+                   + f" Full breakdown: {PUBLIC_URL}/p/{aff['token']}\n\nNarendra",
                    contact_id=aff["contact_id"])
-        created.append({"affiliate_id": a["affiliate_id"], "gross": float(gross), "tds": float(tds)})
-    return {"period": period, "payouts": created}
+        # `gross` and `tds` are kept as major-unit floats alongside the new minor-unit fields.
+        # Removing them would be a gratuitous break: `test_growth.py` has asserted on them since
+        # before this feature, and those assertions passing unchanged is the evidence that the
+        # move to minor-unit aggregation did not alter the INR arithmetic. Workflow 10 reads only
+        # `period` and `payouts.length`, so nothing downstream depended on the shape either way.
+        created.append({"affiliate_id": a["affiliate_id"], "currency": settlement,
+                        "gross": float(gross_major), "tds": float(tds_major),
+                        "net": float(to_major(net)),
+                        "gross_minor": gross.minor, "tds_minor": tds.minor,
+                        "net_minor": net.minor, "status": "held" if reason else "to_pay",
+                        "hold_reason": reason})
+    # Read after the loop, so it reports what the run genuinely could not settle rather than what
+    # it had not reached yet. Empty on every deployment that never changed its settlement
+    # currency, which is the point: the list existing at all is the signal.
+    unsettled = [{"affiliate_id": r["affiliate_id"], "currency": r["currency"],
+                  "commissions": r["n"], "total_minor": int(r["total_minor"])}
+                 for r in q("""SELECT affiliate_id, amount_currency currency, count(*) n,
+                                      sum(amount_minor) total_minor
+                               FROM commissions
+                               WHERE status IN ('payable','adjustment') AND payout_id IS NULL
+                                 AND amount_currency <> %s
+                               GROUP BY affiliate_id, amount_currency
+                               ORDER BY affiliate_id, amount_currency""", (settlement,))]
+    return {"period": period, "currency": settlement, "payouts": created,
+            "unsettled": unsettled}
 
 
 @router.get("/admin/payouts", response_class=HTMLResponse, dependencies=[Depends(require_admin)])
@@ -1012,7 +1146,19 @@ def admin_payouts():
 
 @router.post("/admin/payouts/{payout_id}", dependencies=[Depends(require_admin)])
 def mark_paid(payout_id: int, reference: str = Form(...)):
-    q("UPDATE payouts SET status='paid', reference=%s, paid_at=now(), paid_by=%s WHERE id=%s",
+    """Record the transfer against the payout.
+
+    `hold_reason=NULL` is new with task 13.1. A payout can reach this handler while `held` --
+    the admin collected the PAN, the row's gap closed, and they sent the money without waiting
+    for the next run, which is the whole reason 13.1 writes the statement up front. A reason left
+    standing on a paid payout reads as an unresolved problem on the one surface an admin uses to
+    find unresolved problems.
+
+    The commissions this payout covers are already `paid`: `run_payouts` settles them on attach,
+    held or not, and `run_payouts`' docstring explains why that has to stay true.
+    """
+    q("UPDATE payouts SET status='paid', reference=%s, paid_at=now(), paid_by=%s,"
+      " hold_reason=NULL WHERE id=%s",
       (reference.strip(), current_user()["id"], payout_id))
     audit("payout_marked_paid", f"payout #{payout_id}", reference.strip())
     return RedirectResponse("/admin/payouts", status_code=303)

@@ -1,0 +1,48 @@
+-- ---------------------------------------------------------------------------------------------
+-- 017: why a payout is held (task 13.1, R12.4)
+-- ---------------------------------------------------------------------------------------------
+-- `payouts.status` has allowed 'held' since 002's CHECK and nothing has ever written it, because
+-- `run_payouts` never asked whether the creator could be paid. It booked every payout as
+-- 'to_pay' regardless, including for a creator with no PAN indicator and no payout method, and
+-- the gap surfaced at the bank rather than on the row: an admin opened /admin/payouts, saw an
+-- amount to send, and only then found there was no account to send it to. R12.4 asks for the
+-- opposite -- a row that carries its gross, TDS and net so the statement is already correct the
+-- moment the gap is filled -- and 'held' plus a reason is what distinguishes that row from one
+-- that is genuinely ready.
+--
+-- Stored rather than derived, unlike 013's deliberate refusal to store an 'overdue' status.
+-- 013 can derive its state because `due_at < now()` is the whole definition. A hold is not: it is
+-- the state of the creator's details *at the moment the statement was struck*, and those details
+-- change. Deriving it would make a payout written in March silently stop being held in April,
+-- rewriting why a transfer did not happen.
+--
+-- A column rather than reusing `reference`. `reference` is the UTR or UPI reference of a payout
+-- that was actually paid, and an admin reading a bank reconciliation should never find an
+-- explanation of a hold in that field. Two meanings in one column is how a reconciliation comes
+-- to disagree with a bank statement.
+--
+-- Free text rather than a CHECK vocabulary, deliberately. The reasons are operator-facing prose
+-- assembled from which fields are missing, and a closed list here would be a second place to
+-- keep that current -- the same argument 007's `ingest_dead_letters.reason` comment makes. No
+-- value written to it comes from outside Growth_OS: `run_payouts` builds the string from its own
+-- checks, so there is no user input to constrain.
+ALTER TABLE payouts ADD COLUMN IF NOT EXISTS hold_reason TEXT;
+
+-- Documented here because it is the thing a reader of this file will want to know next, and
+-- because it is the reason this migration does not tighten anything.
+--
+-- `payouts_currency_mirror` is CHECK (currency <> 'INR' OR (gross_inr = gross_minor/100 AND ...)).
+-- With `gross_minor` NULL that comparison is NULL, the OR is NULL, and a CHECK rejects only on
+-- FALSE -- so the constraint that exists to keep the two money representations in lockstep
+-- permits one of them to be absent entirely. Before task 13.1, `run_payouts` wrote only the
+-- NUMERIC columns, which is exactly the hole the constraint did not close: every payout row had
+-- NULL minor units and `affiliate_stats_minor` COALESCEd the NULL sum to zero, so a creator who
+-- had been paid saw "Paid to you" read as zero on their own portal.
+--
+-- 13.1 now writes both representations on every insert, so new rows satisfy the mirror properly.
+-- Tightening the CHECK to `gross_minor IS NOT NULL AND ...` is deliberately NOT done here: it is
+-- a separate decision with a migration-order consequence, because any pre-existing payout row
+-- written by the old code has NULL minor units and would make the ALTER fail on a live database.
+-- Closing it needs either a backfill of those rows or a NOT VALID constraint, and which one is
+-- right depends on whether the historical rows can be recomputed -- a question for the owner of
+-- the books, not for this file.
