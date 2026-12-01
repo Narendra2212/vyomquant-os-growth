@@ -141,17 +141,22 @@ def _org_id():
     return seed["org_id"] if seed else 1
 
 
-def _admin():
+def _session(role="admin"):
+    """A signed-in client and the user id behind it.
+
+    The id is returned because R12.7 asks for the *acting* user on the payout row, and a test
+    that only checked `paid_by IS NOT NULL` would pass against code that wrote the creator's id.
+    """
     tag = secrets.token_hex(4)
     uid = one("INSERT INTO users (email,name,role,active,org_id)"
-              " VALUES (%s,%s,'admin',true,%s) RETURNING id",
-              ("pe-" + tag + "@x.test", "Payout Admin", _org_id()))["id"]
+              " VALUES (%s,%s,%s,true,%s) RETURNING id",
+              ("pe-" + tag + "@x.test", "Payout " + role, role, _org_id()))["id"]
     token = secrets.token_urlsafe(32)
     q("INSERT INTO sessions (token_hash,user_id,expires_at)"
       " VALUES (%s,%s, now() + interval '1 day')", (auth._h(token), uid))
     client = TestClient(main.app)
     client.cookies.set(auth.SESSION_COOKIE, token)
-    return client
+    return client, uid
 
 
 # ---------------- minor-unit aggregation (R6.7) ----------------
@@ -253,6 +258,109 @@ def test_the_tds_year_to_date_does_count_earlier_settlement_currency_payouts():
     assert row["net_minor"] == row["gross_minor"] - row["tds_minor"]
 
 
+@pytest.mark.parametrize("prior_minor, expected_tds_minor", [
+    (0, 0),              # nowhere near the threshold
+    (1850000, 0),        # 18,500 + 1,500 lands exactly on TDS_THRESHOLD_INR of 20,000
+    (1850001, 3000),     # one paisa over, and the whole 2% applies to this gross
+])
+def test_tds_deducted_only_once_the_fy_threshold_is_crossed(prior_minor, expected_tds_minor):
+    """R12.2, R12.3, R22.4: "crosses" is strict, and "at or below" means zero.
+
+    The engine compares `fy_paid + gross > TDS_THRESHOLD`, so a year-to-date total landing exactly
+    on 20,000 deducts nothing. That is R12.3 read literally -- "remains at or below
+    `TDS_THRESHOLD_INR` ... SHALL record a TDS amount of zero" -- and the exact-boundary case is
+    the one a `>=` typo would change silently, over-deducting from every creator who lands on the
+    number. The middle row of this table is the only assertion in the suite that can fail on it.
+
+    Note what the 2% applies to once the threshold is crossed: R12.2 deducts from "the current
+    gross", not from the amount by which the year-to-date total exceeded the threshold. So one
+    paisa over the line costs 30.00 on a 1,500.00 payout, not a fraction of a paisa.
+    """
+    creator = _creator()
+    if prior_minor:
+        one("""INSERT INTO payouts (affiliate_id, period, gross_inr, tds_inr, net_inr,
+                                    gross_minor, tds_minor, net_minor, currency, status)
+               VALUES (%s,'2026-04',%s,0,%s,%s,0,%s,'INR','paid') RETURNING id""",
+            (creator, Decimal(prior_minor) / 100, Decimal(prior_minor) / 100,
+             prior_minor, prior_minor))
+    _commission(creator, 150000)   # 1,500.00 this period
+    _run("2026-07")
+    row = one("SELECT * FROM payouts WHERE affiliate_id=%s AND period='2026-07'", (creator,))
+    assert row["tds_minor"] == expected_tds_minor
+    assert row["net_minor"] == 150000 - expected_tds_minor
+    assert Decimal(row["tds_inr"]) == Decimal(expected_tds_minor) / 100
+
+
+# ---------------- recording a settlement (R12.7, R12.8) ----------------
+
+def test_recording_a_settlement_reference_records_the_reference_the_time_and_the_actor():
+    """R12.7: three facts, not one.
+
+    Transfers are made by hand, so `paid_by` is the only link between a payout row and the person
+    who moved the money. Nothing in the suite asserted it before: `mark_paid` has written
+    `current_user()["id"]` since it was first added, and a mutation replacing it with the
+    creator's id, or with NULL, broke no test.
+    """
+    creator = _creator()
+    _commission(creator, 150000)
+    _run("2026-07")
+    payout = _payout(creator)
+    assert payout["paid_at"] is None and payout["paid_by"] is None and payout["reference"] is None
+
+    client, actor = _session("admin")
+    before = one("SELECT now() t")["t"]
+    reference = "UTR-" + _RUN + "-settled"
+    assert client.post("/admin/payouts/%d" % payout["id"], data={"reference": reference},
+                       follow_redirects=False).status_code == 303
+
+    after = _payout(creator)
+    assert after["status"] == "paid"
+    assert after["reference"] == reference
+    assert after["paid_by"] == actor, "the acting user, not the creator"
+    assert after["paid_at"] is not None and after["paid_at"] >= before
+
+
+def test_a_settlement_reference_is_stored_stripped():
+    """A UTR pasted from a bank statement arrives with whitespace, and it is matched by equality
+    during reconciliation."""
+    creator = _creator()
+    _commission(creator, 150000)
+    _run("2026-07")
+    client, _actor = _session("admin")
+    client.post("/admin/payouts/%d" % _payout(creator)["id"],
+                data={"reference": "  UTR-" + _RUN + "  "}, follow_redirects=False)
+    assert _payout(creator)["reference"] == "UTR-" + _RUN
+
+
+@pytest.mark.parametrize("role", ["viewer", "editor", "manager"])
+def test_a_role_below_admin_cannot_record_a_settlement(role):
+    """R12.8: a payout status change needs Role_Rank `admin` or above.
+
+    Asserted on the row as well as the status code, because a handler that refused the redirect
+    after writing would still have moved the money's record.
+    """
+    creator = _creator()
+    _commission(creator, 150000)
+    _run("2026-07")
+    payout = _payout(creator)
+    client, _uid = _session(role)
+    assert client.post("/admin/payouts/%d" % payout["id"], data={"reference": "UTR-no"},
+                       follow_redirects=False).status_code == 403
+    after = _payout(creator)
+    assert after["status"] == "to_pay" and after["reference"] is None and after["paid_by"] is None
+
+
+def test_a_signed_out_request_cannot_record_a_settlement():
+    creator = _creator()
+    _commission(creator, 150000)
+    _run("2026-07")
+    payout = _payout(creator)
+    assert TestClient(main.app).post("/admin/payouts/%d" % payout["id"],
+                                     data={"reference": "UTR-no"},
+                                     follow_redirects=False).status_code == 401
+    assert _payout(creator)["reference"] is None
+
+
 # ---------------- holds (R12.4, R21.7) ----------------
 
 def test_a_creator_with_no_pan_indicator_gets_a_held_statement_not_a_skipped_one():
@@ -333,8 +441,9 @@ def test_marking_a_held_payout_paid_clears_its_reason():
     _commission(creator, 150000)
     _run("2026-07")
     payout = _payout(creator)
-    response = _admin().post("/admin/payouts/%d" % payout["id"],
-                             data={"reference": "UTR-" + _RUN}, follow_redirects=False)
+    client, _uid = _session("admin")
+    response = client.post("/admin/payouts/%d" % payout["id"],
+                           data={"reference": "UTR-" + _RUN}, follow_redirects=False)
     assert response.status_code == 303
     after = _payout(creator)
     assert after["status"] == "paid" and after["hold_reason"] is None
