@@ -34,6 +34,21 @@ services:
     depends_on:
       postgres: { condition: service_healthy }
     expose: ["8080"]
+    volumes:
+      # The media library's bytes. `storage.py` defaults to MEDIA_BACKEND=local with
+      # MEDIA_ROOT=/srv/vq/media, and the production .env sets neither, so without this mount
+      # every upload and every render lands on the container's own filesystem and is destroyed
+      # by the next `up -d --build`. The `media_assets` rows would survive, pointing at files
+      # that no longer exist -- a library full of broken entries and no error to explain it.
+      #
+      # Added when /admin/media first became reachable in production, while media_assets was
+      # still empty, so there was nothing to migrate.
+      #
+      # NOT a substitute for S3. `scripts/pg-backup.sh` dumps PostgreSQL and nothing else, so
+      # this volume is outside the backup, and a second host cannot read it -- which is why
+      # docker-compose.worker.yml sets MEDIA_BACKEND=s3. Setting MEDIA_S3_BUCKET and
+      # MEDIA_BACKEND=s3 makes this mount unused rather than wrong, so it is safe to leave.
+      - mediadata:/srv/vq/media
   caddy:
     image: caddy:2
     restart: unless-stopped
@@ -163,3 +178,4 @@ volumes:
   caddydata:
   n8ndata:
   kumadata:
+  mediadata:
