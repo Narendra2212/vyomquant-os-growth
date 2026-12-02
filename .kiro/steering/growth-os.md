@@ -42,8 +42,25 @@ human approval at `/approvals`.
   PostgreSQL inside WSL also works, started with
   `wsl -d Ubuntu-24.04 -u root -- systemctl start postgresql`, and the distro must
   stay alive for the whole run.
+  **On this host, run the suite inside WSL rather than from Windows against it.** A Windows-side
+  Python reaches the WSL cluster through WSL's localhost relay, and `db.q` opens a fresh
+  connection per statement, so a full run makes tens of thousands of them and the relay gives up
+  part-way. That surfaces as dozens of `psycopg.errors.ConnectionTimeout` errors at *setup*,
+  which read like test errors, hide real failures, and move around between runs. Restarting WSL
+  fixes it only briefly. Two scripts remove the boundary from the path:
+  `wsl -d Ubuntu-24.04 -u root -- bash scripts/wsl_testenv.sh` once, to build a Linux-side
+  virtualenv, then
+  `wsl -d Ubuntu-24.04 -u root -- bash scripts/wsl_run_tests.sh -q` to run. That recreates the
+  database first, unsets the six variables the suite sets with `os.environ.setdefault` (an
+  exported `ADMIN_USER` is what makes `test_growth.py` fail with 401s), and is about three times
+  faster: a full run is roughly 85 minutes rather than failing at hour two.
+  For a backgrounded full run use `scripts/wsl_full_bg.sh`, but note WSL kills background
+  processes when the invoking session exits, so the `wsl.exe` call has to stay alive on the
+  Windows side -- start it as a background process there, not with `nohup` inside WSL.
   If a run is interrupted, recreate the database first:
-  `dropdb vqtest && createdb -O growth vqtest`.
+  `dropdb vqtest && createdb -O growth vqtest`. This matters more than it sounds: a half-finished
+  run leaves rows that make *later, unrelated* modules fail, and a stray `pytest` still writing
+  to the same database produces failures that disappear when you investigate them.
   Install deps first: `pip install -r growth_api/requirements.txt pytest httpx hypothesis`.
   Test-only deps (`pytest`, `httpx`, `hypothesis`) stay on this line and out of `growth_api/requirements.txt`,
   which the Dockerfile installs into the runtime image.
