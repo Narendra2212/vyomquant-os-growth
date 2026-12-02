@@ -147,7 +147,8 @@ HTTPS. Caddy terminates TLS with a Let's Encrypt certificate it obtains and rene
 | --- | --- |
 | Instance | `vq-growth-2gb`, Ubuntu 24.04, 2 GB / 2 vCPU, `ap-south-1a` |
 | Static IP | `16.4.71.123` |
-| Compose file | `docker-compose.lean.yml`, six services: Postgres, growth-api, Caddy, backup, listmonk, n8n |
+| Compose file | `docker-compose.lean.yml`, seven services: Postgres, growth-api, Caddy, backup, listmonk, n8n, uptime-kuma |
+| Memory headroom | 1.9 GB total, ~1.1 GB in use, ~380 MB of swap already consumed. **Do not add a renderer here** |
 | Application directory | `/srv/vq/app` |
 | Backup bucket | `s3://vq-growth-backups-273709947018`, prefixes `postgres/` and `env/`, AES256, 90-day expiry |
 | Backup credential | IAM user `vq-growth-backup`, `s3:PutObject` only |

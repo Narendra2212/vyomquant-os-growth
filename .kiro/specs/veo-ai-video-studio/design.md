@@ -383,10 +383,62 @@ Deploy order, because reversing it is a silent outage:
 correct for the single-host deployment that exists today. Step 2 first leaves conversion,
 rendering and generation queued with nothing to run them.
 
-### Enabling generation
+### Enabling generation, and verifying it for nothing first
 
 `VEO_ENABLED` stays `false` until the worker runs, the Google Cloud project has Vertex AI enabled
 with billing active, a least-privilege identity resolves on the worker, `GOOGLE_CLOUD_LOCATION`
 is `us-central1`, and the per-second rates are set. The API and the dashboard start and render
 correctly with every one of those missing, which is what makes enabling it a decision rather than
 a scramble.
+
+The gate in front of flipping the flag is a **preflight that submits nothing**:
+
+```
+docker compose -f docker-compose.worker.yml exec media-worker python -m app.veo
+```
+
+Four steps, none of them billable, and it exits non-zero on any failure so it can be gated on:
+
+| Step | What a failure means |
+| --- | --- |
+| `config` | A variable is unset, or the region does not serve Veo |
+| `sdk` | `google-genai` is not in this image — wrong host |
+| `credentials` | ADC resolved **and minted an access token**. Resolution alone is not proof: it succeeds against a well-formed but revoked key |
+| `model:fast` / `model:standard` | The publisher model's metadata is readable, which requires the API enabled, billing active, and `roles/aiplatform.user` |
+
+The model read is the step that separates *configured* from *working*. Without it the first
+answer to "is billing active?" arrives as a failed generation — billable, slow, and reported as
+one classified sentence. If the installed SDK exposes no metadata read, the step says so and
+recommends keeping `VEO_MAX_USD_PER_REQUEST` low rather than reporting a green check that proves
+nothing.
+
+It is a command and not a dashboard button because it belongs on the worker, where the
+credentials are, and because `/admin/veo`'s status card deliberately makes no network call — so
+the page cannot be slow for the reason it exists to report.
+
+### Voice provider seam
+
+The voiceover stage asks a provider for "this text, at this rate, into this file". Everything
+above it — the compliance gate that approved the narration, the subtitle timing derived from the
+real audio duration, the storage call, the FFmpeg mux — is written against an MP3 on disk and
+cannot tell which provider produced it.
+
+```python
+video.VOICE_PROVIDERS: dict[str, VoiceProvider]     # name -> provider, registered by import
+video.register_voice_provider(VoiceProvider(name=..., available=..., synthesise=...))
+VIDEO_VOICE_PROVIDER=edge-tts                        # selection; unknown value blocks the stage
+```
+
+edge-tts stays the default and stays unconditional: free, keyless, and every existing project was
+voiced with it. Adding a paid provider is a `register_voice_provider` call and a function in a new
+module, with no edit to `video.py`.
+
+ElevenLabs is deliberately **not** added. A provider nobody has credentials for is untestable
+code, and an untested integration in the render path is worse than an absent one. The seam is the
+deliverable; the second provider is a decision with a bill attached.
+
+Two rules live in `_synthesise` rather than in each provider, so a new one cannot forget them: an
+unknown provider name **blocks** rather than falling back to edge-tts (a deployment that asked for
+a paid voice and silently got the free one would ship a campaign in the wrong voice with nothing
+to explain it), and a zero-byte or absent output file is a failure whichever backend produced it
+(the render stage downstream would otherwise mux silence over a finished visual track).

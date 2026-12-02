@@ -1060,3 +1060,171 @@ def fetch_video(operation: Operation) -> bytes:
     if operation.gcs_uri:
         return download_gcs(operation.gcs_uri)
     raise VeoProviderError("This operation carries no generated video to retrieve.")
+
+
+# ---------------------------------------------------------------------------------------------
+# preflight: verifying provider access without generating anything
+# ---------------------------------------------------------------------------------------------
+#
+# WHY THIS EXISTS. Everything above can be tested against a fake client, and is. What cannot be
+# tested that way is whether *this deployment's* Google Cloud project really works: whether the
+# Vertex AI API is enabled, whether billing is active, whether the service account actually holds
+# roles/aiplatform.user, whether the region serves Veo.
+#
+# Without a preflight, the first answer to all four arrives as a failed generation -- which is
+# billable, takes minutes, and reports the cause as one classified sentence. That is a poor way
+# to learn that an API was never enabled.
+#
+# So the steps below prove as much as can be proven for nothing:
+#
+#   config       every required variable is set, and the region serves Veo
+#   sdk          google-genai imports here
+#   credentials  Application Default Credentials resolve AND mint an access token -- this is the
+#                step that proves the identity is real, not merely configured
+#   model        the publisher model's metadata is readable, which requires the API to be
+#                enabled and the caller to hold permission on the project
+#
+# None of them submits a generation, so running this costs nothing and can be run as often as
+# an operator likes. It is a command rather than a dashboard button on purpose: it belongs on
+# the worker, where the credentials are, and `/admin/veo`'s status card deliberately makes no
+# network call so the page cannot be slow because Google is.
+#
+#   docker compose -f docker-compose.worker.yml exec media-worker python -m app.veo
+
+@dataclass(frozen=True, slots=True)
+class PreflightStep:
+    name: str
+    ok: bool
+    detail: str
+    #: True when the step could not run because an earlier one failed. Reported as skipped
+    #: rather than failed, because "we never got far enough to find out" is not the same
+    #: finding as "we asked and it said no".
+    skipped: bool = False
+
+
+def _token_check() -> tuple[bool, str]:
+    """Mint an access token from the resolved credentials.
+
+    Resolution alone is not proof: `google.auth.default()` succeeds on a host with a
+    well-formed but revoked key file. Refreshing is what shows the identity is live. The token
+    is used for nothing and is never returned, logged or rendered.
+    """
+    try:
+        import google.auth
+        import google.auth.transport.requests
+    except ImportError:
+        return False, ("google-auth is not installed in this image. It is in "
+                       "growth_api/requirements-worker.txt.")
+    try:
+        credentials, resolved_project = google.auth.default(
+            scopes=["https://www.googleapis.com/auth/cloud-platform"])
+        credentials.refresh(google.auth.transport.requests.Request())
+    except Exception as exc:  # noqa: BLE001 - the message is written here, not echoed
+        return False, (f"Credentials did not produce an access token ({type(exc).__name__}). "
+                       f"The identity may be revoked, the key file malformed, or Workload "
+                       f"Identity Federation misconfigured.")
+    if not getattr(credentials, "token", None):
+        return False, "Credentials resolved but produced no access token."
+    mismatch = ""
+    if resolved_project and project() and resolved_project != project():
+        # Worth saying: generation goes to GOOGLE_CLOUD_PROJECT, so a credential belonging to a
+        # different project is a bill on one and a permission error on the other.
+        mismatch = (" The credential's own default project differs from GOOGLE_CLOUD_PROJECT; "
+                    "generation uses GOOGLE_CLOUD_PROJECT.")
+    return True, "Credentials resolved and minted an access token." + mismatch
+
+
+def _model_check(tier: str) -> tuple[bool, str]:
+    """Read the publisher model's metadata. Free, and requires real permission.
+
+    This is the step that distinguishes "configured" from "working": a project with the Vertex
+    AI API disabled, billing inactive, or a service account lacking roles/aiplatform.user fails
+    here, and fails for nothing rather than for the price of a clip.
+    """
+    name = model_for(tier)
+    try:
+        client = _client()
+    except VeoError as exc:
+        return False, str(exc)
+    getter = getattr(getattr(client, "models", None), "get", None)
+    if getter is None:
+        return False, ("The installed google-genai SDK exposes no model metadata read, so "
+                       "permission cannot be verified without generating. Treat the first "
+                       "real generation as the test, and keep VEO_MAX_USD_PER_REQUEST low.")
+    try:
+        getter(model=name)
+    except Exception as exc:  # noqa: BLE001 - classified, never echoed raw
+        return False, f"{name}: {_classify(exc)}"
+    return True, f"{name} is readable, so the API is enabled and the caller has permission."
+
+
+def preflight() -> list[PreflightStep]:
+    """Verify provider access end to end without generating anything. Costs nothing.
+
+    Stops meaningfully rather than cascading: once a step fails, the ones that depend on it are
+    reported `skipped`, so the output names one cause instead of four symptoms.
+    """
+    steps: list[PreflightStep] = []
+
+    problems = [why for name, (ok, why) in capabilities().items()
+                if not ok and name not in ("pricing", "sdk", "credentials")]
+    steps.append(PreflightStep(
+        "config", not problems,
+        "Project, region and model identifiers are set." if not problems
+        else " ".join(problems)))
+
+    sdk_ok, sdk_why = sdk_available()
+    steps.append(PreflightStep("sdk", sdk_ok, sdk_why))
+
+    if not sdk_ok:
+        steps.append(PreflightStep("credentials", False, "Not checked: the SDK is missing.",
+                                   skipped=True))
+        steps.append(PreflightStep("model", False, "Not checked: the SDK is missing.",
+                                   skipped=True))
+        return steps
+
+    token_ok, token_why = _token_check()
+    steps.append(PreflightStep("credentials", token_ok, token_why))
+
+    if not token_ok or not steps[0].ok:
+        steps.append(PreflightStep(
+            "model", False,
+            "Not checked: fix the configuration and credentials first.", skipped=True))
+        return steps
+
+    for tier in ("fast", "standard"):
+        ok, why = _model_check(tier)
+        steps.append(PreflightStep(f"model:{tier}", ok, why))
+    return steps
+
+
+def _print_preflight() -> int:
+    """`python -m app.veo` on the worker. Prints each step and exits non-zero on any failure.
+
+    Non-zero matters: this is the check to put in front of flipping `VEO_ENABLED` to true, and
+    a check nobody can gate on is a check nobody runs twice.
+    """
+    rows = preflight()
+    width = max(len(step.name) for step in rows)
+    print("Google Veo preflight -- no generation is submitted, nothing is billable.\n")
+    for step in rows:
+        state = "SKIP" if step.skipped else ("ok" if step.ok else "FAIL")
+        print(f"  {state:<4} {step.name:<{width}}  {step.detail}")
+    failed = [step for step in rows if not step.ok and not step.skipped]
+    print()
+    if failed:
+        print(f"{len(failed)} check(s) failed. Leave VEO_ENABLED=false until they pass.")
+        return 1
+    if any(step.skipped for step in rows):
+        print("Some checks were skipped. Resolve the failures above and run this again.")
+        return 1
+    ok, why = rate_status()
+    if not ok:
+        print("Provider access is working. " + why)
+    else:
+        print("Provider access is working and cost estimation is configured.")
+    return 0
+
+
+if __name__ == "__main__":  # pragma: no cover - exercised as a command, not imported
+    raise SystemExit(_print_preflight())

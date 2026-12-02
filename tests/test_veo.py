@@ -829,6 +829,89 @@ class TestSubmission:
         assert "still billable" in why
 
 
+class TestPreflight:
+    """Verifying provider access without generating. The whole point is that it costs nothing,
+    so these assert that no step submits a generation."""
+
+    def test_preflight_submits_nothing(self, env, fake_provider):
+        client = fake_provider(_FakeClient(submit=_Op()))
+        veo.preflight()
+        assert client.models.calls == [], "preflight must never submit a generation"
+
+    def test_a_missing_sdk_skips_the_later_steps_rather_than_failing_them(
+            self, env, monkeypatch):
+        """'We never got far enough to find out' is a different finding from 'we asked and it
+        said no', and an operator reading four failures would chase four causes."""
+        monkeypatch.setattr(veo, "sdk_available", lambda: (False, "no sdk"))
+        env(VEO_ENABLED="true", GOOGLE_CLOUD_PROJECT="p", GOOGLE_CLOUD_LOCATION="us-central1")
+        steps = {s.name: s for s in veo.preflight()}
+        assert steps["sdk"].ok is False
+        assert steps["credentials"].skipped is True
+        assert steps["model"].skipped is True
+
+    def test_a_bad_region_is_caught_by_the_config_step(self, env, monkeypatch):
+        monkeypatch.setattr(veo, "sdk_available", lambda: (False, "no sdk"))
+        env(VEO_ENABLED="true", GOOGLE_CLOUD_PROJECT="p", GOOGLE_CLOUD_LOCATION="ap-south-1")
+        config = next(s for s in veo.preflight() if s.name == "config")
+        assert config.ok is False
+        assert "us-central1" in config.detail
+
+    def test_a_working_setup_reports_every_step_ok(self, env, fake_provider, monkeypatch):
+        """The model read is what distinguishes configured from working: it needs the API
+        enabled, billing active and roles/aiplatform.user on the project."""
+        monkeypatch.setattr(veo, "_token_check",
+                            lambda: (True, "Credentials resolved and minted an access token."))
+
+        class WithGet(_FakeClient):
+            def __init__(self):
+                super().__init__()
+                self.reads = []
+                self.models.get = lambda model: self.reads.append(model)
+
+        client = fake_provider(WithGet())
+        steps = veo.preflight()
+        assert all(s.ok for s in steps), [(s.name, s.detail) for s in steps if not s.ok]
+        assert client.reads == [veo.DEFAULT_MODEL_FAST, veo.DEFAULT_MODEL_STANDARD]
+        assert client.models.calls == []
+
+    def test_a_permission_failure_on_the_model_read_is_classified(
+            self, env, fake_provider, monkeypatch):
+        monkeypatch.setattr(veo, "_token_check", lambda: (True, "ok"))
+
+        class Denied(_FakeClient):
+            def __init__(self):
+                super().__init__()
+                self.models.get = lambda model: (_ for _ in ()).throw(
+                    RuntimeError("403 PERMISSION_DENIED on project secret-proj-1"))
+
+        fake_provider(Denied())
+        step = next(s for s in veo.preflight() if s.name == "model:fast")
+        assert step.ok is False
+        assert "aiplatform.user" in step.detail
+        assert "secret-proj-1" not in step.detail, "the provider's own text must not survive"
+
+    def test_an_sdk_without_a_model_read_says_so_instead_of_guessing(
+            self, env, fake_provider, monkeypatch):
+        """Honest degradation: if permission cannot be verified for free, say that rather than
+        reporting a green check that proves nothing."""
+        monkeypatch.setattr(veo, "_token_check", lambda: (True, "ok"))
+
+        class NoGet(_FakeClient):
+            def __init__(self):
+                super().__init__()
+                self.models.get = None
+
+        fake_provider(NoGet())
+        step = next(s for s in veo.preflight() if s.name == "model:fast")
+        assert step.ok is False
+        assert "VEO_MAX_USD_PER_REQUEST" in step.detail
+
+    def test_every_step_carries_a_name_and_an_explanation(self, env):
+        for step in veo.preflight():
+            assert step.name
+            assert step.detail, step.name
+
+
 class TestTheSuiteCannotReachTheProvider:
     def test_the_real_provider_is_unreachable_from_the_suite(self):
         """Asserted rather than left to convention. Generation is billable, so a suite that

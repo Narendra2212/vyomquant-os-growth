@@ -156,6 +156,46 @@ repository.
   during deployment.
 - [x] **11.5** Existing tests unmodified.
   *Check:* `git diff --stat tests/` shows only added files.
+- [x] **11.6** `tests/test_voice_provider.py` for the speech seam: selection, refusal of an
+  unknown provider, per-call rate override, and the post-conditions a provider cannot skip.
+
+## 14. Provider verification without generating (closes the gap 11.4 leaves)
+
+- [x] **14.1** `veo.preflight()`: config, SDK, credentials-and-token, and a free publisher-model
+  metadata read. Submits nothing.
+- [x] **14.2** `python -m app.veo` on the worker prints each step and exits non-zero on failure,
+  so flipping `VEO_ENABLED` can be gated on it.
+- [x] **14.3** Dependent steps report `skipped`, not `failed`, so the output names one cause
+  rather than four symptoms.
+- [x] **14.4** The credential step refreshes a token rather than only resolving, because
+  resolution succeeds against a well-formed but revoked key.
+- [x] **14.5** An SDK with no metadata read says so instead of reporting a green check that
+  proves nothing.
+- [x] **14.6** Provider error text is classified and discarded here too, asserted by a test that
+  binds a project identifier into the error.
+
+## 15. Voice provider seam (Part 9)
+
+- [x] **15.1** `VoiceProvider`, `VOICE_PROVIDERS`, `register_voice_provider`, `voice_provider()`.
+- [x] **15.2** edge-tts registered as the default and left functionally untouched.
+- [x] **15.3** `VIDEO_VOICE_PROVIDER` documented; an unknown value blocks with the variable named.
+- [x] **15.4** Output post-conditions enforced centrally, not per provider.
+- [x] **15.5** `capabilities()` keyed on the role (`voice`) rather than the vendor.
+      *Check:* `caps["ffmpeg"]` and `caps["storage"]`, the two keys read elsewhere, still exist.
+- [ ] **15.6** ElevenLabs itself. Not implemented on purpose: untestable without credentials, and
+  an untested integration in the render path is worse than an absent one.
+- [ ] **15.7** Music mixing, logo placement, brand colours and CTA template rendering. The
+  existing renderer has none of these; adding them is a substantial change to `_mux` and
+  `_visual_track`, not an extension of this feature.
+
+## 16. IAM
+
+- [x] **16.1** `infra/aws/least-privilege-proposal.md` and `.policy.json`: what `vq-deployer`
+  actually needs, what to exclude and why, the media worker's S3 policy, and the Google Cloud
+  roles.
+- [!] **16.2** Applying it. *Blocked:* the account is shared with unrelated projects
+  (`aerora-*`, `sagemaker-*`, two ISAAC-SIM instances), so narrowing a possibly-shared identity
+  needs someone who knows what else uses it. The safe sequence is in §5 of that document.
 
 ## 12. Release
 

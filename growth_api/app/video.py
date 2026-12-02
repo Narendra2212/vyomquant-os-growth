@@ -47,6 +47,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -150,15 +151,13 @@ def tts_available() -> tuple[bool, str]:
     Kept under its original name because `_voiceover` and `capabilities()` already call it and
     the question it answers has not changed -- only the number of possible answers has.
     """
-    if VOICE_PROVIDER != "edge-tts":
-        # The constant exists so a second provider can be selected without touching call sites,
-        # but `_synthesise` still speaks edge-tts and only edge-tts. Reporting that is better
-        # than letting a configured-but-unimplemented provider fail at render time, minutes into
-        # a pipeline run.
-        return False, (f"VIDEO_VOICE_PROVIDER is {VOICE_PROVIDER!r}, and edge-tts is the only "
-                       f"speech provider this build implements. Unset it or set it to "
-                       f"'edge-tts'.")
-    return edge_tts_available()
+    provider = voice_provider()
+    if provider is None:
+        known = ", ".join(sorted(VOICE_PROVIDERS)) or "none"
+        return False, (f"VIDEO_VOICE_PROVIDER is {VOICE_PROVIDER!r}, which is not a registered "
+                       f"speech provider. Registered: {known}.")
+    ok, why = provider.available()
+    return ok, (why if ok else f"{provider.name}: {why}")
 
 
 def pexels_available() -> tuple[bool, str]:
@@ -174,7 +173,10 @@ def capabilities() -> dict[str, tuple[bool, str]]:
     s3_ok, s3_why = storage.s3_available()
     return {
         "ffmpeg": ffmpeg_available(),
-        "edge-tts": tts_available(),
+        # Keyed on the role, not the vendor, now that the backend is configurable: an operator
+        # reading "voice: unavailable" does not need to know which provider is selected to
+        # understand what is broken, and the reason names it.
+        "voice": tts_available(),
         "pexels": pexels_available(),
         "anthropic": (bool(os.getenv("ANTHROPIC_API_KEY", "").strip()),
                       "configured" if os.getenv("ANTHROPIC_API_KEY", "").strip()
@@ -528,8 +530,14 @@ def _voiceover(project: Project) -> tuple[dict, dict]:
     return out, {}
 
 
-def _synthesise(text: str, destination: Path, rate: str | None = None) -> Path:
-    """One edge-tts call, in its own thread and its own event loop."""
+def _edge_tts_synthesise(text: str, destination: Path, *, voice: str, rate: str) -> Path:
+    """One edge-tts call, in its own thread and its own event loop.
+
+    `asyncio.run` in a worker thread, not `get_event_loop().run_until_complete`: that raises
+    `RuntimeError` when a loop is already running, which is always true inside a FastAPI
+    process. A fresh thread with its own loop makes the same code correct whether the caller is
+    a request or a worker tick.
+    """
     import asyncio
     import threading
 
@@ -539,8 +547,7 @@ def _synthesise(text: str, destination: Path, rate: str | None = None) -> Path:
         async def run():
             import edge_tts
 
-            await edge_tts.Communicate(text, TTS_VOICE, rate=rate or TTS_RATE).save(
-                str(destination))
+            await edge_tts.Communicate(text, voice, rate=rate).save(str(destination))
 
         try:
             asyncio.run(run())
@@ -554,8 +561,95 @@ def _synthesise(text: str, destination: Path, rate: str | None = None) -> Path:
         raise error[0]
     if thread.is_alive():
         raise RuntimeError("Speech synthesis did not finish within 15 minutes.")
+    return destination
+
+
+# ---------------- the speech provider seam ----------------
+#
+# WHY THIS EXISTS, AND WHY IT IS THIS SMALL.
+#
+# edge-tts is free, keyless and good enough, so it stays the default and nothing here makes it
+# optional. What it is not is the only plausible choice: a paid provider with better prosody is
+# the obvious next step for advertisement narration, and the question worth settling *now* is
+# whether adding one means editing the pipeline.
+#
+# It does not. The voiceover stage asks for "this text, at this rate, into this file" and the
+# provider answers. Everything above it -- the compliance gate that approved the narration, the
+# subtitle timing derived from the real audio duration, the storage call, the FFmpeg mux -- is
+# written against an MP3 on disk and cannot tell which provider produced it.
+#
+# So adding ElevenLabs is a `register_voice_provider` call and a function, in a new module, with
+# no edit to this one. It is deliberately NOT added here: a provider nobody has credentials for
+# is untestable code, and an untested integration in the render path is worse than an absent
+# one. The seam is the deliverable; the second provider is a decision with a bill attached.
+#
+# The interface takes `voice` and `rate` as strings because that is the vocabulary both
+# providers already use, and passes them through rather than normalising them. A normalising
+# layer would have to invent a neutral voice vocabulary, and there isn't one -- `en-US-GuyNeural`
+# and an ElevenLabs voice id have nothing in common but being opaque identifiers.
+
+@dataclass(frozen=True, slots=True)
+class VoiceProvider:
+    """One speech backend. `synthesise` writes an audio file and returns its path.
+
+    `available` follows the same (ok, reason) contract as every other probe in this module, so
+    a provider whose dependency is missing reports it on the studio page instead of failing a
+    stage that has already paid for a script.
+    """
+
+    name: str
+    available: Callable[[], tuple[bool, str]]
+    synthesise: Callable[..., Path]
+    #: What a deployment sets to choose a voice, named so the operator knows which variable to
+    #: edit. A name, never a value -- the same rule the rest of the status surface follows.
+    voice_env: str = "VIDEO_TTS_VOICE"
+    rate_env: str = "VIDEO_TTS_RATE"
+
+
+#: name -> provider. Registration is by import, like `jobs.HANDLERS`: a provider module that is
+#: never imported is never selectable, and `tts_available()` says so by name rather than
+#: failing obscurely.
+VOICE_PROVIDERS: dict[str, VoiceProvider] = {}
+
+
+def register_voice_provider(provider: VoiceProvider) -> VoiceProvider:
+    VOICE_PROVIDERS[provider.name] = provider
+    return provider
+
+
+register_voice_provider(VoiceProvider(
+    name="edge-tts",
+    available=edge_tts_available,
+    synthesise=_edge_tts_synthesise,
+))
+
+
+def voice_provider() -> VoiceProvider | None:
+    """The configured provider, or None when `VIDEO_VOICE_PROVIDER` names an unknown one.
+
+    None rather than a silent fallback to edge-tts. A deployment that asked for a paid provider
+    and got the free one would produce a campaign in the wrong voice and no error to explain
+    it, which is worse than refusing the stage with the variable named.
+    """
+    return VOICE_PROVIDERS.get(VOICE_PROVIDER)
+
+
+def _synthesise(text: str, destination: Path, rate: str | None = None) -> Path:
+    """Narration to an audio file, through the configured provider.
+
+    The post-conditions are checked here rather than in each provider, so a new provider cannot
+    forget them: a zero-byte file is a failure whichever backend produced it, and the render
+    stage downstream would otherwise mux silence over a finished visual track.
+    """
+    provider = voice_provider()
+    if provider is None:
+        raise StageBlocked(tts_available()[1])
+    ok, why = provider.available()
+    if not ok:
+        raise StageBlocked(f"{provider.name}: {why}")
+    provider.synthesise(text, destination, voice=TTS_VOICE, rate=rate or TTS_RATE)
     if not destination.is_file() or destination.stat().st_size == 0:
-        raise RuntimeError("Speech synthesis produced no audio.")
+        raise RuntimeError(f"{provider.name} produced no audio.")
     return destination
 
 
