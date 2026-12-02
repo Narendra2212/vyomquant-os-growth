@@ -1,0 +1,132 @@
+"""The media worker's entry point: tick the existing job queue, forever, for the heavy kinds.
+
+Run as `python -m app.worker` inside the worker image, where `COPY app ./app` makes `app` the
+package -- the same layout `uvicorn app.main:app` uses in the web image. From a repository
+checkout it is `python -m growth_api.app.worker`.
+
+WHY A LOOP AND NOT A SECOND SCHEDULER. n8n is the only scheduler in this architecture and
+`main.py` is explicit about the split: "n8n schedules and triggers; this service holds the
+logic". That holds here. This process schedules nothing -- it claims work that is already due in
+the `jobs` table and runs it. What it adds is a *place* for work the web host must not do, not a
+new source of work.
+
+So there is no Redis, no Celery and no second queue. `jobs.claim` is one atomic UPDATE with
+`FOR UPDATE SKIP LOCKED`, which already makes concurrent tickers safe: this loop and the web
+host's `POST /jobs/run` can run at the same time and take disjoint sets of rows. The only thing
+needed to keep them off each other's work is the kind filter, and that is an argument to
+`tick()`.
+
+THE DIVISION OF LABOUR, AND THE ORDER TO DEPLOY IT IN.
+
+    worker (this process)   ticks kinds=jobs.HEAVY_KINDS
+    growth-api              set JOB_EXCLUDE_KINDS=heavy, *after* this worker is running
+
+The order matters and the wrong order is a silent outage. `JOB_EXCLUDE_KINDS` is empty by
+default, so until someone sets it the web host keeps claiming everything -- which is correct for
+the deployment that exists today and has no worker. Setting it before a worker exists leaves
+media conversion, rendering and Veo generation queued with nothing to run them, and the only
+symptom is work that never finishes.
+
+WHAT THIS HOST NEEDS THAT THE WEB HOST DOES NOT. FFmpeg and ffprobe, `edge-tts`, `boto3` and
+`google-genai` -- `growth_api/requirements-worker.txt` and `Dockerfile.worker`. It does not need
+to serve HTTP and does not open a port: it reaches PostgreSQL and S3 outbound and nothing reaches
+it. One less listening socket is one less thing to secure.
+"""
+from __future__ import annotations
+
+import logging
+import os
+import signal
+import sys
+import time
+
+from . import jobs, safe
+
+log = logging.getLogger("growth.worker")
+
+#: Seconds between ticks when the previous tick found nothing. A claim is one indexed UPDATE, so
+#: polling this often is cheap; the interval exists to keep an idle worker from spinning.
+IDLE_SLEEP = int(os.getenv("WORKER_IDLE_SECONDS", "10"))
+
+#: Seconds between ticks when the previous tick did work. Short, because a Veo poll chain
+#: advances one step per tick and the campaign's wall time is the sum of those steps.
+BUSY_SLEEP = int(os.getenv("WORKER_BUSY_SECONDS", "2"))
+
+#: Jobs one tick may run. Lower than the API's default: a render is minutes, so a large batch
+#: would delay the reaper and the Veo polls behind it.
+TICK_LIMIT = int(os.getenv("WORKER_TICK_LIMIT", "4"))
+
+#: Which kinds this process claims. Defaults to the heavy set; `WORKER_KINDS=all` makes this a
+#: general worker, which is what a single-host deployment wants if it ever runs this at all.
+def _kinds() -> tuple[str, ...] | None:
+    raw = os.getenv("WORKER_KINDS", "heavy").strip().lower()
+    if raw == "all":
+        return None
+    if raw == "heavy":
+        return jobs.HEAVY_KINDS
+    return tuple(part.strip() for part in raw.split(",") if part.strip())
+
+
+_stop = False
+
+
+def _handle_signal(signum, _frame):
+    """Stop after the current tick rather than mid-job.
+
+    A render killed halfway leaves a temporary directory and a job in `running` that `reap()`
+    has to recover a lease later; finishing the tick costs a few seconds of shutdown and leaves
+    the queue consistent. Docker sends SIGTERM and waits ten seconds by default, which one tick
+    of four jobs can exceed -- so `stop_grace_period` is raised in the compose file rather than
+    this loop pretending it can always finish.
+    """
+    global _stop
+    _stop = True
+    log.info("worker: signal %s received, finishing the current tick", signum)
+
+
+def main() -> int:
+    logging.basicConfig(
+        level=os.getenv("WORKER_LOG_LEVEL", "INFO").upper(),
+        format="%(asctime)s %(levelname)s %(name)s %(message)s",
+    )
+    # The same redaction the API installs. A worker handles provider errors and storage keys,
+    # so it is at least as likely to log something that must not be readable.
+    logging.getLogger().addFilter(safe.RedactingFilter())
+
+    signal.signal(signal.SIGTERM, _handle_signal)
+    signal.signal(signal.SIGINT, _handle_signal)
+
+    kinds = _kinds()
+    jobs.register_handlers()
+    log.info("worker %s starting; kinds=%s limit=%s", jobs.WORKER_ID,
+             ",".join(kinds) if kinds else "all", TICK_LIMIT)
+
+    # Reported once at startup so the logs say what this host can actually do. A worker whose
+    # image is missing FFmpeg looks identical to a healthy one until a render fails.
+    from . import veo, video
+
+    for name, (ok, why) in {**video.capabilities(), **veo.capabilities()}.items():
+        log.info("capability %-12s %-13s %s", name, "ok" if ok else "MISSING", why)
+
+    while not _stop:
+        try:
+            result = jobs.tick(TICK_LIMIT, kinds=kinds)
+        except Exception:  # noqa: BLE001 - a worker that exits on a transient error is worse
+            # A database blip must not end the process: the container would restart, which is
+            # fine, but a crash loop also loses the capability report above and makes the real
+            # cause harder to find than one logged exception per tick.
+            log.exception("worker: tick failed")
+            time.sleep(IDLE_SLEEP)
+            continue
+        if result["ran"] or result["recovered"]:
+            log.info("tick %s", result)
+            time.sleep(BUSY_SLEEP)
+        else:
+            time.sleep(IDLE_SLEEP)
+
+    log.info("worker %s stopped", jobs.WORKER_ID)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

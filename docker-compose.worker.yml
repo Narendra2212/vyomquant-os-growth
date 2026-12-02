@@ -1,0 +1,120 @@
+# The media worker. ONE SERVICE, AND IT DOES NOT BELONG ON THE WEB HOST.
+#
+# `video.py` has said so since it was written: "Nothing here runs on the API host. The
+# production instance is 2 GB RAM and 2 vCPU shared with PostgreSQL, n8n and Caddy. An H.264
+# transcode there is an outage, not a slow request." The live host now also runs listmonk and
+# uptime-kuma, so there is less headroom than that comment assumed, not more. Do not
+# `docker compose -f docker-compose.lean.yml -f docker-compose.worker.yml up` on it.
+#
+# This file is separate from docker-compose.yml on purpose, and not only for hygiene:
+# `tests/test_repo_state.py::test_compose_declares_exactly_five_services` asserts that
+# docker-compose.yml declares exactly postgres, growth-api, n8n, caddy and backup. The worker
+# is a different host's stack, so it is a different file.
+#
+#   docker compose -f docker-compose.worker.yml up -d --build
+#
+# ---------------------------------------------------------------------------------------------
+# SIZING
+# ---------------------------------------------------------------------------------------------
+# Driven by FFmpeg, not by Python. One 1080p H.264 encode of a 60-second cut wants 2 vCPU and
+# roughly 1.5 GB resident, and `video._visual_track` holds every source clip of the concat open
+# at once -- a five-scene Veo pack plus stock footage is six to ten decoders in one filter graph.
+#
+#   minimum    2 vCPU / 4 GB / 40 GB disk      one render at a time, 720p
+#   sensible   2 vCPU / 8 GB / 80 GB disk      1080p, a Veo pack and a conversion concurrently
+#
+# Disk is the one people under-provision. A generated 8-second 1080p clip is 10-25 MB, a pack is
+# five of those, and `_render` stages the fetched clips, the voiceover, the visual track, the
+# muxed cut, the vertical cut and a thumbnail in one temporary directory before any of it is
+# stored. Budget 10x the finished video.
+#
+# WORKER_TICK_LIMIT defaults to 4. Raising it does not make renders faster -- they are already
+# CPU-bound -- it makes them contend, and it delays the Veo polls queued behind them.
+#
+# ---------------------------------------------------------------------------------------------
+# DATABASE CONNECTIVITY: THE DECISION THIS FILE CANNOT MAKE FOR YOU
+# ---------------------------------------------------------------------------------------------
+# The live stack publishes no PostgreSQL port. `docker-compose.lean.yml` gives postgres no
+# `ports:` at all, so it is reachable only on the Compose network, which is the right default
+# and the reason a worker on a second host cannot simply connect. Three ways out, in the order
+# they should be considered:
+#
+#   1. PRIVATE NETWORK (recommended). Put the worker in the same VPC/VPN as the database host
+#      and let it reach postgres over a private address. No public exposure, no tunnel to
+#      supervise. On Lightsail this is VPC peering or a second instance in the same VPC with
+#      the database port opened to that instance's private address only.
+#
+#   2. SSH TUNNEL. `ssh -N -L 5432:localhost:5432` from the worker host, with postgres bound to
+#      127.0.0.1 on the database host. Keeps the port off the internet. Costs a supervised
+#      long-lived connection, and a dropped tunnel looks exactly like a database outage.
+#
+#   3. RESIZE THE EXISTING HOST instead of adding one. 2 GB to 8 GB on the current instance and
+#      run this service there. Simplest operationally, one host to patch, no network change --
+#      and it is a resize of production, so it is a change that needs approving and a restart.
+#
+# What is NOT acceptable: publishing the PostgreSQL port to 0.0.0.0. The database holds creator
+# payout details and session tokens.
+#
+# Whichever is chosen, GROWTH_DB_URL below is the only thing that changes.
+#
+# ---------------------------------------------------------------------------------------------
+# DEPLOY ORDER. GETTING THIS BACKWARDS IS A SILENT OUTAGE.
+# ---------------------------------------------------------------------------------------------
+#   1. Start this worker and confirm from its logs that ffmpeg, ffprobe and edge-tts report ok.
+#   2. Only then set JOB_EXCLUDE_KINDS=heavy on growth-api and restart it.
+#
+# `JOB_EXCLUDE_KINDS` is empty by default, so until step 2 the web host keeps claiming
+# everything -- correct for the single-host deployment that exists today. Doing step 2 first
+# leaves media conversion, rendering and Veo generation queued with nothing to run them, and
+# the only symptom is work that never completes.
+services:
+  media-worker:
+    build:
+      context: ./growth_api
+      dockerfile: Dockerfile.worker
+    restart: unless-stopped
+    # Everything else comes from .env, including GROWTH_DB_URL, MEDIA_* and the VEO_* block.
+    # The same file the web host uses, so there is one place a credential lives.
+    env_file: .env
+    environment:
+      # Claim only the kinds the web host must not run. `all` makes this a general worker,
+      # which is what a single-host deployment would want if it ran this at all.
+      WORKER_KINDS: heavy
+      WORKER_TICK_LIMIT: ${WORKER_TICK_LIMIT:-4}
+      # S3 rather than local storage, and this is close to a requirement rather than a
+      # preference: with MEDIA_BACKEND=local the worker writes renders to its own disk, where
+      # the API host cannot read them, so /admin/media lists assets whose bytes are on another
+      # machine. Two hosts sharing a media library need shared storage.
+      MEDIA_BACKEND: ${MEDIA_BACKEND:-s3}
+      # Veo is served from us-central1 only; see .env.example.
+      GOOGLE_CLOUD_LOCATION: ${GOOGLE_CLOUD_LOCATION:-us-central1}
+      # Application Default Credentials. Mounted read-only below when a key file is used;
+      # leave this unset when the host has an attached service account or Workload Identity
+      # Federation, which is the better arrangement because there is no file to leak.
+      GOOGLE_APPLICATION_CREDENTIALS: ${GOOGLE_APPLICATION_CREDENTIALS:-}
+    volumes:
+      # Scratch space for FFmpeg. A named volume rather than the container filesystem so a
+      # large render cannot fill the overlay and take the Docker daemon with it, and so the
+      # space it uses is visible to `docker system df`.
+      - workertmp:/tmp
+      # The Google credential file, when one is used. Read-only, and ${...:-/dev/null} keeps
+      # the service startable when the variable is unset, which is the normal case on a host
+      # with an attached service account.
+      - ${GOOGLE_CREDENTIALS_FILE:-/dev/null}:${GOOGLE_APPLICATION_CREDENTIALS:-/dev/null}:ro
+    # Raised from Docker's default 10 seconds. `worker.py` stops after the current tick rather
+    # than mid-job, and a tick holding a 1080p render needs longer than ten seconds to reach
+    # the end of it. A render killed halfway leaves a job in `running` for `reap()` to recover
+    # a lease later, which costs JOB_LEASE_MINUTES of delay.
+    stop_grace_period: 5m
+    # A ceiling, not a target. Unbounded FFmpeg on a shared host invites the kernel OOM killer,
+    # and the same reasoning as the n8n cap in docker-compose.lean.yml applies: capped, Docker
+    # kills the worker and a restart brings it back.
+    mem_limit: ${WORKER_MEM_LIMIT:-6g}
+    # No ports. The worker reaches PostgreSQL, S3 and Vertex AI outbound; nothing reaches it.
+    #
+    # No healthcheck either, deliberately: it serves no HTTP, so the only honest liveness
+    # signal is that it is still claiming jobs, and that is visible on /admin/jobs where
+    # `locked_by` carries this worker's id. A `CMD true` healthcheck would report green for a
+    # process wedged on a dead database connection.
+volumes:
+  workertmp:

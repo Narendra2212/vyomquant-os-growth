@@ -1,0 +1,40 @@
+# The media worker image: the same application code, plus the things the web image must not grow.
+#
+# `Dockerfile` next to this one stays six lines and installs only requirements.txt, because it
+# builds the image serving growth.vyomquant.in on a 2 GB / 2 vCPU host shared with PostgreSQL,
+# n8n, Caddy and listmonk. FFmpeg, edge-tts, boto3 and the Google Gen AI SDK all live here
+# instead. `growth_api/app/video.py` and `growth_api/app/veo.py` probe for each of them and
+# report what a host is missing, so the identical code is correct on both.
+#
+# Build and run from the repository root:
+#   docker compose -f docker-compose.worker.yml up -d --build
+FROM python:3.12-slim
+
+# ffmpeg brings ffprobe, and the pipeline needs both: video.ffmpeg_available() refuses to render
+# with only one of them, because every probe in media.py and video.py calls ffprobe directly.
+# --no-install-recommends keeps the Debian ffmpeg package from pulling an X11 stack into a
+# headless container.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ffmpeg ca-certificates \
+ && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /srv
+
+# Both files, in this order: requirements-worker.txt begins with `-r requirements.txt`, so the
+# base application dependencies resolve from the same pip invocation and the two cannot drift
+# into incompatible versions.
+COPY requirements.txt requirements-worker.txt ./
+RUN pip install --no-cache-dir -r requirements-worker.txt
+
+COPY app ./app
+
+# Unbuffered, so `docker compose logs -f` shows a tick as it happens rather than when a 4 KB
+# buffer fills. A worker's logs are the only window into it: it serves no HTTP and has no page.
+ENV PYTHONUNBUFFERED=1
+
+# No EXPOSE and no port. The worker reaches PostgreSQL, S3 and Vertex AI outbound; nothing
+# reaches it. One fewer listening socket is one fewer thing to secure.
+#
+# Run as a package module, not a path, so the relative imports in app/ resolve the same way
+# they do under uvicorn in the web image.
+CMD ["python", "-m", "app.worker"]
