@@ -28,21 +28,37 @@
 -- checks, so there is no user input to constrain.
 ALTER TABLE payouts ADD COLUMN IF NOT EXISTS hold_reason TEXT;
 
--- Documented here because it is the thing a reader of this file will want to know next, and
--- because it is the reason this migration does not tighten anything.
+-- WHY THIS MIGRATION DOES NOT TIGHTEN `payouts_currency_mirror`.
 --
--- `payouts_currency_mirror` is CHECK (currency <> 'INR' OR (gross_inr = gross_minor/100 AND ...)).
--- With `gross_minor` NULL that comparison is NULL, the OR is NULL, and a CHECK rejects only on
--- FALSE -- so the constraint that exists to keep the two money representations in lockstep
--- permits one of them to be absent entirely. Before task 13.1, `run_payouts` wrote only the
--- NUMERIC columns, which is exactly the hole the constraint did not close: every payout row had
--- NULL minor units and `affiliate_stats_minor` COALESCEd the NULL sum to zero, so a creator who
--- had been paid saw "Paid to you" read as zero on their own portal.
+-- The constraint is CHECK (currency <> 'INR' OR (gross_inr = gross_minor/100 AND ...)). With
+-- `gross_minor` NULL that comparison is NULL, the OR is NULL, and a CHECK rejects only on FALSE,
+-- so the constraint that exists to keep the two money representations in lockstep permits one of
+-- them to be absent. Before task 13.1 `run_payouts` wrote only the NUMERIC columns, so it landed
+-- in exactly that gap: the row carried NULL minor units, and because `affiliate_stats_minor`
+-- COALESCEs the NULL sum to zero, a creator who had been paid read "Paid to you" as zero.
 --
--- 13.1 now writes both representations on every insert, so new rows satisfy the mirror properly.
--- Tightening the CHECK to `gross_minor IS NOT NULL AND ...` is deliberately NOT done here: it is
--- a separate decision with a migration-order consequence, because any pre-existing payout row
--- written by the old code has NULL minor units and would make the ALTER fail on a live database.
--- Closing it needs either a backfill of those rows or a NOT VALID constraint, and which one is
--- right depends on whether the historical rows can be recomputed -- a question for the owner of
--- the books, not for this file.
+-- Requiring the minor columns here looks like the obvious companion fix. It is wrong, and the
+-- reason is worth writing down because the next reader will have the same idea.
+--
+-- The legacy insert shape is a *required capability*, not an accident. R7.2, R7.3 and R7.4 make
+-- the money migration additive precisely so that a writer naming only the pre-005 columns keeps
+-- working, and `test_money_schema.py::test_a_legacy_insert_succeeds_and_lands_as_inr` asserts it
+-- by inserting a payout with no minor columns at all and requiring the statement to succeed.
+-- A CHECK rejecting NULL minor units would fail that test by design, not by accident: it would
+-- withdraw the compatibility the additive migration was built to provide.
+--
+-- The NULLs are also not permanent, which removes the rest of the motivation. `migrate.run()`
+-- globs every file in app/sql/ on every container start, and 005 carries
+--     UPDATE payouts SET gross_minor = inr_to_minor(gross_inr), ... WHERE gross_minor IS NULL;
+-- so a row written by the old engine is filled in on the next deploy. That is measured, not
+-- assumed: a payout inserted with the three NUMERIC columns alone read
+-- (NULL, NULL, NULL) with `affiliate_stats_minor.paid_out_minor` = 0, and after one `migrate.run()`
+-- read (220000, 0, 220000) with the portal total at 220000. `test_prop_money_migration.py` holds
+-- that as a property -- it seeds legacy-shaped payout rows and asserts
+-- `gross_minor == money.from_major(gross_inr, 'INR').minor` for all three columns after the run.
+--
+-- So the invariant is guarded in the right place already, and it is not this constraint. The
+-- writer is what has to be correct, and `test_payout_engine.py::
+-- test_both_money_representations_are_written_on_every_payout` is what fails if `run_payouts`
+-- ever stops writing both. A constraint strong enough to catch that would also reject the legacy
+-- shape two other tests require, which is why this file adds a column and tightens nothing.
