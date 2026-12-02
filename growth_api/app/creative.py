@@ -1,0 +1,2444 @@
+"""Creative Production Studio: the dashboard, the Vizard job chain, cost, and asset provenance.
+
+This module owns the rows, the jobs and the admin pages for the creative providers.
+`vizard.py` and `adobe_express.py` own their providers and know nothing about either.
+`obsdevice.py` owns the OBS device surface. The split is the one `storage.py`/`media.py` and
+`veo.py`/`veostudio.py` already make, and it is what lets every provider rule be tested without
+a database and every orchestration rule be tested without a provider.
+
+WHAT THIS ADDS TO THE EXISTING PIPELINE, AND WHAT IT REFUSES TO ADD.
+
+Four creative tools become four more *sources of media*. They do not become a second library, a
+second renderer, a second approval queue or a second publishing path:
+
+- A clip, a recording and an imported design are `media_assets` rows written through
+  `storage.save_path`, so `/admin/media` lists them and `media.plan_variants` can target them.
+- Composition is `video.py`'s existing FFmpeg stage. `ready_clips_for_project` hands it storage
+  keys and the filter chain never learns where they came from -- the same property that let Veo
+  be added without an FFmpeg implementation.
+- Publication is `publishing.create_item`, which runs `compliance.check` and opens the existing
+  approval queue. Nothing in this module calls a social platform, and no route in it writes
+  `social_platform_targets`.
+
+THE JOB CHAIN, AND WHY IT IS THREE JOBS AND NOT ONE.
+
+`jobs.LEASE_MINUTES` is 15 and `reap()` returns any claim older than that to the queue. A Vizard
+project takes minutes and may take tens of minutes; the provider's own guidance is to poll every
+thirty seconds. A handler that submitted and then polled in a loop would lose its lease
+mid-flight, be reaped, be claimed by another tick, and submit the same video a second time -- and
+a second submission consumes the account's upload minutes again. So nothing blocks:
+
+    vizard_submit   claim 'queued' -> 'submitted', sign a source URL, POST /create,
+                    persist the project id, -> 'processing', queue the first poll
+    vizard_poll     GET /query; still processing -> bump poll_count, queue the next poll;
+                    clips reported -> 'retrieving', queue retrieval
+    vizard_fetch    download each clip, store it, register a media_asset, insert vizard_clips,
+                    -> 'completed' or 'partially_completed'
+
+Each step is seconds of wall time. The state that survives between them is
+`vizard_projects.external_project_id`, which is why a worker crash, a deploy or an expired lease
+costs a poll interval rather than a submission.
+
+THREE GUARDS AGAINST PAYING TWICE, BECAUSE ONE IS NOT ENOUGH.
+
+1. `jobs.enqueue(idempotency_key=...)` returns the existing row instead of queueing a second
+   job. Keys are derived, never random: `vizard:project:{id}:submit` and, for polls,
+   `vizard:project:{id}:poll:{poll_count}` -- the counter is a column, so a repeated tick
+   re-derives the key it already used and enqueues nothing.
+2. The claim is a conditional UPDATE: `SET status='submitted' WHERE status='queued'`. Two
+   workers racing past guard 1 cannot both get a row back, because only one UPDATE matches.
+3. `uq_vizard_projects_external` makes one provider project per row, so no retrieval bug can
+   register two sets of clips for one submission.
+
+AND ONE CASE NO GUARD CAN FIX, HANDLED BY SAYING SO. A worker that dies after calling the
+provider but before writing the project id leaves a row in `submitted` whose minutes may already
+be spent and whose project cannot be found. `vizard_sweep` moves it to `failed` with that written
+in the error, rather than to `queued` where it would be charged again. An operator reconciles it
+against the Vizard workspace; the application will not guess.
+
+GIVING A PRIVATE ASSET TO A PUBLIC PROVIDER.
+
+Vizard pulls the source over HTTP, and library media is private: S3 objects carry no public ACL
+and the only read path is an authenticated route. Proxying several hundred megabytes through a
+2 GB web host is not an option, so the source is a narrow, expiring grant -- an S3 presigned GET
+where S3 is the backend, and otherwise an HMAC-signed single-asset route defined at the bottom of
+this module. Both are equivalent in power to each other and strictly weaker than the credential
+this process already holds. Neither is logged, rendered or stored: `ClipRequest.redacted()`
+exists precisely so the stored configuration cannot carry one.
+"""
+from __future__ import annotations
+
+import hashlib
+import hmac
+import ipaddress
+import json
+import logging
+import os
+import socket
+import tempfile
+import urllib.error
+import urllib.parse
+import urllib.request
+from datetime import datetime, timezone
+from pathlib import Path
+
+from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import HTMLResponse, RedirectResponse, StreamingResponse
+
+from . import adobe_express, jobs, media, obsdevice, storage, veo, video, vizard
+from .auth import audit, current_user
+from .common import require_admin, require_editor, require_key, require_viewer
+from .db import one, q
+from .orgs import require_org
+from .ui import admin_page, esc
+
+log = logging.getLogger(__name__)
+router = APIRouter(tags=["creative"])
+
+#: Statuses with worker work still to do.
+ACTIVE_VIZARD = ("queued", "submitted", "processing", "retrieving")
+#: Statuses nothing will move without an operator.
+TERMINAL_VIZARD = ("completed", "partially_completed", "failed", "blocked", "cancelled")
+
+STATUS_PILL = {
+    "draft": "", "queued": "", "submitted": "warn", "processing": "warn", "retrieving": "warn",
+    "completed": "ok", "partially_completed": "warn", "failed": "bad", "blocked": "bad",
+    "cancelled": "", "stored": "ok", "uploading": "warn", "recording": "warn",
+    "paused": "warn", "stopped": "ok", "pending": "", "approved": "ok", "offline": "warn",
+    "revoked": "bad", "imported": "ok", "exported": "ok", "editing": "warn",
+}
+
+VIZARD_STATUS_HELP = {
+    "draft": "Created, nothing sent. Nothing is billable.",
+    "queued": "Authorised for submission; a worker will send it.",
+    "submitted": "Being sent to Vizard now. Account minutes may be consumed in this window.",
+    "processing": "Vizard is clipping. Progress is polled on the job tick.",
+    "retrieving": "Clips are ready and are being copied into media storage.",
+    "completed": "Every clip is in the media library.",
+    "partially_completed": "Some clips are stored and some could not be retrieved. The stored "
+                           "ones were paid for and are usable.",
+    "failed": "Retries are exhausted or the provider failed. See the error.",
+    "blocked": "Needs a person: configuration, instruction content, or budget.",
+    "cancelled": "Stopped by an operator.",
+}
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+# ---------------------------------------------------------------------------------------------
+# provider readiness, for the dashboard
+# ---------------------------------------------------------------------------------------------
+
+def provider_states() -> dict[str, dict]:
+    """Every creative provider's readiness, in one shape the dashboard can render uniformly.
+
+    Each provider's own adapter answers for itself, so this function holds no knowledge of what
+    any of them needs -- which is what keeps a new provider from requiring an edit here beyond
+    one line. Explanations name configuration *variables* and never values, because this is
+    rendered on a page.
+    """
+    states: dict[str, dict] = {}
+
+    for key, label, caps, ready_fn in (
+        ("obs", "OBS Studio", obsdevice.capabilities, None),
+        ("veo", "Google Veo 3.1", veo.capabilities, veo.ready),
+        ("vizard", "Vizard AI", vizard.capabilities, vizard.ready),
+        ("adobe_express", "Adobe Express", adobe_express.capabilities, adobe_express.ready),
+    ):
+        try:
+            capabilities = caps()
+        except Exception as exc:  # noqa: BLE001 - one broken probe must not blank the dashboard
+            log.exception("creative: capability probe failed for %s", key)
+            states[key] = {
+                "label": label, "connected": False, "configured": False,
+                "capabilities": {},
+                "problems": [f"The {label} status probe failed ({type(exc).__name__})."],
+            }
+            continue
+        if ready_fn is not None:
+            try:
+                ok, problems = ready_fn()
+            except Exception:  # noqa: BLE001
+                ok, problems = False, [f"The {label} readiness probe failed."]
+        else:
+            ok = all(state for state, _ in capabilities.values())
+            problems = [why for state, why in capabilities.values() if not state]
+        states[key] = {
+            "label": label,
+            "connected": ok,
+            "configured": any(state for state, _ in capabilities.values()),
+            "capabilities": capabilities,
+            "problems": problems,
+        }
+    return states
+
+
+# ---------------------------------------------------------------------------------------------
+# source URLs: the one place a private asset is exposed to a provider
+# ---------------------------------------------------------------------------------------------
+
+def _grant_signature(asset_id: int, expires_at: int) -> str:
+    """HMAC over the asset and its expiry, keyed by the application secret.
+
+    The expiry is *inside* the signature, which is what makes it a grant rather than a hint: a
+    caller cannot extend it without the key. `GROWTH_SECRET` is the same secret the rest of the
+    application signs with, and it is never rendered or logged.
+    """
+    secret = (os.getenv("GROWTH_SECRET", "") or "").encode()
+    if not secret:
+        raise HTTPException(500, "GROWTH_SECRET is not configured, so no signed media link "
+                                 "can be issued.")
+    message = f"creative-grant:{int(asset_id)}:{int(expires_at)}".encode()
+    return hmac.new(secret, message, hashlib.sha256).hexdigest()
+
+
+def grant_url(asset_id: int, ttl_seconds: int) -> str:
+    """An HMAC-signed, expiring, read-only URL for one asset.
+
+    Used when S3 presigning is unavailable. Deliberately narrow: one asset id, an expiry bound
+    into the signature, no range, no listing, no write. That makes it equivalent in power to the
+    S3 presigned URL it stands in for, and strictly weaker than this process's own credential.
+    """
+    public = (os.getenv("GROWTH_PUBLIC_URL", "") or "").rstrip("/")
+    if not public:
+        raise HTTPException(400, "GROWTH_PUBLIC_URL is not set, so no externally reachable "
+                                 "source link can be issued for this asset.")
+    expires_at = int(_now().timestamp()) + max(60, int(ttl_seconds))
+    signature = _grant_signature(asset_id, expires_at)
+    return f"{public}/media/grant/{int(asset_id)}?exp={expires_at}&sig={signature}"
+
+
+def source_url_for_asset(asset: dict, ttl_seconds: int) -> tuple[str, str]:
+    """A URL a provider can fetch this asset from, and the mechanism used.
+
+    S3 presigning first, because the bytes then go from S3 to the provider and never touch the
+    web host -- which matters when the host is 2 GB and the file is a one-hour recording. The
+    signed grant route is the fallback for the local backend.
+
+    The returned URL is a bearer secret for its lifetime. Callers must not log, render or store
+    it; `vizard.ClipRequest.redacted()` is what keeps it out of the stored configuration.
+    """
+    url, why = storage.signed_url(asset["storage_key"], ttl_seconds)
+    if url:
+        return url, why
+    return grant_url(asset["id"], ttl_seconds), ("Signed grant route, valid for "
+                                                 f"{ttl_seconds} seconds. {why}")
+
+
+# ---------------------------------------------------------------------------------------------
+# SSRF-guarded download: the one place a provider-supplied URL is fetched
+# ---------------------------------------------------------------------------------------------
+
+#: Hosts a provider URL may never resolve to. Checked against the *resolved addresses*, not the
+#: hostname, because a name that resolves to 169.254.169.254 is the attack and the name itself
+#: can be anything.
+def _is_forbidden_address(address: str) -> bool:
+    try:
+        parsed = ipaddress.ip_address(address)
+    except ValueError:
+        return True
+    return (parsed.is_private or parsed.is_loopback or parsed.is_link_local
+            or parsed.is_multicast or parsed.is_reserved or parsed.is_unspecified)
+
+
+def _validate_remote_url(raw: str) -> str:
+    """Refuse a URL that is not a plain HTTPS fetch of a public host.
+
+    A clip URL comes from the provider's JSON, which makes it untrusted input pointed at our
+    network. The three checks are the ones that matter: the scheme, so a `file://` or `gopher://`
+    cannot be dereferenced; the absence of credentials and a port override, so the URL cannot
+    smuggle an identity or reach an internal service on a high port; and every resolved address,
+    so a public name pointing at link-local metadata is refused.
+    """
+    try:
+        parsed = urllib.parse.urlsplit(raw)
+    except ValueError:
+        raise HTTPException(400, "That media URL could not be parsed.") from None
+    if parsed.scheme != "https":
+        raise ValueError("Only HTTPS media URLs are fetched.")
+    if parsed.username or parsed.password:
+        raise ValueError("A media URL may not carry credentials.")
+    host = parsed.hostname or ""
+    if not host:
+        raise ValueError("That media URL has no host.")
+    if parsed.port not in (None, 443):
+        raise ValueError("A media URL may only use the standard HTTPS port.")
+    try:
+        resolved = socket.getaddrinfo(host, 443, proto=socket.IPPROTO_TCP)
+    except OSError:
+        raise ValueError("That media URL's host could not be resolved.") from None
+    for entry in resolved:
+        if _is_forbidden_address(entry[4][0]):
+            # Named without the address, so a probe cannot use the error text to map the
+            # network it was pointed at.
+            raise ValueError("That media URL resolves to an address this system will not "
+                             "fetch.")
+    return raw
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Refuse redirects outright rather than re-validating each hop.
+
+    A redirect chain is where SSRF defences usually fail: the first URL passes every check and
+    the third points at the metadata service. Vizard serves clips from a CDN with direct links,
+    so refusing redirects costs nothing here and removes the whole class of bug. If a provider
+    later needs them, the fix is a bounded loop that calls `_validate_remote_url` on every hop --
+    not relaxing this.
+    """
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: D102
+        raise urllib.error.HTTPError(
+            req.full_url, code,
+            "This download refuses redirects; the provider returned one.", headers, fp)
+
+
+def download_to(url: str, destination: Path, *, max_bytes: int, timeout: int = 300) -> int:
+    """Fetch a validated remote URL to a local path, bounded. Returns the byte count.
+
+    The ceiling is enforced **while streaming**, not from `Content-Length`: a header is a claim
+    by the sender, and a response can declare one megabyte and deliver a gigabyte. The partial
+    file is removed on breach, so a refused download leaves nothing behind.
+    """
+    try:
+        _validate_remote_url(url)
+    except ValueError as exc:
+        raise vizard.VizardRefused(str(exc)) from None
+
+    opener = urllib.request.build_opener(_NoRedirect)
+    request = urllib.request.Request(url, headers={"User-Agent": "VyomQuant-GrowthOS/1.0"})
+    total = 0
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        with opener.open(request, timeout=timeout) as response, destination.open("wb") as out:
+            while True:
+                block = response.read(1024 * 1024)
+                if not block:
+                    break
+                total += len(block)
+                if total > max_bytes:
+                    raise vizard.VizardRefused(
+                        f"That clip exceeds the {max_bytes // (1024 * 1024)} MB download "
+                        f"ceiling (VIZARD_MAX_CLIP_BYTES).")
+                out.write(block)
+    except vizard.VizardError:
+        destination.unlink(missing_ok=True)
+        raise
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        destination.unlink(missing_ok=True)
+        raise vizard.VizardProviderError(
+            f"The clip could not be downloaded ({type(exc).__name__}).") from None
+    if total == 0:
+        destination.unlink(missing_ok=True)
+        raise vizard.VizardProviderError("The provider returned an empty clip.")
+    return total
+
+
+# ---------------------------------------------------------------------------------------------
+# usage and budgets
+# ---------------------------------------------------------------------------------------------
+
+def record_usage(*, org_id: int, provider: str, operation_type: str,
+                 campaign_id: int | None = None, session_id: int | None = None,
+                 actor_id: int | None = None, model_or_service: str = "",
+                 request_reference: str = "", units: float | None = None, unit: str = "",
+                 estimated: float | None = None, metadata: dict | None = None) -> None:
+    """Append one row to the usage ledger.
+
+    `estimated` is passed through as given, including None. Nothing here substitutes zero for an
+    unknown cost: a zero would tell an operator that a provider requiring a paid subscription
+    was free, and that is the one thing this dashboard must never say.
+    """
+    q("""INSERT INTO creative_provider_usage
+           (org_id, campaign_id, session_id, actor_id, provider, model_or_service,
+            operation_type, request_reference, units_consumed, unit, estimated_cost,
+            usage_metadata)
+         VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+      (org_id, campaign_id, session_id, actor_id, provider, model_or_service[:120],
+       operation_type[:60], request_reference[:200], units, unit[:30], estimated,
+       json.dumps(metadata or {})))
+
+
+def budget_for(org_id: int, provider: str, campaign_id: int | None) -> dict | None:
+    """The ceiling that applies, campaign-specific first then organisation-wide.
+
+    Two lookups rather than a COALESCE over one, because a campaign budget of zero is a real
+    instruction ("spend nothing more on this campaign") and must not fall through to the
+    organisation default.
+    """
+    if campaign_id is not None:
+        row = one("""SELECT * FROM creative_budgets
+                      WHERE org_id = %s AND provider = %s AND campaign_id = %s""",
+                  (org_id, provider, campaign_id))
+        if row is not None:
+            return row
+    return one("""SELECT * FROM creative_budgets
+                   WHERE org_id = %s AND provider = %s AND campaign_id IS NULL""",
+               (org_id, provider))
+
+
+def month_to_date_estimate(org_id: int, provider: str, campaign_id: int | None = None) -> float:
+    """Estimated spend this calendar month, for the budget check and the dashboard.
+
+    Sums `estimated_cost` and ignores NULLs, which means an unpriced provider contributes
+    nothing to a budget. That is the honest arithmetic -- an unknown cost cannot be summed -- and
+    it is why `rate_status()` reports a missing rate on the dashboard: without it, a budget is
+    not enforceable.
+    """
+    predicates = ["org_id = %s", "provider = %s",
+                  "created_at >= date_trunc('month', now())"]
+    params: list[object] = [org_id, provider]
+    if campaign_id is not None:
+        predicates.append("campaign_id = %s")
+        params.append(campaign_id)
+    row = one(f"""SELECT coalesce(sum(estimated_cost), 0) AS total
+                    FROM creative_provider_usage WHERE {' AND '.join(predicates)}""",
+              tuple(params))
+    return float((row or {}).get("total") or 0)
+
+
+def budget_refusal(org_id: int, provider: str, campaign_id: int | None,
+                   this_request: float | None) -> str | None:
+    """The reason this spend must be refused, or None.
+
+    Checked where refusing is still free, which is before the provider call -- not at creation,
+    because creation is not when money is spent and sibling submissions may have landed in
+    between.
+
+    An unpriced request is *not* refused for want of an estimate. Blocking every submission
+    because no rate is configured would make an unconfigured price a global outage; the
+    dashboard reports the gap instead, and the provider's own account limits remain the backstop.
+    """
+    budget = budget_for(org_id, provider, campaign_id)
+    if budget is None:
+        return None
+    if not budget["enabled"]:
+        return (f"{provider} is switched off for this "
+                f"{'campaign' if budget['campaign_id'] else 'organisation'}. An admin can "
+                f"re-enable it on the creative usage page.")
+    if this_request is None:
+        return None
+    if budget["max_job_usd"] is not None and this_request > float(budget["max_job_usd"]):
+        return (f"This request's estimated cost is ${this_request:.2f}, over the "
+                f"${float(budget['max_job_usd']):.2f} per-job ceiling.")
+    if budget["monthly_usd"] is not None:
+        spent = month_to_date_estimate(org_id, provider, budget["campaign_id"])
+        if spent + this_request > float(budget["monthly_usd"]):
+            return (f"This request would take {provider} spend this month to "
+                    f"${spent + this_request:.2f}, over the "
+                    f"${float(budget['monthly_usd']):.2f} ceiling. Raise the budget or wait "
+                    f"for the next month.")
+    return None
+
+
+# ---------------------------------------------------------------------------------------------
+# creative sessions
+# ---------------------------------------------------------------------------------------------
+
+def open_session(*, org_id: int, source_type: str, provider: str, user_id: int | None,
+                 campaign_id: int | None = None, configuration: dict | None = None,
+                 reference_id: int | None = None, status: str = "queued") -> dict:
+    """Record that an operator started creative work, for the history page."""
+    return one("""INSERT INTO creative_sessions
+                    (org_id, campaign_id, user_id, source_type, provider, status,
+                     configuration, reference_id)
+                  VALUES (%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *""",
+               (org_id, campaign_id, user_id, source_type, provider, status,
+                json.dumps(configuration or {}), reference_id))
+
+
+def _close_session(session_id: int | None, status: str) -> None:
+    if session_id:
+        q("""UPDATE creative_sessions SET status = %s, updated_at = now() WHERE id = %s""",
+          (status, session_id))
+
+
+# ---------------------------------------------------------------------------------------------
+# Vizard: creation and operator actions
+# ---------------------------------------------------------------------------------------------
+
+def get_project(project_id: int, org_id: int) -> dict | None:
+    return one("""SELECT p.*, a.filename AS source_filename, a.duration_s AS source_duration,
+                         a.storage_key AS source_key, u.name AS requester,
+                         c.title AS campaign_title
+                    FROM vizard_projects p
+                    LEFT JOIN media_assets a ON a.id = p.source_media_asset_id
+                    LEFT JOIN users u ON u.id = p.requested_by
+                    LEFT JOIN video_projects c ON c.id = p.campaign_id
+                   WHERE p.id = %s AND p.org_id = %s""", (project_id, org_id))
+
+
+def list_projects(org_id: int, limit: int = 40) -> list[dict]:
+    return q("""SELECT p.*, a.filename AS source_filename, c.title AS campaign_title,
+                       (SELECT count(*) FROM vizard_clips k
+                         WHERE k.vizard_project_id = p.id AND k.status = 'stored') AS stored
+                  FROM vizard_projects p
+                  LEFT JOIN media_assets a ON a.id = p.source_media_asset_id
+                  LEFT JOIN video_projects c ON c.id = p.campaign_id
+                 WHERE p.org_id = %s ORDER BY p.created_at DESC LIMIT %s""",
+             (org_id, max(1, min(int(limit), 200))))
+
+
+def project_clips(project_id: int, org_id: int) -> list[dict]:
+    return q("""SELECT k.*, a.filename, a.bytes, a.width, a.height
+                  FROM vizard_clips k
+                  LEFT JOIN media_assets a ON a.id = k.media_asset_id
+                 WHERE k.vizard_project_id = %s AND k.org_id = %s
+                 ORDER BY k.id""", (project_id, org_id))
+
+
+def create_vizard_project(*, org_id: int, asset_id: int, actor_id: int,
+                          campaign_id: int | None, language: str,
+                          prefer_lengths: list[int], aspect_ratio: int, clip_model: str,
+                          subtitles: bool, headline: bool, remove_silence: bool,
+                          auto_emoji: bool, highlight_keywords: bool, auto_broll: bool,
+                          max_clip_number: int | None, keywords: str, project_name: str,
+                          template_id: int | None, autostart: bool = True) -> dict:
+    """Validate a submission and record it. Nothing billable happens here.
+
+    Validation runs now, against a throwaway source URL, so an operator learns about a rejected
+    container, a forbidden instruction or a cost ceiling on the form rather than from a failed
+    job fifteen minutes later. The real source URL is signed at submission time, because a grant
+    minted here would be most of an hour stale by the time a worker used it.
+    """
+    asset = one("""SELECT * FROM media_assets
+                    WHERE id = %s AND org_id = %s AND kind = 'video'""", (asset_id, org_id))
+    if asset is None:
+        raise HTTPException(404, "No such video in this organisation's media library.")
+
+    # The container boundary, named before validation reaches it so the operator is told what to
+    # do rather than only what is wrong. An OBS recording is Matroska and Vizard does not accept
+    # Matroska; `prepare_for_clipping` is the one-click remux that resolves it.
+    if needs_remux_for_clipping(asset):
+        raise HTTPException(
+            400, f"Vizard does not accept this container. Use \"Prepare for clipping\" on "
+                 f"asset #{asset_id} to make an MP4 copy by stream-copying it -- no re-encode "
+                 f"and no quality loss -- then submit that copy.")
+
+    # A placeholder HTTPS URL that satisfies the scheme rule without minting a real grant. Only
+    # the filename's extension and the duration drive the checks that matter here.
+    request = vizard.validate(
+        source_url="https://example.invalid/validation-only",
+        source_filename=asset["filename"],
+        language=language,
+        prefer_lengths=tuple(prefer_lengths),
+        aspect_ratio=aspect_ratio,
+        clip_model=clip_model,
+        subtitles=subtitles,
+        headline=headline,
+        remove_silence=remove_silence,
+        auto_emoji=auto_emoji,
+        highlight_keywords=highlight_keywords,
+        auto_broll=auto_broll,
+        max_clip_number=max_clip_number,
+        keywords=keywords,
+        project_name=project_name,
+        template_id=template_id,
+        source_duration_seconds=float(asset["duration_s"]) if asset["duration_s"] else None,
+    )
+
+    refusal = budget_refusal(org_id, "vizard", campaign_id, request.estimated_cost_usd)
+    if refusal:
+        raise HTTPException(400, refusal)
+
+    session = open_session(org_id=org_id, source_type="vizard_clipping", provider="vizard",
+                           user_id=actor_id, campaign_id=campaign_id,
+                           configuration=request.redacted())
+    project = one("""INSERT INTO vizard_projects
+                       (org_id, campaign_id, session_id, source_media_asset_id, requested_by,
+                        status, mode, language, configuration, source_duration_seconds,
+                        estimated_cost_usd)
+                     VALUES (%s,%s,%s,%s,%s,%s,'clipping',%s,%s,%s,%s)
+                     RETURNING *""",
+                  (org_id, campaign_id, session["id"], asset_id, actor_id,
+                   "queued" if autostart else "draft", request.language,
+                   json.dumps(request.redacted()),
+                   float(asset["duration_s"]) if asset["duration_s"] else None,
+                   request.estimated_cost_usd))
+    q("UPDATE creative_sessions SET reference_id = %s WHERE id = %s",
+      (project["id"], session["id"]))
+    audit("vizard_project_created", f"vizard project #{project['id']}",
+          f"asset #{asset_id}, {len(request.prefer_lengths)} length preference(s)")
+    if autostart:
+        start_project(project["id"], org_id)
+    return get_project(project["id"], org_id)
+
+
+def start_project(project_id: int, org_id: int) -> dict:
+    """Authorise submission. The point at which spending becomes possible.
+
+    Refuses before enqueueing anything when the provider is not ready, so a project cannot sit
+    in `queued` with a job that fails three times and backs off for an hour against a missing
+    environment variable.
+    """
+    project = get_project(project_id, org_id)
+    if project is None:
+        raise HTTPException(404, "No such Vizard project.")
+    if project["status"] not in ("draft", "queued"):
+        raise HTTPException(400, f"This project is {project['status']} and cannot be "
+                                 f"submitted again.")
+    ok, problems = vizard.ready()
+    if not ok:
+        raise HTTPException(400, "Vizard is not ready on this deployment: " + " ".join(problems))
+
+    q("""UPDATE vizard_projects SET status = 'queued', error = NULL, updated_at = now()
+          WHERE id = %s AND org_id = %s""", (project_id, org_id))
+    jobs.enqueue("vizard_submit", {"project_id": project_id}, org_id=org_id,
+                 idempotency_key=f"vizard:project:{project_id}:submit", max_attempts=3)
+    audit("vizard_project_started", f"vizard project #{project_id}")
+    return {"project_id": project_id, "queued": True}
+
+
+def retry_project(project_id: int, org_id: int) -> dict:
+    """Resubmit a terminal project as a fresh submission.
+
+    The old idempotency keys are nulled first, because a key makes a repeat enqueue a no-op and
+    the operator is deliberately asking for the work to happen again. Scoped by prefix with a
+    single `%` -- it is a bound value, not SQL text.
+
+    A project that reached `submitted` or beyond is **not** retried in place. Its minutes may
+    already be spent, so a retry creates a new row rather than reusing one whose provider state
+    is unknown; that keeps the usage ledger's one-row-per-charge property true.
+    """
+    project = get_project(project_id, org_id)
+    if project is None:
+        raise HTTPException(404, "No such Vizard project.")
+    if project["status"] in ACTIVE_VIZARD:
+        raise HTTPException(400, f"This project is {project['status']}; wait for it to finish "
+                                 f"or cancel it first.")
+
+    q("""UPDATE jobs SET idempotency_key = NULL
+          WHERE idempotency_key LIKE %s AND status IN ('done', 'failed', 'cancelled')""",
+      (f"vizard:project:{project_id}:%",))
+    q("""UPDATE vizard_projects
+            SET status = 'queued', error = NULL, provider_code = NULL,
+                external_project_id = NULL, poll_count = 0, submitted_at = NULL,
+                completed_at = NULL, updated_at = now()
+          WHERE id = %s AND org_id = %s""", (project_id, org_id))
+    jobs.enqueue("vizard_submit", {"project_id": project_id}, org_id=org_id,
+                 idempotency_key=f"vizard:project:{project_id}:submit:retry:{_now():%Y%m%d%H%M%S}",
+                 max_attempts=3)
+    audit("vizard_project_retried", f"vizard project #{project_id}")
+    return {"project_id": project_id, "requeued": True}
+
+
+def cancel_project(project_id: int, org_id: int) -> dict:
+    """Stop a project and cancel its queued jobs.
+
+    Vizard documents no cancellation endpoint, so this is local: the chain stops advancing and
+    the row says cancelled. If the provider was already clipping, the minutes are spent and the
+    message says so rather than implying a refund.
+    """
+    project = get_project(project_id, org_id)
+    if project is None:
+        raise HTTPException(404, "No such Vizard project.")
+    if project["status"] in TERMINAL_VIZARD:
+        raise HTTPException(400, f"This project is already {project['status']}.")
+
+    q("""UPDATE jobs SET status = 'cancelled', locked_at = NULL, locked_by = NULL,
+                         updated_at = now()
+          WHERE status = 'queued' AND idempotency_key LIKE %s""",
+      (f"vizard:project:{project_id}:%",))
+    q("""UPDATE vizard_projects
+            SET status = 'cancelled', completed_at = now(), updated_at = now(),
+                error = CASE WHEN status IN ('submitted', 'processing', 'retrieving')
+                             THEN 'Cancelled after submission. Vizard may already have '
+                                  'consumed account minutes for this project.'
+                             ELSE 'Cancelled before submission. Nothing was billable.' END
+          WHERE id = %s AND org_id = %s""", (project_id, org_id))
+    _close_session(project["session_id"], "cancelled")
+    audit("vizard_project_cancelled", f"vizard project #{project_id}")
+    return {"project_id": project_id, "cancelled": True}
+
+
+# ---------------------------------------------------------------------------------------------
+# Vizard: the job chain
+# ---------------------------------------------------------------------------------------------
+
+def _queue_poll(project: dict) -> None:
+    """Schedule the next status check.
+
+    The key carries `poll_count`, so a repeated tick of the same poll job re-derives the key it
+    already used and `jobs.enqueue` returns the existing row. A random key here would queue a
+    second chain per tick and multiply status requests against the provider's rate limit.
+    """
+    jobs.enqueue("vizard_poll", {"project_id": project["id"]}, org_id=project["org_id"],
+                 run_after_seconds=vizard.poll_seconds(),
+                 idempotency_key=f"vizard:project:{project['id']}:poll:{project['poll_count']}",
+                 max_attempts=3)
+
+
+def _terminal(project: dict, status: str, error: str | None) -> None:
+    q("""UPDATE vizard_projects
+            SET status = %s, error = %s, completed_at = now(), updated_at = now()
+          WHERE id = %s""", (status, (error or "")[:2000] or None, project["id"]))
+    _close_session(project.get("session_id"),
+                   "failed" if status in ("failed", "blocked") else status)
+
+
+def _handle_provider_error(project: dict, exc: vizard.VizardError, step: str) -> dict:
+    """Turn a typed provider failure into the right row state, or re-raise to retry.
+
+    Retryable errors are raised so `jobs.fail` applies backoff; everything else is terminal
+    here, because three attempts and an hour of backoff against an unsupported container buys
+    nothing. The distinction is the type's, not a string match's -- which is the whole reason
+    the taxonomy exists.
+    """
+    q("UPDATE vizard_projects SET provider_code = %s WHERE id = %s",
+      (exc.code or None, project["id"]))
+    if exc.retryable:
+        q("UPDATE vizard_projects SET error = %s, updated_at = now() WHERE id = %s",
+          (f"{step}: {exc}"[:2000], project["id"]))
+        raise exc
+    status = "blocked" if isinstance(
+        exc, (vizard.VizardNotConfigured, vizard.VizardRequestInvalid,
+              vizard.VizardPlanLimited, vizard.VizardAuthRejected)) else "failed"
+    _terminal(project, status, f"{step}: {exc}")
+    record_usage(org_id=project["org_id"], provider="vizard",
+                 operation_type=f"{step}_{status}", campaign_id=project.get("campaign_id"),
+                 session_id=project.get("session_id"), actor_id=project.get("requested_by"),
+                 request_reference=f"vizard:project:{project['id']}",
+                 metadata={"provider_code": exc.code})
+    return {status: project["id"], "code": exc.code}
+
+
+@jobs.handler("vizard_submit")
+def submit_project_job(job: dict) -> dict:
+    """Send one project to Vizard. The billable step, and the one with the strongest guard.
+
+    The claim is `WHERE status = 'queued'`, so this returns without calling the provider when
+    anything else already moved the row -- another worker, a cancellation, a retry that already
+    ran. That conditional UPDATE is guard 2 of the three in the module docstring, and it is the
+    one that holds when the other two have been bypassed.
+    """
+    project_id = int(job["payload"]["project_id"])
+    claimed = one("""UPDATE vizard_projects
+                        SET status = 'submitted', submitted_at = now(), error = NULL,
+                            updated_at = now()
+                      WHERE id = %s AND status = 'queued'
+                      RETURNING *""", (project_id,))
+    if claimed is None:
+        current = one("SELECT status FROM vizard_projects WHERE id = %s", (project_id,))
+        return {"skipped": f"project is {current['status'] if current else 'gone'}, not queued"}
+
+    asset = one("""SELECT * FROM media_assets WHERE id = %s AND org_id = %s""",
+                (claimed["source_media_asset_id"], claimed["org_id"]))
+    if asset is None:
+        _terminal(claimed, "failed",
+                  "The source video is no longer in the media library, so there is nothing to "
+                  "submit.")
+        return {"failed": project_id, "reason": "source gone"}
+
+    # Budget re-checked here, not only at creation: creation is not when money is spent, and
+    # sibling submissions may have landed in between.
+    refusal = budget_refusal(claimed["org_id"], "vizard", claimed.get("campaign_id"),
+                             float(claimed["estimated_cost_usd"] or 0) or None)
+    if refusal:
+        _terminal(claimed, "blocked", refusal)
+        return {"blocked": project_id, "reason": "budget"}
+
+    stored_config = claimed["configuration"] or {}
+    try:
+        source_url, mechanism = source_url_for_asset(asset, vizard.source_url_ttl_seconds())
+        request = vizard.validate(
+            source_url=source_url,
+            source_filename=asset["filename"],
+            language=claimed["language"],
+            prefer_lengths=tuple(stored_config.get("preferLength") or (0,)),
+            aspect_ratio=int(stored_config.get("ratioOfClip") or vizard.DEFAULT_ASPECT_RATIO),
+            clip_model=str(stored_config.get("clipModel") or vizard.DEFAULT_CLIP_MODEL),
+            subtitles=bool(stored_config.get("subtitleSwitch", 1)),
+            headline=bool(stored_config.get("headlineSwitch", 1)),
+            remove_silence=bool(stored_config.get("removeSilenceSwitch", 0)),
+            auto_emoji=bool(stored_config.get("emojiSwitch", 0)),
+            highlight_keywords=bool(stored_config.get("highlightSwitch", 0)),
+            auto_broll=bool(stored_config.get("autoBrollSwitch", 0)),
+            max_clip_number=stored_config.get("maxClipNumber"),
+            keywords=str(stored_config.get("keywords") or ""),
+            project_name=str(stored_config.get("projectName") or ""),
+            template_id=stored_config.get("templateId"),
+            source_duration_seconds=(float(claimed["source_duration_seconds"])
+                                     if claimed["source_duration_seconds"] else None),
+        )
+        submission = vizard.submit(request)
+    except vizard.VizardError as exc:
+        return _handle_provider_error(claimed, exc, "submit")
+
+    q("""UPDATE vizard_projects
+            SET status = 'processing', external_project_id = %s, poll_count = 0,
+                submitted_duration_seconds = coalesce(%s, submitted_duration_seconds),
+                estimated_cost_usd = coalesce(%s, estimated_cost_usd),
+                usage_metadata = usage_metadata || %s::jsonb,
+                error = NULL, updated_at = now()
+          WHERE id = %s""",
+      (submission.external_project_id, claimed["source_duration_seconds"],
+       request.estimated_cost_usd,
+       json.dumps({"source_url_mechanism": mechanism.split(",")[0],
+                   "share_link": submission.share_link}),
+       project_id))
+
+    minutes = (float(claimed["source_duration_seconds"]) / 60.0
+               if claimed["source_duration_seconds"] else None)
+    record_usage(org_id=claimed["org_id"], provider="vizard", operation_type="submitted",
+                 campaign_id=claimed.get("campaign_id"), session_id=claimed.get("session_id"),
+                 actor_id=claimed["requested_by"], model_or_service=request.clip_model,
+                 request_reference=f"vizard:project:{project_id}",
+                 units=round(minutes, 4) if minutes else None,
+                 unit="source_minutes" if minutes else "",
+                 estimated=request.estimated_cost_usd,
+                 metadata={"external_project_id": submission.external_project_id})
+
+    _queue_poll(one("SELECT * FROM vizard_projects WHERE id = %s", (project_id,)))
+    return {"project_id": project_id, "submitted": True,
+            "external_project_id": submission.external_project_id,
+            "estimated_cost_usd": request.estimated_cost_usd}
+
+
+@jobs.handler("vizard_poll")
+def poll_project_job(job: dict) -> dict:
+    """Read one project's state; re-schedule, or move it on to retrieval."""
+    project_id = int(job["payload"]["project_id"])
+    project = one("SELECT * FROM vizard_projects WHERE id = %s", (project_id,))
+    if project is None:
+        return {"skipped": "project no longer exists"}
+    if project["status"] != "processing":
+        return {"skipped": f"project is {project['status']}, not processing"}
+
+    # Timeout is measured against the submission, not against this poll, so a chain of polls
+    # cannot extend the budget indefinitely.
+    age = one("""SELECT extract(epoch FROM now() - submitted_at) AS seconds
+                   FROM vizard_projects WHERE id = %s""", (project_id,))
+    elapsed = float((age or {}).get("seconds") or 0)
+    if elapsed > vizard.project_timeout_seconds():
+        _terminal(project, "failed",
+                  f"Vizard did not finish inside {vizard.project_timeout_seconds()}s "
+                  f"({int(elapsed)}s elapsed). This project is not resubmitted automatically, "
+                  f"because it may already have consumed account minutes. Check the Vizard "
+                  f"workspace before retrying.")
+        record_usage(org_id=project["org_id"], provider="vizard", operation_type="timeout",
+                     campaign_id=project.get("campaign_id"),
+                     session_id=project.get("session_id"),
+                     request_reference=f"vizard:project:{project_id}")
+        return {"failed": project_id, "reason": "timeout"}
+
+    try:
+        state = vizard.poll(project["external_project_id"] or "")
+    except vizard.VizardError as exc:
+        return _handle_provider_error(project, exc, "poll")
+
+    if not state.done:
+        q("UPDATE vizard_projects SET poll_count = poll_count + 1, updated_at = now() "
+          "WHERE id = %s", (project_id,))
+        _queue_poll(one("SELECT * FROM vizard_projects WHERE id = %s", (project_id,)))
+        return {"project_id": project_id, "still_processing": True, "elapsed_s": int(elapsed)}
+
+    # Record what the provider reported before fetching anything, so a failure during download
+    # does not lose the knowledge that clips exist and how many.
+    retrieving = one("""UPDATE vizard_projects
+                           SET status = 'retrieving', clips_expected = %s, updated_at = now()
+                         WHERE id = %s AND status = 'processing'
+                         RETURNING *""", (len(state.clips), project_id))
+    if retrieving is None:
+        return {"skipped": "another worker already advanced this project"}
+
+    for clip in state.clips:
+        one("""INSERT INTO vizard_clips
+                 (org_id, vizard_project_id, external_clip_id, title, duration_seconds,
+                  aspect_ratio, captions_metadata, status)
+               VALUES (%s,%s,%s,%s,%s,%s,%s,'reported')
+               ON CONFLICT (vizard_project_id, external_clip_id) DO NOTHING
+               RETURNING id""",
+            (project["org_id"], project_id, clip.external_clip_id, clip.title[:300],
+             clip.duration_seconds,
+             vizard.ASPECT_RATIOS.get(
+                 int((project["configuration"] or {}).get("ratioOfClip")
+                     or vizard.DEFAULT_ASPECT_RATIO), ""),
+             json.dumps(clip.captions_metadata())))
+
+    jobs.enqueue("vizard_fetch", {"project_id": project_id}, org_id=project["org_id"],
+                 idempotency_key=f"vizard:project:{project_id}:fetch", max_attempts=3)
+    return {"project_id": project_id, "clips_reported": len(state.clips)}
+
+
+@jobs.handler("vizard_fetch")
+def fetch_clips_job(job: dict) -> dict:
+    """Download the reported clips, store them, and register media assets.
+
+    The clip URLs are re-read from the provider rather than from our own rows, because a
+    `videoUrl` is documented as valid for seven days and a retry a week later would otherwise
+    fetch dead links. Re-querying is free and is the documented way to get a fresh URL.
+
+    A clip that cannot be stored does not fail the others: the project ends
+    `partially_completed`, which is a real outcome rather than an error, because the clips that
+    did arrive were paid for and are usable.
+    """
+    project_id = int(job["payload"]["project_id"])
+    project = one("SELECT * FROM vizard_projects WHERE id = %s", (project_id,))
+    if project is None:
+        return {"skipped": "project no longer exists"}
+    if project["status"] != "retrieving":
+        return {"skipped": f"project is {project['status']}, not retrieving"}
+
+    try:
+        state = vizard.poll(project["external_project_id"] or "")
+    except vizard.VizardError as exc:
+        return _handle_provider_error(project, exc, "fetch")
+    if not state.done:
+        # The provider changed its mind about being finished. Back to polling rather than
+        # failing: nothing is lost and the chain already knows how to wait.
+        q("UPDATE vizard_projects SET status = 'processing', updated_at = now() WHERE id = %s",
+          (project_id,))
+        _queue_poll(one("SELECT * FROM vizard_projects WHERE id = %s", (project_id,)))
+        return {"project_id": project_id, "returned_to_polling": True}
+
+    stored, failed = 0, 0
+    with tempfile.TemporaryDirectory() as tmp:
+        for clip in state.clips:
+            row = one("""SELECT * FROM vizard_clips
+                           WHERE vizard_project_id = %s AND external_clip_id = %s""",
+                      (project_id, clip.external_clip_id))
+            if row is not None and row["status"] == "stored":
+                stored += 1
+                continue
+            # Claim this clip, so two workers cannot both download and register it.
+            claimed = one("""UPDATE vizard_clips SET status = 'downloading'
+                              WHERE vizard_project_id = %s AND external_clip_id = %s
+                                AND status IN ('reported', 'failed')
+                              RETURNING *""", (project_id, clip.external_clip_id))
+            if claimed is None:
+                continue
+            try:
+                local = Path(tmp) / f"vizard-{project_id}-{clip.external_clip_id}.mp4"
+                size = download_to(clip.url, local, max_bytes=vizard.max_clip_bytes())
+                asset = _store_clip(project, clip, local)
+                q("""UPDATE vizard_clips
+                        SET status = 'stored', media_asset_id = %s, stored_at = now(),
+                            last_error = NULL,
+                            metadata = metadata || %s::jsonb
+                      WHERE id = %s""",
+                  (asset["id"], json.dumps({"bytes": size}), claimed["id"]))
+                stored += 1
+            except Exception as exc:  # noqa: BLE001 - one clip must not cost the others
+                log.warning("vizard clip %s of project %s could not be stored: %s",
+                            clip.external_clip_id, project_id, type(exc).__name__)
+                q("""UPDATE vizard_clips SET status = 'failed', last_error = %s WHERE id = %s""",
+                  (f"{type(exc).__name__}: {exc}"[:1000], claimed["id"]))
+                failed += 1
+
+    final = "completed" if failed == 0 and stored > 0 else (
+        "partially_completed" if stored > 0 else "failed")
+    q("""UPDATE vizard_projects
+            SET status = %s, clips_stored = %s, completed_at = now(), updated_at = now(),
+                error = CASE WHEN %s > 0 THEN %s ELSE NULL END,
+                usage_metadata = usage_metadata || %s::jsonb
+          WHERE id = %s""",
+      (final, stored, failed,
+       f"{failed} of {stored + failed} clip(s) could not be copied into media storage."
+       if failed else None,
+       json.dumps({"clips_reported": len(state.clips), "clips_stored": stored,
+                   "clips_failed": failed}),
+       project_id))
+    _close_session(project.get("session_id"),
+                   "completed" if final == "completed" else
+                   ("partially_completed" if final == "partially_completed" else "failed"))
+
+    record_usage(org_id=project["org_id"], provider="vizard", operation_type="clips_retrieved",
+                 campaign_id=project.get("campaign_id"), session_id=project.get("session_id"),
+                 actor_id=project.get("requested_by"),
+                 request_reference=f"vizard:project:{project_id}",
+                 units=float(stored), unit="clips",
+                 metadata={"reported": len(state.clips), "failed": failed})
+    audit("vizard_clips_stored", f"vizard project #{project_id}",
+          f"{stored} stored, {failed} failed")
+    return {"project_id": project_id, "stored": stored, "failed": failed, "status": final}
+
+
+def _store_clip(project: dict, clip: vizard.Clip, local: Path) -> dict:
+    """Store one downloaded clip and register it as a probed media asset.
+
+    Every byte goes through `storage.save_path`, which derives the key, enforces the extension
+    allow-list, checks the MP4 signature and computes the SHA-256 in the same pass. Nothing here
+    talks to S3 directly, so a deployment that moves the media backend moves this too and the
+    media library keeps one source of truth.
+    """
+    try:
+        probe = video.probe_media(local)
+    except Exception as exc:  # noqa: BLE001 - metadata is not worth the clip
+        log.warning("ffprobe unavailable for vizard clip %s: %s", clip.external_clip_id,
+                    type(exc).__name__)
+        probe = {}
+
+    stored = storage.save_path(
+        local, org_id=project["org_id"], kind="clip",
+        filename=f"vizard-{project['id']}-{clip.external_clip_id}.mp4")
+
+    return one("""INSERT INTO media_assets
+                    (org_id, kind, origin, provider, filename, mime, bytes, sha256,
+                     storage_key, width, height, duration_s, video_codec, audio_codec, probe,
+                     uploaded_by)
+                  VALUES (%s,'video','generated','vizard',%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                  RETURNING *""",
+               (project["org_id"], stored.filename, stored.mime, stored.bytes, stored.sha256,
+                stored.key, probe.get("width"), probe.get("height"),
+                probe.get("duration_s") or clip.duration_seconds,
+                probe.get("video_codec"), probe.get("audio_codec"),
+                json.dumps(probe.get("raw")) if probe.get("raw") else None,
+                project.get("requested_by")))
+
+
+# ---------------------------------------------------------------------------------------------
+# preparing a recording for clipping
+# ---------------------------------------------------------------------------------------------
+#
+# THE CONTAINER MISMATCH, AND WHY IT GETS A JOB RATHER THAN A WORKAROUND.
+#
+# OBS records Matroska by default and does so for a good reason: an `.mp4` truncated by a crash
+# is unplayable, while an `.mkv` is readable up to the point it stopped. Vizard, meanwhile,
+# documents `videoType=1` as accepting mp4, 3gp, avi and mov -- and not mkv.
+#
+# So the headline workflow, "record a walkthrough and clip it", crosses a container boundary.
+# Three ways to deal with that, and only one of them is honest:
+#
+#   Tell the operator to reconfigure OBS to write mp4. This trades their crash safety for our
+#   convenience, and requirement 2.9 forbids changing their OBS anyway.
+#
+#   Tell the operator to re-export by hand. That is a manual step in the middle of an
+#   "integrated" pipeline, which is the thing this feature exists to remove.
+#
+#   Remux it ourselves. Matroska and MP4 can hold the same H.264/AAC streams, so this is a
+#   container rewrite with `-c copy` -- no re-encode, no quality loss, seconds of CPU rather
+#   than minutes. FFmpeg already lives on the media worker, so there is nowhere new to put it.
+#
+# It is a job and not an inline step because it needs FFmpeg, which the 2 GB API host
+# deliberately does not have. The remux produces a *second* asset rather than replacing the
+# first: the original recording is the master an operator may still want, and silently
+# substituting a derived file for it would lose that.
+
+#: Containers that can be stream-copied into MP4. Deliberately narrow: these are the ones whose
+#: codecs are routinely MP4-compatible. A format outside this set needs a real transcode, which
+#: is a different cost and a different conversation.
+REMUXABLE_TO_MP4: tuple[str, ...] = (".mkv", ".mov", ".webm")
+
+
+def needs_remux_for_clipping(asset: dict) -> bool:
+    """Whether this asset must be remuxed before Vizard will accept it."""
+    from pathlib import Path as _Path
+
+    extension = _Path(asset.get("filename") or "").suffix.lower().lstrip(".")
+    return bool(extension) and extension not in vizard.SUBMITTABLE_EXTENSIONS
+
+
+def prepare_for_clipping(asset_id: int, org_id: int, actor_id: int | None = None) -> dict:
+    """Queue a container remux so a recording can be submitted for clipping.
+
+    Idempotent by asset, so pressing the button twice does not queue two FFmpeg runs.
+    """
+    asset = one("""SELECT * FROM media_assets
+                    WHERE id = %s AND org_id = %s AND kind = 'video'""", (asset_id, org_id))
+    if asset is None:
+        raise HTTPException(404, "No such video in this organisation's media library.")
+    if not needs_remux_for_clipping(asset):
+        raise HTTPException(400, "This video is already in a container Vizard accepts.")
+    from pathlib import Path as _Path
+
+    extension = _Path(asset["filename"]).suffix.lower()
+    if extension not in REMUXABLE_TO_MP4:
+        raise HTTPException(
+            400, f"{extension} cannot be stream-copied into MP4. Re-export this recording as "
+                 f"H.264/AAC in an MP4 container.")
+
+    existing = one("""SELECT * FROM media_assets
+                       WHERE org_id = %s AND provider = %s
+                         AND probe -> 'remuxed_from' = %s::jsonb""",
+                   (org_id, asset["provider"], json.dumps(asset_id)))
+    if existing is not None:
+        return {"asset_id": existing["id"], "already_prepared": True}
+
+    jobs.enqueue("creative_remux", {"asset_id": asset_id}, org_id=org_id,
+                 idempotency_key=f"creative:remux:{asset_id}", max_attempts=3)
+    audit("creative_remux_queued", f"asset #{asset_id}", asset["filename"])
+    return {"asset_id": asset_id, "queued": True}
+
+
+@jobs.handler("creative_remux")
+def remux_job(job: dict) -> dict:
+    """Rewrite a recording's container to MP4 without re-encoding it.
+
+    `-c copy` is the whole point: the streams are carried across untouched, so there is no
+    generation loss and the cost is proportional to the file size rather than to its duration.
+    A re-encode here would be minutes of worker CPU and a visibly worse clip.
+    """
+    import subprocess
+    import tempfile as _tempfile
+    from pathlib import Path as _Path
+
+    asset_id = int(job["payload"]["asset_id"])
+    asset = one("SELECT * FROM media_assets WHERE id = %s", (asset_id,))
+    if asset is None:
+        return {"skipped": "asset is gone"}
+    if not needs_remux_for_clipping(asset):
+        return {"skipped": "already submittable"}
+
+    ok, why = video.ffmpeg_available()
+    if not ok:
+        # Raised rather than returned, so the job retries on a host that has FFmpeg. On a
+        # single-host deployment with no worker this fails visibly, which is the correct
+        # outcome: the work genuinely cannot be done here.
+        raise RuntimeError(f"This host cannot remux: {why}")
+
+    with _tempfile.TemporaryDirectory() as tmp:
+        source = storage.fetch_to(asset["storage_key"], _Path(tmp) / "source")
+        target = _Path(tmp) / "remuxed.mp4"
+        # `-movflags +faststart` so the provider can begin reading before the whole file lands,
+        # which is what it is fetching the file over HTTP to do.
+        subprocess.run(
+            [video.shutil.which("ffmpeg"), "-nostdin", "-y", "-i", str(source),
+             "-c", "copy", "-movflags", "+faststart", str(target)],
+            check=True, capture_output=True, timeout=1800)
+        try:
+            probe = video.probe_media(target)
+        except Exception:  # noqa: BLE001 - metadata is not worth the file
+            probe = {}
+        stored = storage.save_path(
+            target, org_id=asset["org_id"], kind="clipsource",
+            filename=_Path(asset["filename"]).with_suffix(".mp4").name)
+
+    raw = probe.get("raw") or {}
+    # `remuxed_from` is what makes `prepare_for_clipping` idempotent and what lets the library
+    # show an operator where a derived file came from.
+    raw["remuxed_from"] = asset_id
+    new_asset = one("""INSERT INTO media_assets
+                         (org_id, kind, origin, provider, filename, mime, bytes, sha256,
+                          storage_key, width, height, duration_s, video_codec, audio_codec,
+                          probe, uploaded_by)
+                       VALUES (%s,'video','generated',%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                       RETURNING *""",
+                    (asset["org_id"], asset["provider"], stored.filename, stored.mime,
+                     stored.bytes, stored.sha256, stored.key, probe.get("width"),
+                     probe.get("height"), probe.get("duration_s") or asset["duration_s"],
+                     probe.get("video_codec"), probe.get("audio_codec"), json.dumps(raw),
+                     asset["uploaded_by"]))
+    record_usage(org_id=asset["org_id"], provider="ffmpeg", operation_type="remux",
+                 request_reference=f"creative:remux:{asset_id}",
+                 units=round(stored.bytes / (1024 ** 3), 6), unit="GB_processed",
+                 metadata={"from_asset": asset_id, "to_asset": new_asset["id"]})
+    audit("creative_remuxed", f"asset #{asset_id}", f"to asset #{new_asset['id']}")
+    return {"from_asset": asset_id, "asset_id": new_asset["id"], "bytes": stored.bytes}
+
+
+@jobs.handler("vizard_sweep")
+def vizard_sweep_job(_job: dict) -> dict:
+    """Fail projects stranded mid-submission.
+
+    A row in `submitted` older than the job lease is one whose worker died between calling the
+    provider and recording the project id. It is moved to `failed` and **not** to `queued`,
+    deliberately: the provider may already have consumed the account's minutes, and requeueing
+    would spend them again to recover from our crash. The error says exactly that, so an operator
+    reconciles against the Vizard workspace instead of the application guessing.
+    """
+    stranded = q("""UPDATE vizard_projects
+                       SET status = 'failed', completed_at = now(), updated_at = now(),
+                           error = 'A worker stopped between calling Vizard and recording the '
+                                   'project id, so this submission cannot be tracked. It may '
+                                   'already have consumed account minutes -- check the Vizard '
+                                   'workspace before resubmitting.'
+                     WHERE status = 'submitted'
+                       AND submitted_at < now() - make_interval(mins => %s)
+                 RETURNING id, session_id""", (max(2, jobs.LEASE_MINUTES),))
+    for row in stranded:
+        _close_session(row["session_id"], "failed")
+    return {"stranded_failed": len(stranded)}
+
+
+# ---------------------------------------------------------------------------------------------
+# Adobe Express: the manual import path
+# ---------------------------------------------------------------------------------------------
+
+@jobs.handler("adobe_asset_import")
+def adobe_import_job(job: dict) -> dict:
+    """Probe an imported design and fold its dimensions onto the session row.
+
+    A job rather than inline work for the same reason the OBS finalise step is: reading an
+    image's dimensions needs ffprobe, which the API host deliberately does not have.
+    """
+    payload = job["payload"] or {}
+    session_id = payload.get("session_id")
+    asset_id = payload.get("asset_id")
+    if not (session_id and asset_id):
+        return {"skipped": "missing ids"}
+    asset = one("SELECT id, org_id, width, height, bytes, probe FROM media_assets WHERE id = %s",
+                (asset_id,))
+    if asset is None:
+        return {"skipped": "asset is gone"}
+    q("""UPDATE adobe_express_sessions
+            SET metadata = metadata || %s::jsonb, updated_at = now()
+          WHERE id = %s AND org_id = %s""",
+      (json.dumps({"width": asset["width"], "height": asset["height"],
+                   "bytes": asset["bytes"]}), session_id, asset["org_id"]))
+    return {"session_id": session_id, "asset_id": asset_id}
+
+
+def brand_kit(org_id: int) -> dict:
+    """The organisation's brand kit, normalised, creating the skeleton on first read.
+
+    Created lazily rather than seeded by the migration, because a kit belongs to an
+    organisation that may not exist when the migration runs and because an empty row is
+    indistinguishable from no row for every reader.
+    """
+    row = one("SELECT * FROM adobe_brand_kits WHERE org_id = %s AND is_default", (org_id,))
+    if row is None:
+        row = one("""INSERT INTO adobe_brand_kits (org_id, kit) VALUES (%s, %s)
+                     ON CONFLICT DO NOTHING RETURNING *""",
+                  (org_id, json.dumps(adobe_express.DEFAULT_BRAND_KIT)))
+        if row is None:
+            row = one("SELECT * FROM adobe_brand_kits WHERE org_id = %s AND is_default",
+                      (org_id,))
+    normalised = adobe_express.normalise_kit((row or {}).get("kit"))
+    return {"row": row, "kit": normalised, "gaps": adobe_express.brand_kit_gaps(normalised)}
+
+
+# ---------------------------------------------------------------------------------------------
+# usage rollup
+# ---------------------------------------------------------------------------------------------
+
+@jobs.handler("creative_usage_rollup")
+def usage_rollup_job(_job: dict) -> dict:
+    """Emit storage usage for the current month, which nothing else measures.
+
+    The provider ledger records what providers charge for. Storage and transfer are ours, and
+    nobody writes a row for them at the moment a file is stored -- so this sweep measures them
+    from the library itself. One row per organisation per month, keyed by a reference that makes
+    a second run of the same month an update rather than a duplicate.
+    """
+    emitted = 0
+    for org in q("SELECT id FROM organisations ORDER BY id"):
+        totals = one("""SELECT coalesce(sum(bytes), 0) AS bytes, count(*) AS assets
+                          FROM media_assets WHERE org_id = %s""", (org["id"],)) or {}
+        reference = f"storage:{org['id']}:{_now():%Y-%m}"
+        existing = one("""SELECT id FROM creative_provider_usage
+                           WHERE org_id = %s AND provider = 'storage'
+                             AND request_reference = %s""", (org["id"], reference))
+        gigabytes = round(float(totals.get("bytes") or 0) / (1024 ** 3), 4)
+        if existing is not None:
+            q("""UPDATE creative_provider_usage
+                    SET units_consumed = %s,
+                        usage_metadata = usage_metadata || %s::jsonb
+                  WHERE id = %s""",
+              (gigabytes, json.dumps({"assets": int(totals.get("assets") or 0)}),
+               existing["id"]))
+            continue
+        record_usage(org_id=org["id"], provider="storage", operation_type="month_snapshot",
+                     request_reference=reference, units=gigabytes, unit="GB_stored",
+                     metadata={"assets": int(totals.get("assets") or 0)})
+        emitted += 1
+    return {"organisations_rolled_up": emitted}
+
+
+@router.post("/creative/sweep", dependencies=[Depends(require_key)])
+def sweep_route():
+    """The periodic trigger n8n calls, in the shape `tasks.py`'s deadline sweep already uses.
+
+    Enqueues rather than running inline: a sweep that ran here would do its work inside n8n's
+    HTTP request, and the upload-staging cleanup touches the filesystem of whichever host
+    answered rather than the worker that owns it.
+    """
+    for kind in ("obs_sweep", "vizard_sweep", "creative_usage_rollup"):
+        jobs.enqueue(kind, {}, org_id=1,
+                     idempotency_key=f"creative:sweep:{kind}:{_now():%Y%m%d%H%M}",
+                     max_attempts=1)
+    return {"queued": 3}
+
+
+# ---------------------------------------------------------------------------------------------
+# feeding the FFmpeg stage
+# ---------------------------------------------------------------------------------------------
+
+def ready_clips_for_project(project_id: int) -> list[dict]:
+    """Every stored creative clip for one campaign, in composition order.
+
+    Order is deliberate and is the editorial point rather than an implementation detail: real
+    product footage from OBS leads, because an explainer should open on the actual product;
+    generated Veo scenes follow as atmosphere; Vizard cut-downs come last, because they are
+    derived from material already in the cut and are the most expendable if the narration is
+    shorter than the footage.
+
+    Returns the `{"key": ..., "query": ...}` shape `video._visual_track` already consumes, so no
+    FFmpeg code changes to accept a new source.
+    """
+    rows = q("""SELECT a.storage_key AS key, a.provider, a.duration_s,
+                       coalesce(r.title, k.title, a.filename) AS label,
+                       CASE a.provider WHEN 'obs' THEN 0 WHEN 'veo' THEN 1 ELSE 2 END AS rank,
+                       coalesce(r.created_at, k.created_at, a.created_at) AS at
+                  FROM media_assets a
+                  LEFT JOIN obs_recordings r
+                         ON r.media_asset_id = a.id AND r.campaign_id = %s
+                  LEFT JOIN vizard_clips k ON k.media_asset_id = a.id
+                  LEFT JOIN vizard_projects vp
+                         ON vp.id = k.vizard_project_id AND vp.campaign_id = %s
+                 WHERE a.kind = 'video'
+                   AND a.provider IN ('obs', 'vizard')
+                   AND (r.id IS NOT NULL OR vp.id IS NOT NULL)
+                 ORDER BY rank, at, a.id""", (project_id, project_id))
+    clips = [{"key": r["key"], "query": (r["label"] or "")[:120], "source": r["provider"]}
+             for r in rows]
+
+    # Veo scenes are owned by veostudio, which already answers this question for its own rows.
+    # Imported inside the function for the reason `video._veo_clips` gives: a module-level
+    # import would close a cycle, and a failure here must cost the Veo clips rather than the
+    # whole list.
+    try:
+        from . import veostudio
+
+        veo_clips = veostudio.ready_clips_for_project(project_id)
+    except Exception:  # noqa: BLE001
+        log.exception("creative: could not read Veo clips for project %s", project_id)
+        veo_clips = []
+    # OBS first, then Veo, then Vizard.
+    obs = [c for c in clips if c.get("source") == "obs"]
+    rest = [c for c in clips if c.get("source") != "obs"]
+    return obs + list(veo_clips) + rest
+
+
+# ---------------------------------------------------------------------------------------------
+# the signed grant route
+# ---------------------------------------------------------------------------------------------
+#
+# The one deliberately unauthenticated surface in this feature, and it is narrow by construction:
+# one asset id, an expiry bound into an HMAC, a constant-time comparison, read-only, no listing
+# and no range. It exists because a clipping provider fetches its source over HTTP and the
+# alternative is proxying hundreds of megabytes through a 2 GB web host. Where S3 is the backend
+# this route is never used -- `storage.signed_url` is preferred and the bytes never touch the
+# application at all.
+
+@router.get("/media/grant/{asset_id}")
+def media_grant(asset_id: int, exp: int = 0, sig: str = ""):
+    """Stream one asset to a bearer of a valid signature.
+
+    Order matters: expiry before signature so an expired link is cheap to reject, and
+    `compare_digest` for the signature so a timing side channel cannot be used to forge one. The
+    response forbids sniffing, indexing and inline rendering, because the one consumer is a
+    provider's fetcher and a browser that follows a leaked link should download rather than
+    execute.
+    """
+    now = int(_now().timestamp())
+    if not exp or exp < now:
+        raise HTTPException(410, "This media link has expired.")
+    if exp > now + 24 * 3600 + 60:
+        # A signature valid for longer than any issuer here would mint. Refused rather than
+        # honoured, so a key compromise cannot be turned into a permanent grant.
+        raise HTTPException(400, "This media link's lifetime is longer than this system issues.")
+    try:
+        expected = _grant_signature(asset_id, exp)
+    except HTTPException:
+        raise HTTPException(404, "Not available.") from None
+    if not sig or not hmac.compare_digest(expected, sig):
+        # 404 rather than 403: an unauthenticated caller learns nothing about whether the asset
+        # exists.
+        raise HTTPException(404, "Not available.")
+
+    asset = one("""SELECT id, org_id, filename, mime, bytes, storage_key
+                     FROM media_assets WHERE id = %s""", (asset_id,))
+    if asset is None:
+        raise HTTPException(404, "Not available.")
+    try:
+        handle = storage.open_stream(asset["storage_key"])
+    except storage.StorageError:
+        raise HTTPException(410, "That file is no longer in storage.") from None
+
+    audit("media_grant_served", f"asset #{asset_id}", f"{asset['bytes']} bytes")
+    headers = {
+        "Content-Disposition": f'attachment; filename="{asset["filename"].replace(chr(34), "")}"',
+        "X-Content-Type-Options": "nosniff",
+        "X-Robots-Tag": "noindex, nofollow",
+        "Cache-Control": "private, no-store",
+    }
+    if asset["bytes"]:
+        headers["Content-Length"] = str(asset["bytes"])
+
+    def stream():
+        try:
+            while True:
+                block = handle.read(1024 * 1024)
+                if not block:
+                    break
+                yield block
+        finally:
+            handle.close()
+
+    return StreamingResponse(stream(), media_type=asset["mime"], headers=headers)
+
+
+# ---------------------------------------------------------------------------------------------
+# dashboard
+# ---------------------------------------------------------------------------------------------
+
+def _pill(status: str) -> str:
+    return f'<span class="pill {STATUS_PILL.get(status, "")}">{esc(status)}</span>'
+
+
+def _money(value, unknown: str = "unknown") -> str:
+    """Render a cost, with None as the word and never as zero.
+
+    The whole reason this helper exists: `f"${value or 0:.2f}"` is the bug it prevents, and it
+    would have told an operator that a paid provider cost nothing.
+    """
+    if value is None:
+        return f'<span class=muted>{unknown}</span>'
+    return f"${float(value):.2f}"
+
+
+def _provider_card(key: str, state: dict) -> str:
+    rows = "".join(
+        f'<tr><td class=muted>{esc(name)}</td>'
+        f'<td>{"ok" if ok else "<b>missing</b>"}</td>'
+        f'<td class=muted style="overflow-wrap:anywhere">{esc(why)}</td></tr>'
+        for name, (ok, why) in state["capabilities"].items())
+    status = ("ok" if state["connected"] else ("warn" if state["configured"] else ""))
+    label = ("connected" if state["connected"]
+             else ("not ready" if state["configured"] else "not configured"))
+    return f"""<div class=card>
+<div class=row><b>{esc(state['label'])}</b>
+<span class="pill {status}">{esc(label)}</span></div>
+<table>{rows}</table></div>"""
+
+
+@router.get("/admin/creative", response_class=HTMLResponse)
+def creative_overview(user=Depends(require_viewer), msg: str = "", error: str = ""):
+    """The studio overview. `viewer`, so provider status and the spend trail are readable by
+    anyone in the admin area -- a creative budget nobody can see is a budget nobody checks.
+    Every billable action is gated on `editor` at its own route."""
+    org_id = require_org()
+    states = provider_states()
+
+    projects = list_projects(org_id, 10)
+    recordings = obsdevice.list_recordings(org_id, 10)
+    designs = q("""SELECT s.*, a.filename, c.title AS campaign_title
+                     FROM adobe_express_sessions s
+                     LEFT JOIN media_assets a ON a.id = s.media_asset_id
+                     LEFT JOIN video_projects c ON c.id = s.campaign_id
+                    WHERE s.org_id = %s ORDER BY s.created_at DESC LIMIT 10""", (org_id,))
+    sessions = q("""SELECT s.*, u.name AS who, c.title AS campaign_title
+                      FROM creative_sessions s
+                      LEFT JOIN users u ON u.id = s.user_id
+                      LEFT JOIN video_projects c ON c.id = s.campaign_id
+                     WHERE s.org_id = %s ORDER BY s.created_at DESC LIMIT 20""", (org_id,))
+    running = one("""SELECT count(*) AS n FROM jobs
+                      WHERE org_id = %s AND status IN ('queued', 'running')
+                        AND kind LIKE 'vizard%%'""", (org_id,)) or {}
+    failed = one("""SELECT count(*) AS n FROM jobs
+                     WHERE org_id = %s AND status = 'failed'
+                       AND (kind LIKE 'vizard%%' OR kind LIKE 'obs%%'
+                            OR kind LIKE 'adobe%%')""", (org_id,)) or {}
+    assets = one("""SELECT count(*) AS n FROM media_assets
+                     WHERE org_id = %s AND provider IN ('obs','veo','vizard','adobe_express')""",
+                 (org_id,)) or {}
+
+    month = q("""SELECT provider, coalesce(sum(estimated_cost), 0) AS est,
+                        count(*) FILTER (WHERE estimated_cost IS NULL) AS unpriced
+                   FROM creative_provider_usage
+                  WHERE org_id = %s AND created_at >= date_trunc('month', now())
+                  GROUP BY provider ORDER BY provider""", (org_id,))
+
+    cards = "".join(_provider_card(k, states[k]) for k in
+                    ("obs", "veo", "vizard", "adobe_express"))
+
+    kpis = "".join(
+        f'<div class="card kpi"><div class=l>{esc(label)}</div><div class=v>{value}</div></div>'
+        for label, value in (
+            ("Creative assets", int(assets.get("n") or 0)),
+            ("Jobs in flight", int(running.get("n") or 0)),
+            ("Failed jobs", int(failed.get("n") or 0)),
+            ("Recordings", len(recordings)),
+            ("Clip projects", len(projects)),
+            ("Designs", len(designs)),
+        ))
+
+    project_rows = "".join(
+        f'<tr><td>#{p["id"]}</td><td>{esc(p["source_filename"] or "")}</td>'
+        f'<td>{_pill(p["status"])}</td>'
+        f'<td class=muted>{p["clips_stored"]}/{p["clips_expected"] or "?"}</td>'
+        f'<td class=muted>{_money(p["estimated_cost_usd"])}</td>'
+        f'<td><a href="/admin/creative/vizard/{p["id"]}">open</a></td></tr>'
+        for p in projects) or '<tr><td colspan=6 class=muted>No clipping projects yet.</td></tr>'
+
+    recording_rows = "".join(
+        f'<tr><td>#{r["id"]}</td><td>{esc(r["title"] or r["template_key"] or "untitled")}</td>'
+        f'<td class=muted>{esc(r["device_name"] or "")}</td>'
+        f'<td>{_pill(r["recording_status"])}</td>'
+        f'<td class=muted>{esc(str(r["duration_seconds"] or ""))}</td>'
+        f'<td>{("<a href=/admin/media/" + str(r["media_asset_id"]) + ">asset</a>") if r["media_asset_id"] else "<span class=muted>-</span>"}</td></tr>'
+        for r in recordings) or '<tr><td colspan=6 class=muted>No recordings yet.</td></tr>'
+
+    design_rows = "".join(
+        f'<tr><td>#{d["id"]}</td><td>{esc(d["design_kind"])}</td>'
+        f'<td class=muted>{esc(d["origin_path"])}</td>'
+        f'<td>{_pill(d["session_status"])}</td>'
+        f'<td class=muted>{esc(d["campaign_title"] or "")}</td>'
+        f'<td>{("<a href=/admin/media/" + str(d["media_asset_id"]) + ">asset</a>") if d["media_asset_id"] else "<span class=muted>-</span>"}</td></tr>'
+        for d in designs) or '<tr><td colspan=6 class=muted>No designs imported yet.</td></tr>'
+
+    history_rows = "".join(
+        f'<tr><td class=muted>{esc(s["created_at"].strftime("%d %b %H:%M"))}</td>'
+        f'<td>{esc(s["provider"])}</td><td>{esc(s["source_type"])}</td>'
+        f'<td>{_pill(s["status"])}</td>'
+        f'<td class=muted>{esc(s["who"] or "")}</td>'
+        f'<td class=muted>{esc(s["campaign_title"] or "")}</td></tr>'
+        for s in sessions) or '<tr><td colspan=6 class=muted>No creative activity yet.</td></tr>'
+
+    month_rows = "".join(
+        f'<tr><td>{esc(m["provider"])}</td><td>{_money(m["est"])}</td>'
+        f'<td class=muted>{m["unpriced"]} unpriced operation(s)</td></tr>'
+        for m in month) or '<tr><td colspan=3 class=muted>No usage this month.</td></tr>'
+
+    flash = ""
+    if msg:
+        flash += f'<div class=flash>{esc(msg)}</div>'
+    if error:
+        flash += f'<div class=badbox>{esc(error)}</div>'
+
+    body = f"""<h1>Creative production studio</h1>
+{flash}
+<p class=muted>Recording, generation, clipping and design, feeding the one media library and
+the one approval queue this system already has. Nothing here publishes anything: a finished
+asset goes to <a href="/admin/publishing">publishing approvals</a> like any other.</p>
+
+<h2>Overview</h2>
+<div class=grid>{kpis}</div>
+
+<h2>Providers</h2>
+<div class=two>{cards}</div>
+
+<h2>Where to work</h2>
+<div class=card><div class=row>
+<a class=btn href="/admin/creative/obs">OBS recording</a>
+<a class="btn ghost" href="/admin/veo">Veo video generation</a>
+<a class=btn href="/admin/creative/vizard">Vizard AI clipping</a>
+<a class="btn ghost" href="/admin/creative/adobe">Adobe Express design</a>
+<a class="btn ghost" href="/admin/studio">Content studio</a>
+<a class="btn ghost" href="/admin/media?provider=obs">Creative asset library</a>
+<a class="btn ghost" href="/admin/creative/usage">Cost and usage</a>
+</div>
+<p class=muted>FFmpeg composition is a stage of the existing video pipeline rather than a
+separate tool: a stored recording, Veo scene or Vizard clip becomes part of a campaign's cut
+through <a href="/admin/studio">the content studio</a>, on the media worker that has FFmpeg.</p>
+</div>
+
+<h2>Vizard clipping projects</h2>
+<div class=card><table>
+<tr><th>#</th><th>Source</th><th>Status</th><th>Clips</th><th>Est. cost</th><th></th></tr>
+{project_rows}</table></div>
+
+<h2>OBS recordings</h2>
+<div class=card><table>
+<tr><th>#</th><th>Title</th><th>Device</th><th>Status</th><th>Seconds</th><th>Asset</th></tr>
+{recording_rows}</table></div>
+
+<h2>Adobe Express designs</h2>
+<div class=card><table>
+<tr><th>#</th><th>Kind</th><th>Path</th><th>Status</th><th>Campaign</th><th>Asset</th></tr>
+{design_rows}</table></div>
+
+<h2>Generation and processing history</h2>
+<div class=card><table>
+<tr><th>When</th><th>Provider</th><th>Work</th><th>Status</th><th>Who</th><th>Campaign</th></tr>
+{history_rows}</table></div>
+
+<h2>This month's usage</h2>
+<div class=card><table><tr><th>Provider</th><th>Estimated</th><th>Unpriced</th></tr>
+{month_rows}</table>
+<p class=muted>An unpriced operation is one this system measured but cannot cost, because no
+rate is configured for that provider. It is shown as unknown rather than as zero.
+<a href="/admin/creative/usage">Full usage and budgets</a>.</p></div>"""
+    return admin_page("Creative studio", body, "creative")
+
+
+# ---------------------------------------------------------------------------------------------
+# Vizard pages
+# ---------------------------------------------------------------------------------------------
+
+def _campaign_options(org_id: int, selected: int | None = None) -> str:
+    rows = q("""SELECT id, coalesce(nullif(title, ''), topic, 'project #' || id) AS label
+                  FROM video_projects WHERE org_id = %s
+                 ORDER BY created_at DESC LIMIT 100""", (org_id,))
+    options = ['<option value="">(none)</option>']
+    options += [f'<option value="{r["id"]}"'
+                f'{" selected" if selected == r["id"] else ""}>{esc(r["label"])}</option>'
+                for r in rows]
+    return "".join(options)
+
+
+@router.get("/admin/creative/vizard", response_class=HTMLResponse)
+def vizard_page(user=Depends(require_viewer), msg: str = "", error: str = ""):
+    org_id = require_org()
+    ok, problems = vizard.ready()
+
+    # Only probed videos are offered: a submission needs the duration to estimate cost and to
+    # enforce the source-length ceiling, and an unprobed asset has neither.
+    sources = q("""SELECT id, filename, duration_s, bytes, provider
+                     FROM media_assets
+                    WHERE org_id = %s AND kind = 'video' AND probe IS NOT NULL
+                    ORDER BY created_at DESC LIMIT 100""", (org_id,))
+    projects = list_projects(org_id, 50)
+
+    # Split by container rather than hiding what Vizard will not take. An operator who recorded
+    # a walkthrough needs to see it listed with the reason and the fix, not to wonder why their
+    # recording is missing from the menu.
+    submittable = [s for s in sources if not needs_remux_for_clipping(s)]
+
+    # The needs-preparing list deliberately does **not** require a probe. Submitting needs the
+    # duration -- to estimate cost and to enforce the length ceiling -- but remuxing does not,
+    # and a recording whose probe has not run yet would otherwise appear nowhere at all: absent
+    # from the menu because it is Matroska, and absent from this list because the worker has not
+    # caught up. That is the one state in which an operator would conclude the upload failed.
+    needs_prep = [s for s in q("""SELECT id, filename, provider, probe IS NOT NULL AS probed
+                                    FROM media_assets
+                                   WHERE org_id = %s AND kind = 'video'
+                                   ORDER BY created_at DESC LIMIT 100""", (org_id,))
+                  if needs_remux_for_clipping(s)]
+
+    source_options = "".join(
+        f'<option value="{s["id"]}">{esc(s["filename"])}'
+        f'{" - " + str(round(float(s["duration_s"]), 1)) + "s" if s["duration_s"] else ""}'
+        f'{" (" + esc(s["provider"]) + ")" if s["provider"] else ""}</option>'
+        for s in submittable)
+
+    prep_box = ""
+    if needs_prep:
+        rows = "".join(
+            f'<tr><td>{esc(s["filename"])}</td>'
+            f'<td class=muted>{esc(s["provider"] or "")}</td>'
+            f'<td><form method=post action="/admin/creative/vizard/prepare">'
+            f'<input type=hidden name=asset_id value="{s["id"]}">'
+            f'<button class=ghost style="padding:4px 10px">Prepare for clipping</button>'
+            f'</form></td></tr>' for s in needs_prep)
+        prep_box = f"""<div class=card><h2>Needs preparing first</h2>
+<p class=muted>Vizard accepts
+{esc(", ".join("." + e for e in vizard.SUBMITTABLE_EXTENSIONS))}. OBS records Matroska by
+default, deliberately -- a truncated <code>.mkv</code> is still playable where an
+<code>.mp4</code> is not. Preparing makes an MP4 copy by stream-copying the existing streams,
+so there is no re-encode and no quality loss, and the original recording is kept.</p>
+<table><tr><th>Recording</th><th>Provider</th><th></th></tr>{rows}</table></div>"""
+
+    length_boxes = "".join(
+        f'<label class=chk><input type=checkbox name=prefer_length value="{k}"'
+        f'{" checked" if k == 0 else ""}> {esc(v)}</label>'
+        for k, v in vizard.PREFER_LENGTHS.items())
+    ratio_options = "".join(
+        f'<option value="{k}"{" selected" if k == vizard.DEFAULT_ASPECT_RATIO else ""}>'
+        f'{esc(v)}</option>' for k, v in vizard.ASPECT_RATIOS.items())
+    model_options = "".join(
+        f'<option value="{esc(k)}"{" selected" if k == vizard.DEFAULT_CLIP_MODEL else ""}>'
+        f'{esc(k)}{" (billed at 1.25x)" if v > 1 else ""}</option>'
+        for k, v in vizard.CLIP_MODELS.items())
+
+    gate = ""
+    if not ok:
+        gate = ('<div class=badbox><b>Vizard is not ready on this deployment.</b><ul>'
+                + "".join(f"<li>{esc(p)}</li>" for p in problems)
+                + '</ul><p>Vizard grants API access to paid plans only. Nothing can be '
+                  'submitted until the key is configured and the feature is switched on.</p>'
+                  '</div>')
+
+    form = f"""<div class=card>
+<h2>Submit a video for clipping</h2>
+<p class=muted>Vizard downloads the source over a short-lived signed link and returns short
+clips. Clips arrive in the media library and still need approval before anything is published.
+Billing is by account upload minutes, so the length of the source is the size of the charge.</p>
+<form method=post action="/admin/creative/vizard/submit">
+  <label>Source video (probed library videos only)</label>
+  <select name=asset_id required>{source_options or '<option value="">No probed video in the library</option>'}</select>
+  <label>Campaign</label><select name=campaign_id>{_campaign_options(org_id)}</select>
+  <div class=two>
+    <div><label>Spoken language</label>
+      <input name=language value="{esc(vizard.default_language())}"
+             placeholder="en" required></div>
+    <div><label>Output shape</label><select name=aspect_ratio>{ratio_options}</select></div>
+  </div>
+  <label>Clip length preference</label><div class=row>{length_boxes}</div>
+  <div class=two>
+    <div><label>Maximum clips (blank for all)</label>
+      <input name=max_clip_number type=number min="{vizard.MIN_CLIP_NUMBER}"
+             max="{vizard.MAX_CLIP_NUMBER}"></div>
+    <div><label>Clip model</label><select name=clip_model>{model_options}</select></div>
+  </div>
+  <label>Topic keywords (optional)</label>
+  <input name=keywords maxlength="{vizard.MAX_KEYWORDS_CHARS}"
+         placeholder="product walkthrough, systematic trading">
+  <p class=muted>Keywords steer what Vizard extracts and caption. A keyword asking for a
+  return, a win rate or a balance is refused: a burnt-in subtitle is a public claim, and this
+  product may not make those in any medium.</p>
+  <label>Project name (optional)</label><input name=project_name maxlength="120">
+  <div class=row>
+    <label class=chk><input type=checkbox name=subtitles checked> Subtitles</label>
+    <label class=chk><input type=checkbox name=headline checked> AI headline</label>
+    <label class=chk><input type=checkbox name=remove_silence> Remove silence</label>
+    <label class=chk><input type=checkbox name=auto_emoji> Auto emoji</label>
+    <label class=chk><input type=checkbox name=highlight_keywords> Highlight keywords</label>
+    <label class=chk><input type=checkbox name=auto_broll> Auto b-roll</label>
+  </div>
+  <button {"disabled" if not ok else ""}>Submit for clipping</button>
+</form></div>"""
+
+    rows = "".join(
+        f'<tr><td>#{p["id"]}</td><td>{esc(p["source_filename"] or "")}</td>'
+        f'<td class=muted>{esc(p["campaign_title"] or "")}</td>'
+        f'<td>{_pill(p["status"])}</td>'
+        f'<td class=muted>{p["clips_stored"]}/{p["clips_expected"] or "?"}</td>'
+        f'<td class=muted>{_money(p["estimated_cost_usd"])}</td>'
+        f'<td class=muted>{esc(p["created_at"].strftime("%d %b %H:%M"))}</td>'
+        f'<td><a href="/admin/creative/vizard/{p["id"]}">open</a></td></tr>'
+        for p in projects) or '<tr><td colspan=8 class=muted>Nothing submitted yet.</td></tr>'
+
+    flash = (f'<div class=flash>{esc(msg)}</div>' if msg else "") + \
+            (f'<div class=badbox>{esc(error)}</div>' if error else "")
+    body = f"""<h1>Vizard AI clipping</h1>{flash}{gate}{form}{prep_box}
+<h2>Projects</h2>
+<div class=card><table>
+<tr><th>#</th><th>Source</th><th>Campaign</th><th>Status</th><th>Clips</th>
+<th>Est. cost</th><th>Created</th><th></th></tr>{rows}</table></div>"""
+    return admin_page("Vizard clipping", body, "creative")
+
+
+@router.post("/admin/creative/vizard/submit", dependencies=[Depends(require_editor)])
+async def vizard_submit_route(request: Request):
+    """Create and authorise a clipping submission. `editor`, because this spends minutes.
+
+    On its own path rather than a POST to `/admin/creative/vizard`, because this application's
+    convention -- asserted by `test_prop_route_roles` -- is that one path declares one minimum
+    role. The listing is readable by `viewer` and submitting is not, so they cannot share a
+    path without making the declared minimum ambiguous.
+    """
+    org_id = require_org()
+    form = await request.form()
+
+    def flag(name: str) -> bool:
+        return bool(form.get(name))
+
+    try:
+        asset_id = int(form.get("asset_id") or 0)
+    except (TypeError, ValueError):
+        return RedirectResponse("/admin/creative/vizard?error=Choose+a+source+video.",
+                                status_code=303)
+    lengths = [int(v) for v in form.getlist("prefer_length") if str(v).isdigit()] or [0]
+    campaign = form.get("campaign_id")
+    max_clips = form.get("max_clip_number")
+
+    try:
+        project = create_vizard_project(
+            org_id=org_id, asset_id=asset_id, actor_id=current_user()["id"],
+            campaign_id=int(campaign) if campaign else None,
+            language=str(form.get("language") or ""),
+            prefer_lengths=lengths,
+            aspect_ratio=int(form.get("aspect_ratio") or vizard.DEFAULT_ASPECT_RATIO),
+            clip_model=str(form.get("clip_model") or vizard.DEFAULT_CLIP_MODEL),
+            subtitles=flag("subtitles"), headline=flag("headline"),
+            remove_silence=flag("remove_silence"), auto_emoji=flag("auto_emoji"),
+            highlight_keywords=flag("highlight_keywords"), auto_broll=flag("auto_broll"),
+            max_clip_number=int(max_clips) if max_clips else None,
+            keywords=str(form.get("keywords") or ""),
+            project_name=str(form.get("project_name") or ""),
+            template_id=None)
+    except HTTPException as exc:
+        return RedirectResponse(
+            f"/admin/creative/vizard?error={urllib.parse.quote(str(exc.detail)[:400])}",
+            status_code=303)
+    except vizard.VizardError as exc:
+        return RedirectResponse(
+            f"/admin/creative/vizard?error={urllib.parse.quote(str(exc)[:400])}",
+            status_code=303)
+    return RedirectResponse(f"/admin/creative/vizard/{project['id']}", status_code=303)
+
+
+@router.post("/admin/creative/vizard/prepare", dependencies=[Depends(require_editor)])
+async def vizard_prepare_route(request: Request):
+    """Queue the container remux that makes a recording submittable.
+
+    `editor` rather than `viewer` because it spends worker CPU, and not `admin` because it
+    spends no provider money.
+    """
+    org_id = require_org()
+    form = await request.form()
+    try:
+        asset_id = int(form.get("asset_id") or 0)
+    except (TypeError, ValueError):
+        return RedirectResponse("/admin/creative/vizard?error=Choose+a+recording.",
+                                status_code=303)
+    try:
+        result = prepare_for_clipping(asset_id, org_id, current_user()["id"])
+    except HTTPException as exc:
+        return RedirectResponse(
+            f"/admin/creative/vizard?error={urllib.parse.quote(str(exc.detail)[:400])}",
+            status_code=303)
+    message = ("An MP4 copy already exists; submit that." if result.get("already_prepared")
+               else "Preparing an MP4 copy. It will appear in the source list when the worker "
+                    "has finished.")
+    return RedirectResponse(f"/admin/creative/vizard?msg={urllib.parse.quote(message)}",
+                            status_code=303)
+
+
+@router.get("/admin/creative/vizard/{project_id}", response_class=HTMLResponse)
+def vizard_detail(project_id: int, user=Depends(require_viewer), msg: str = "",
+                  error: str = ""):
+    org_id = require_org()
+    project = get_project(project_id, org_id)
+    if project is None:
+        raise HTTPException(404, "No such Vizard project.")
+    clips = project_clips(project_id, org_id)
+
+    config = project["configuration"] or {}
+    config_rows = "".join(
+        f'<tr><td class=muted>{esc(str(k))}</td><td>{esc(str(v))}</td></tr>'
+        for k, v in sorted(config.items()))
+
+    clip_rows = "".join(
+        f'<tr><td>{esc(c["external_clip_id"])}</td>'
+        f'<td>{esc(c["title"] or "")}</td>'
+        f'<td class=muted>{esc(str(c["duration_seconds"] or ""))}</td>'
+        f'<td class=muted>{esc(c["aspect_ratio"] or "")}</td>'
+        f'<td>{_pill(c["status"])}</td>'
+        f'<td class=muted style="max-width:280px;overflow-wrap:anywhere">'
+        f'{esc(c["last_error"] or "")}</td>'
+        f'<td>{("<a href=/admin/media/" + str(c["media_asset_id"]) + ">asset</a> &middot; "
+                "<a href=/admin/media/" + str(c["media_asset_id"]) + "/download>download</a>") if c["media_asset_id"] else "<span class=muted>-</span>"}</td>'
+        f'</tr>' for c in clips) or '<tr><td colspan=7 class=muted>No clips reported yet.</td></tr>'
+
+    actions = ""
+    if project["status"] in ACTIVE_VIZARD:
+        actions = (f'<form method=post action="/admin/creative/vizard/{project_id}/cancel">'
+                   f'<button class=bad>Cancel</button></form>')
+    elif project["status"] in TERMINAL_VIZARD:
+        actions = (f'<form method=post action="/admin/creative/vizard/{project_id}/retry">'
+                   f'<button class=ghost>Submit again</button></form>'
+                   f'<p class=muted>Submitting again is a new, separately billed Vizard '
+                   f'project. It does not reuse the previous submission.</p>')
+
+    flash = (f'<div class=flash>{esc(msg)}</div>' if msg else "") + \
+            (f'<div class=badbox>{esc(error)}</div>' if error else "")
+    error_box = (f'<div class=badbox>{esc(project["error"])}</div>'
+                 if project["error"] else "")
+
+    body = f"""<h1>Vizard project #{project_id}</h1>{flash}
+<p class=muted><a href="/admin/creative/vizard">All clipping projects</a></p>
+<div class=card>
+<div class=row>{_pill(project["status"])}
+<span class=muted>{esc(VIZARD_STATUS_HELP.get(project["status"], ""))}</span></div>
+{error_box}
+<table>
+<tr><td class=muted>Source</td><td>{esc(project["source_filename"] or "(deleted)")}</td></tr>
+<tr><td class=muted>Source length</td><td>{esc(str(project["source_duration_seconds"] or "unknown"))} s</td></tr>
+<tr><td class=muted>Campaign</td><td>{esc(project["campaign_title"] or "(none)")}</td></tr>
+<tr><td class=muted>Requested by</td><td>{esc(project["requester"] or "")}</td></tr>
+<tr><td class=muted>Provider project</td><td>{esc(project["external_project_id"] or "not yet assigned")}</td></tr>
+<tr><td class=muted>Polls</td><td>{project["poll_count"]}</td></tr>
+<tr><td class=muted>Estimated cost</td><td>{_money(project["estimated_cost_usd"])}</td></tr>
+<tr><td class=muted>Confirmed cost</td><td>{_money(project["confirmed_cost_usd"], "not reconciled")}</td></tr>
+</table>
+<div class=row>{actions}</div>
+</div>
+
+<h2>Clips</h2>
+<div class=card><table>
+<tr><th>Provider id</th><th>Title</th><th>Seconds</th><th>Shape</th><th>Status</th>
+<th>Error</th><th></th></tr>{clip_rows}</table>
+<p class=muted>A stored clip is an ordinary media asset. It reaches an audience only through
+<a href="/admin/publishing">publishing approvals</a>, which runs the compliance gate first.</p>
+</div>
+
+<h2>Request as submitted</h2>
+<div class=card><table>{config_rows}</table>
+<p class=muted>The signed source link is deliberately not recorded here: it is a short-lived
+grant on a private asset, and a stored copy would outlive its purpose.</p></div>"""
+    return admin_page(f"Vizard project #{project_id}", body, "creative")
+
+
+@router.post("/admin/creative/vizard/{project_id}/retry", dependencies=[Depends(require_editor)])
+def vizard_retry_route(project_id: int):
+    retry_project(project_id, require_org())
+    return RedirectResponse(f"/admin/creative/vizard/{project_id}?msg=Resubmitted.",
+                            status_code=303)
+
+
+@router.post("/admin/creative/vizard/{project_id}/cancel",
+             dependencies=[Depends(require_editor)])
+def vizard_cancel_route(project_id: int):
+    cancel_project(project_id, require_org())
+    return RedirectResponse(f"/admin/creative/vizard/{project_id}?msg=Cancelled.",
+                            status_code=303)
+
+
+# ---------------------------------------------------------------------------------------------
+# OBS page
+# ---------------------------------------------------------------------------------------------
+
+@router.get("/admin/creative/obs", response_class=HTMLResponse)
+def obs_page(user=Depends(require_viewer), msg: str = "", error: str = "", code: str = ""):
+    """Device management, templates and recording history.
+
+    `code` arrives once in a redirect after an admin mints an enrolment code. It is rendered and
+    then exists only on the operator's clipboard: nothing stores it, and only its digest is in
+    the database.
+    """
+    org_id = require_org()
+    devices = obsdevice.list_devices(org_id)
+    recordings = obsdevice.list_recordings(org_id, 40)
+    commands = obsdevice.recent_commands(org_id, 20)
+    caps = obsdevice.capabilities()
+
+    cap_rows = "".join(
+        f'<tr><td class=muted>{esc(name)}</td><td>{"ok" if ok else "<b>missing</b>"}</td>'
+        f'<td class=muted style="overflow-wrap:anywhere">{esc(why)}</td></tr>'
+        for name, (ok, why) in caps.items())
+
+    code_box = ""
+    if code:
+        code_box = f"""<div class=card><b>Enrolment code</b>
+<p class=muted>Valid for {obsdevice.enrolment_ttl_minutes()} minutes, usable once. Paste it into
+the desktop agent on the workstation that will record. This is the only time it is shown; only
+its digest is stored.</p>
+<input value="{esc(code)}" readonly onclick="this.select()">
+<p class=muted>On the workstation:
+<code>python -m obs_agent enrol --server {esc((os.getenv("GROWTH_PUBLIC_URL") or "https://your-host").rstrip("/"))} --code &lt;code&gt;</code></p>
+</div>"""
+
+    device_rows = []
+    for d in devices:
+        seen = d["seen_seconds_ago"]
+        seen_text = "never" if seen is None else f"{int(seen)}s ago"
+        scenes = ", ".join(d["authorised_scenes"] or []) or "none authorised"
+        approve = ("" if d["device_status"] != "pending" else
+                   f'<form method=post action="/admin/creative/obs/{d["id"]}/approve">'
+                   f'<button class=ok style="padding:4px 10px">Approve</button></form>')
+        device_rows.append(f"""<tr><td>#{d['id']}</td>
+<td>{esc(d['device_name'])}<div class=muted>{esc(d['operating_system'])}
+ {esc(d['agent_version'])}</div></td>
+<td>{_pill(d['device_status'])}</td>
+<td class=muted>{"OBS connected" if d['obs_connected'] else "OBS not connected"}
+ {esc(d['obs_version'])}</td>
+<td class=muted>{esc(seen_text)}</td>
+<td class=muted>{esc(scenes)}</td>
+<td class=muted>{d['recordings']}</td>
+<td>{approve}
+<form method=post action="/admin/creative/obs/{d['id']}/revoke">
+<button class=bad style="padding:4px 10px">Revoke</button></form></td></tr>""")
+    device_table = "".join(device_rows) or \
+        '<tr><td colspan=8 class=muted>No workstation has enrolled.</td></tr>'
+
+    template_options = "".join(
+        f'<option value="{esc(t.key)}">{esc(t.label)} - {t.width}x{t.height} @ {t.fps}fps</option>'
+        for t in obsdevice.RECORDING_TEMPLATES)
+    device_options = "".join(
+        f'<option value="{d["id"]}">#{d["id"]} {esc(d["device_name"])}</option>'
+        for d in devices if d["device_status"] in ("approved", "offline"))
+    operation_options = "".join(
+        f'<option value="{esc(op)}">{esc(op)} - {esc(obsdevice.OPERATION_HELP[op])}</option>'
+        for op in obsdevice.ALLOWED_OPERATIONS)
+
+    template_rows = "".join(
+        f'<tr><td>{esc(t.label)}</td><td class=muted>{esc(t.purpose)}</td>'
+        f'<td class=muted>{esc(t.scene_hint)}</td>'
+        f'<td class=muted>{t.width}x{t.height} @ {t.fps}</td>'
+        f'<td class=muted>{esc(t.container)}</td>'
+        f'<td class=muted>{esc(t.capture)}'
+        f'{", mic" if t.microphone else ""}{", desktop audio" if t.desktop_audio else ""}</td>'
+        f'</tr>' for t in obsdevice.RECORDING_TEMPLATES)
+
+    recording_rows = "".join(
+        f'<tr><td>#{r["id"]}</td><td>{esc(r["title"] or "untitled")}</td>'
+        f'<td class=muted>{esc(r["template_key"] or "")}</td>'
+        f'<td class=muted>{esc(r["device_name"] or "")}</td>'
+        f'<td>{_pill(r["recording_status"])}</td>'
+        f'<td class=muted>{esc(str(r["duration_seconds"] or ""))}</td>'
+        f'<td class=muted>{esc(r["campaign_title"] or "")}</td>'
+        f'<td>{("<a href=/admin/media/" + str(r["media_asset_id"]) + ">asset</a>") if r["media_asset_id"] else "<span class=muted>-</span>"}</td>'
+        f'</tr>' for r in recordings) or \
+        '<tr><td colspan=8 class=muted>No recordings yet.</td></tr>'
+
+    command_rows = "".join(
+        f'<tr><td class=muted>{esc(c["created_at"].strftime("%d %b %H:%M:%S"))}</td>'
+        f'<td class=muted>{esc(c["device_name"] or "")}</td>'
+        f'<td>{esc(c["operation"])}</td><td>{_pill(c["status"])}</td>'
+        f'<td class=muted style="max-width:320px;overflow-wrap:anywhere">'
+        f'{esc(c["error"] or "")}</td></tr>'
+        for c in commands) or '<tr><td colspan=5 class=muted>No commands yet.</td></tr>'
+
+    flash = (f'<div class=flash>{esc(msg)}</div>' if msg else "") + \
+            (f'<div class=badbox>{esc(error)}</div>' if error else "")
+
+    body = f"""<h1>OBS recording</h1>{flash}{code_box}
+<div class=card>
+<p class=muted><b>How this works, and why.</b> OBS runs on your Windows workstation and listens
+only on 127.0.0.1. This server never connects to it. Instead a small agent you install on that
+machine connects <i>outbound</i> over HTTPS, pulls commands from a fixed list, and uploads
+finished recordings into the media library. That is why port 4455 is never exposed, why the OBS
+WebSocket password never leaves your machine, and why stopping the agent stops everything.</p>
+<p class=muted>Install it from <code>desktop_agent/obs_agent/</code>. The agent is not required
+for this application to run.</p>
+<table>{cap_rows}</table>
+<form method=post action="/admin/creative/obs/code">
+<button>Mint an enrolment code</button></form>
+</div>
+
+<h2>Devices</h2>
+<div class=card><table>
+<tr><th>#</th><th>Device</th><th>Status</th><th>OBS</th><th>Last seen</th>
+<th>Authorised scenes</th><th>Recordings</th><th></th></tr>{device_table}</table>
+<p class=muted>A device receives no command until an admin approves it. Scene switching is
+refused unless an admin names the scenes it may switch to, which is why the default is none.</p>
+</div>
+
+<h2>Control a device</h2>
+<div class=card>
+<form method=post action="/admin/creative/obs/0/command" id=cmd
+      onsubmit="this.action='/admin/creative/obs/'+this.device_id.value+'/command'">
+  <div class=two>
+    <div><label>Device</label><select name=device_id required>{device_options or '<option value="">No approved device</option>'}</select></div>
+    <div><label>Operation</label><select name=operation>{operation_options}</select></div>
+  </div>
+  <div class=two>
+    <div><label>Recording template (used when starting)</label>
+      <select name=template>{template_options}</select></div>
+    <div><label>Campaign (used when starting)</label>
+      <select name=campaign_id>{_campaign_options(org_id)}</select></div>
+  </div>
+  <div class=two>
+    <div><label>Recording title</label><input name=title maxlength=200></div>
+    <div><label>Scene name (for switch scene)</label><input name=scene_name maxlength=120></div>
+  </div>
+  <button>Queue command</button>
+</form>
+<p class=muted>Commands expire after {obsdevice.command_ttl_seconds()} seconds if no agent
+collects them. A template is a suggestion stored with the recording; the agent does not
+reconfigure your OBS without your confirmation.</p>
+</div>
+
+<h2>Recording templates</h2>
+<div class=card><table>
+<tr><th>Preset</th><th>Purpose</th><th>Scene to look for</th><th>Video</th><th>Container</th>
+<th>Audio and capture</th></tr>{template_rows}</table></div>
+
+<h2>Recordings</h2>
+<div class=card><table>
+<tr><th>#</th><th>Title</th><th>Template</th><th>Device</th><th>Status</th><th>Seconds</th>
+<th>Campaign</th><th>Asset</th></tr>{recording_rows}</table></div>
+
+<h2>Recent commands</h2>
+<div class=card><table>
+<tr><th>When</th><th>Device</th><th>Operation</th><th>Status</th><th>Error</th></tr>
+{command_rows}</table></div>"""
+    return admin_page("OBS recording", body, "creative")
+
+
+# ---------------------------------------------------------------------------------------------
+# Adobe Express pages
+# ---------------------------------------------------------------------------------------------
+
+@router.get("/admin/creative/adobe", response_class=HTMLResponse)
+def adobe_page(user=Depends(require_viewer), msg: str = "", error: str = ""):
+    org_id = require_org()
+    integration = adobe_express.integration_state()
+    caps = adobe_express.capabilities()
+    kit = brand_kit(org_id)
+
+    sessions = q("""SELECT s.*, a.filename, c.title AS campaign_title, u.name AS who
+                      FROM adobe_express_sessions s
+                      LEFT JOIN media_assets a ON a.id = s.media_asset_id
+                      LEFT JOIN video_projects c ON c.id = s.campaign_id
+                      LEFT JOIN users u ON u.id = s.user_id
+                     WHERE s.org_id = %s ORDER BY s.created_at DESC LIMIT 50""", (org_id,))
+
+    cap_rows = "".join(
+        f'<tr><td class=muted>{esc(name)}</td><td>{"ok" if ok else "<b>no</b>"}</td>'
+        f'<td class=muted style="overflow-wrap:anywhere">{esc(why)}</td></tr>'
+        for name, (ok, why) in caps.items())
+
+    steps = ("<ul>" + "".join(f"<li>{esc(s)}</li>" for s in integration.next_steps) + "</ul>"
+             if integration.next_steps else "")
+    state_box = f"""<div class="{'card' if integration.sdk_may_load else 'card'}">
+<div class=row><b>Integration state</b>{_pill(integration.state)}</div>
+<p>{esc(integration.summary)}</p>{steps}
+{f'<div class=badbox>Check {esc(integration.problem_var)}.</div>' if integration.problem_var else ''}
+</div>"""
+
+    sdk_box = ""
+    if integration.sdk_may_load:
+        public = adobe_express.public_config()
+        # Only the public client identifier reaches the page, and it arrives through
+        # `public_config()` which is a closed dict. No secret can be added to it by accident.
+        sdk_box = f"""<div class=card><h2>Embedded editor</h2>
+<p class=muted>Adobe Express {esc(public.get("sdkVersion", ""))} in
+{esc(public.get("environment", ""))} mode.</p>
+<div id=adobe-express-host data-client-id="{esc(public.get("clientId", ""))}"
+     data-script="{esc(public.get("scriptUrl", ""))}"
+     data-redirect="{esc(public.get("redirectOrigin", ""))}"></div>
+<p class=muted>Designs exported from the embedded editor are imported through the same route the
+manual workflow uses, so provenance and campaign references are identical either way.</p>
+</div>"""
+
+    kind_options = "".join(f'<option value="{esc(k)}">{esc(v)}</option>'
+                           for k, v in adobe_express.DESIGN_KINDS.items())
+    import_box = f"""<div class=card><h2>Import a design</h2>
+<p class=muted>Design in Adobe Express, export as
+{esc(", ".join(adobe_express.IMPORTABLE_EXTENSIONS))}, and import it here with its campaign.
+This path works whatever Adobe has approved, and it writes the same rows the embedded editor
+would.</p>
+<form method=post action="/admin/creative/adobe/import" enctype="multipart/form-data">
+  <label>Exported file</label><input type=file name=file required>
+  <div class=two>
+    <div><label>Design kind</label><select name=design_kind>{kind_options}</select></div>
+    <div><label>Campaign</label><select name=campaign_id>{_campaign_options(org_id)}</select></div>
+  </div>
+  <label>Adobe design link (optional)</label>
+  <input name=external_reference placeholder="https://express.adobe.com/...">
+  <label>Creative brief or note (optional)</label><textarea name=brief rows=3></textarea>
+  <button>Import into the media library</button>
+</form></div>"""
+
+    gap_text = (", ".join(kit["gaps"]) if kit["gaps"] else "")
+    kit_rows = "".join(
+        f'<tr><td class=muted>{esc(section)}</td>'
+        f'<td>{esc(json.dumps(value)[:300]) if value else "<span class=muted>unset</span>"}</td>'
+        f'</tr>' for section, value in kit["kit"].items())
+    kit_box = f"""<div class=card><h2>Brand kit</h2>
+{f'<div class=warnbox>Unset sections: {esc(gap_text)}. Nothing is invented for them.</div>' if kit["gaps"] else ''}
+<table>{kit_rows}</table>
+<form method=post action="/admin/creative/adobe/kit">
+<label>Brand kit (JSON)</label>
+<textarea name=kit rows=12>{esc(json.dumps(kit["kit"], indent=2))}</textarea>
+<p class=muted>Asset fields hold media library asset ids, so the kit can only point at files
+already approved into the library. The required risk disclaimer is owned by the compliance gate
+and read from there, not stored here.</p>
+<button class=ghost>Save brand kit</button></form></div>"""
+
+    session_rows = "".join(
+        f'<tr><td>#{s["id"]}</td><td>{esc(s["design_kind"])}</td>'
+        f'<td class=muted>{esc(s["origin_path"])}</td><td>{_pill(s["session_status"])}</td>'
+        f'<td class=muted>{esc(s["campaign_title"] or "")}</td>'
+        f'<td class=muted>{esc(s["who"] or "")}</td>'
+        f'<td>{("<a href=/admin/media/" + str(s["media_asset_id"]) + ">asset</a>") if s["media_asset_id"] else "<span class=muted>-</span>"}</td>'
+        f'</tr>' for s in sessions) or \
+        '<tr><td colspan=7 class=muted>No designs yet.</td></tr>'
+
+    flash = (f'<div class=flash>{esc(msg)}</div>' if msg else "") + \
+            (f'<div class=badbox>{esc(error)}</div>' if error else "")
+
+    body = f"""<h1>Adobe Express design studio</h1>{flash}
+{state_box}
+<div class=card><table>{cap_rows}</table>
+<p class=muted>A new Embed SDK integration needs Adobe's business approval before production
+use, and the Express API is a separate product with its own entitlement. This page reports both
+separately and claims neither until credentials and approval are actually in place.</p></div>
+{sdk_box}{import_box}{kit_box}
+<h2>Designs</h2>
+<div class=card><table>
+<tr><th>#</th><th>Kind</th><th>Path</th><th>Status</th><th>Campaign</th><th>Who</th>
+<th>Asset</th></tr>{session_rows}</table></div>"""
+    return admin_page("Adobe Express", body, "creative")
+
+
+@router.post("/admin/creative/adobe/import", dependencies=[Depends(require_editor)])
+async def adobe_import_route(request: Request):
+    """Import a design exported from Adobe Express.
+
+    The bytes go through `media.store_upload`, which is the existing validator: extension
+    allow-list, magic bytes, digest and size ceiling. What this route adds is only the two
+    checks storage has no opinion about -- that the file is a design rather than a video, and
+    that the design kind is in the shared vocabulary.
+    """
+    org_id = require_org()
+    form = await request.form()
+    upload = form.get("file")
+    if upload is None or not hasattr(upload, "filename"):
+        return RedirectResponse("/admin/creative/adobe?error=Choose+a+file+to+import.",
+                                status_code=303)
+
+    try:
+        design_kind, reference = adobe_express.validate_import(
+            filename=upload.filename or "",
+            design_kind=str(form.get("design_kind") or "social_post"),
+            external_reference=str(form.get("external_reference") or ""))
+    except adobe_express.AdobeImportInvalid as exc:
+        return RedirectResponse(
+            f"/admin/creative/adobe?error={urllib.parse.quote(str(exc)[:400])}",
+            status_code=303)
+
+    campaign = form.get("campaign_id")
+    campaign_id = int(campaign) if campaign else None
+    try:
+        asset = media.store_upload(upload, org_id=org_id, uploader_id=current_user()["id"],
+                                   origin="studio")
+    except storage.StorageError as exc:
+        return RedirectResponse(
+            f"/admin/creative/adobe?error={urllib.parse.quote(str(exc)[:400])}",
+            status_code=303)
+
+    # `store_upload` does not know about providers, so the provenance is stamped here rather
+    # than by widening its signature for one caller.
+    q("UPDATE media_assets SET provider = 'adobe_express' WHERE id = %s AND org_id = %s",
+      (asset["id"], org_id))
+
+    session = open_session(org_id=org_id, source_type="adobe_design", provider="adobe_express",
+                           user_id=current_user()["id"], campaign_id=campaign_id,
+                           configuration={"design_kind": design_kind,
+                                          "origin_path": "manual"},
+                           status="completed")
+    design = one("""INSERT INTO adobe_express_sessions
+                      (org_id, campaign_id, session_id, user_id, external_design_reference,
+                       design_kind, origin_path, session_status, media_asset_id, brief,
+                       metadata)
+                    VALUES (%s,%s,%s,%s,%s,%s,'manual','imported',%s,%s,%s)
+                    RETURNING *""",
+                 (org_id, campaign_id, session["id"], current_user()["id"],
+                  reference or None, design_kind, asset["id"],
+                  str(form.get("brief") or "")[:4000],
+                  json.dumps({"filename": asset["filename"], "bytes": asset["bytes"]})))
+    q("UPDATE creative_sessions SET reference_id = %s WHERE id = %s",
+      (design["id"], session["id"]))
+    jobs.enqueue("adobe_asset_import",
+                 {"session_id": design["id"], "asset_id": asset["id"]}, org_id=org_id,
+                 idempotency_key=f"adobe:design:{design['id']}:import", max_attempts=3)
+    record_usage(org_id=org_id, provider="adobe_express", operation_type="design_imported",
+                 campaign_id=campaign_id, session_id=session["id"],
+                 actor_id=current_user()["id"],
+                 request_reference=f"adobe:design:{design['id']}",
+                 units=1, unit="designs",
+                 metadata={"design_kind": design_kind, "origin_path": "manual"})
+    audit("adobe_design_imported", f"design #{design['id']}",
+          f"{design_kind}, asset #{asset['id']}")
+    return RedirectResponse("/admin/creative/adobe?msg=Design+imported.", status_code=303)
+
+
+@router.post("/admin/creative/adobe/kit", dependencies=[Depends(require_editor)])
+async def adobe_kit_route(request: Request):
+    org_id = require_org()
+    form = await request.form()
+    try:
+        parsed = json.loads(str(form.get("kit") or "{}"))
+    except ValueError:
+        return RedirectResponse("/admin/creative/adobe?error=That+is+not+valid+JSON.",
+                                status_code=303)
+    if not isinstance(parsed, dict):
+        return RedirectResponse("/admin/creative/adobe?error=A+brand+kit+must+be+a+JSON+object.",
+                                status_code=303)
+    brand_kit(org_id)  # ensure the row exists
+    q("""UPDATE adobe_brand_kits SET kit = %s, updated_by = %s, updated_at = now()
+          WHERE org_id = %s AND is_default""",
+      (json.dumps(adobe_express.normalise_kit(parsed)), current_user()["id"], org_id))
+    audit("adobe_brand_kit_updated", f"org #{org_id}")
+    return RedirectResponse("/admin/creative/adobe?msg=Brand+kit+saved.", status_code=303)
+
+
+# ---------------------------------------------------------------------------------------------
+# usage and budgets
+# ---------------------------------------------------------------------------------------------
+
+@router.get("/admin/creative/usage", response_class=HTMLResponse)
+def usage_page(user=Depends(require_viewer), msg: str = "", error: str = ""):
+    """Cost and usage. `viewer`, deliberately: a budget nobody can see is a budget nobody
+    checks. Changing a budget requires `admin` at its own route."""
+    org_id = require_org()
+
+    by_provider = q("""SELECT provider,
+                              coalesce(sum(estimated_cost), 0) AS est,
+                              coalesce(sum(confirmed_cost), 0) AS confirmed,
+                              count(*) AS operations,
+                              count(*) FILTER (WHERE estimated_cost IS NULL) AS unpriced,
+                              max(created_at) AS last_at
+                         FROM creative_provider_usage
+                        WHERE org_id = %s AND created_at >= date_trunc('month', now())
+                        GROUP BY provider ORDER BY provider""", (org_id,))
+    by_unit = q("""SELECT provider, unit, coalesce(sum(units_consumed), 0) AS units
+                     FROM creative_provider_usage
+                    WHERE org_id = %s AND created_at >= date_trunc('month', now())
+                      AND unit <> '' GROUP BY provider, unit ORDER BY provider, unit""",
+                (org_id,))
+    by_campaign = q("""SELECT c.title, u.campaign_id,
+                              coalesce(sum(u.estimated_cost), 0) AS est,
+                              count(*) AS operations,
+                              count(*) FILTER (WHERE u.estimated_cost IS NULL) AS unpriced
+                         FROM creative_provider_usage u
+                         LEFT JOIN video_projects c ON c.id = u.campaign_id
+                        WHERE u.org_id = %s AND u.campaign_id IS NOT NULL
+                        GROUP BY c.title, u.campaign_id
+                        ORDER BY est DESC LIMIT 25""", (org_id,))
+    by_month = q("""SELECT to_char(date_trunc('month', created_at), 'YYYY-MM') AS month,
+                           provider, coalesce(sum(estimated_cost), 0) AS est,
+                           count(*) FILTER (WHERE estimated_cost IS NULL) AS unpriced
+                      FROM creative_provider_usage WHERE org_id = %s
+                     GROUP BY 1, 2 ORDER BY 1 DESC, 2 LIMIT 60""", (org_id,))
+    budgets = q("""SELECT b.*, c.title AS campaign_title FROM creative_budgets b
+                     LEFT JOIN video_projects c ON c.id = b.campaign_id
+                    WHERE b.org_id = %s ORDER BY b.provider, b.campaign_id NULLS FIRST""",
+                (org_id,))
+
+    alerts = []
+    for b in budgets:
+        if b["monthly_usd"] is None or not b["enabled"]:
+            continue
+        spent = month_to_date_estimate(org_id, b["provider"], b["campaign_id"])
+        ceiling = float(b["monthly_usd"])
+        if ceiling > 0 and spent >= ceiling * float(b["alert_at"]):
+            where = b["campaign_title"] or "organisation-wide"
+            alerts.append(f"{b['provider']} ({where}) is at ${spent:.2f} of ${ceiling:.2f}.")
+
+    provider_rows = "".join(
+        f'<tr><td>{esc(p["provider"])}</td><td>{_money(p["est"])}</td>'
+        f'<td>{_money(p["confirmed"], "not reconciled")}</td>'
+        f'<td class=muted>{p["operations"]}</td>'
+        f'<td class=muted>{p["unpriced"]}</td>'
+        f'<td class=muted>{esc(p["last_at"].strftime("%d %b %H:%M")) if p["last_at"] else ""}</td>'
+        f'</tr>' for p in by_provider) or \
+        '<tr><td colspan=6 class=muted>No usage this month.</td></tr>'
+
+    unit_rows = "".join(
+        f'<tr><td>{esc(u["provider"])}</td><td>{esc(u["unit"])}</td>'
+        f'<td>{float(u["units"]):.4g}</td></tr>' for u in by_unit) or \
+        '<tr><td colspan=3 class=muted>Nothing measured this month.</td></tr>'
+
+    campaign_rows = "".join(
+        f'<tr><td>{esc(c["title"] or ("project #" + str(c["campaign_id"])))}</td>'
+        f'<td>{_money(c["est"])}</td><td class=muted>{c["operations"]}</td>'
+        f'<td class=muted>{c["unpriced"]}</td></tr>' for c in by_campaign) or \
+        '<tr><td colspan=4 class=muted>No campaign-attributed usage yet.</td></tr>'
+
+    month_rows = "".join(
+        f'<tr><td class=muted>{esc(m["month"])}</td><td>{esc(m["provider"])}</td>'
+        f'<td>{_money(m["est"])}</td><td class=muted>{m["unpriced"]}</td></tr>'
+        for m in by_month) or '<tr><td colspan=4 class=muted>No history yet.</td></tr>'
+
+    budget_rows = "".join(
+        f'<tr><td>{esc(b["provider"])}</td>'
+        f'<td class=muted>{esc(b["campaign_title"] or "organisation-wide")}</td>'
+        f'<td>{_money(b["monthly_usd"], "no ceiling")}</td>'
+        f'<td>{_money(b["max_job_usd"], "no ceiling")}</td>'
+        f'<td class=muted>{float(b["alert_at"]) * 100:.0f}%</td>'
+        f'<td>{"enabled" if b["enabled"] else "<b>disabled</b>"}</td></tr>'
+        for b in budgets) or \
+        '<tr><td colspan=6 class=muted>No budget set. Providers are limited only by their own accounts.</td></tr>'
+
+    provider_options = "".join(f'<option value="{esc(p)}">{esc(p)}</option>'
+                               for p in ("all", "veo", "vizard", "adobe_express", "tts"))
+
+    alert_box = ("".join(f'<div class=warnbox>{esc(a)}</div>' for a in alerts)
+                 if alerts else "")
+    flash = (f'<div class=flash>{esc(msg)}</div>' if msg else "") + \
+            (f'<div class=badbox>{esc(error)}</div>' if error else "")
+
+    body = f"""<h1>Creative usage and cost</h1>{flash}{alert_box}
+<div class=card>
+<p class=muted><b>How to read these numbers.</b> <i>Measured</i> units are what this system
+counted: source minutes submitted, clips returned, gigabytes stored. <i>Estimated</i> cost is
+those units multiplied by a rate someone configured, and it is blank when no rate is set --
+blank means unknown, never free. <i>Confirmed</i> cost is only ever entered from a provider
+invoice; nothing in this application derives it from an estimate.</p>
+<p class=muted>Vizard, Veo and some Adobe services require paid subscriptions. A provider with
+no configured rate still spends money; it simply cannot be costed here.</p>
+</div>
+
+<h2>This month by provider</h2>
+<div class=card><table>
+<tr><th>Provider</th><th>Estimated</th><th>Confirmed</th><th>Operations</th><th>Unpriced</th>
+<th>Last</th></tr>{provider_rows}</table></div>
+
+<h2>This month, measured</h2>
+<div class=card><table><tr><th>Provider</th><th>Unit</th><th>Total</th></tr>
+{unit_rows}</table></div>
+
+<h2>By campaign</h2>
+<div class=card><table>
+<tr><th>Campaign</th><th>Estimated</th><th>Operations</th><th>Unpriced</th></tr>
+{campaign_rows}</table></div>
+
+<h2>By month</h2>
+<div class=card><table><tr><th>Month</th><th>Provider</th><th>Estimated</th><th>Unpriced</th></tr>
+{month_rows}</table></div>
+
+<h2>Budgets and provider controls</h2>
+<div class=card><table>
+<tr><th>Provider</th><th>Scope</th><th>Monthly ceiling</th><th>Per job</th><th>Alert at</th>
+<th>State</th></tr>{budget_rows}</table>
+<form method=post action="/admin/creative/usage/budget">
+  <div class=two>
+    <div><label>Provider</label><select name=provider>{provider_options}</select></div>
+    <div><label>Campaign (blank for organisation-wide)</label>
+      <select name=campaign_id>{_campaign_options(org_id)}</select></div>
+  </div>
+  <div class=two>
+    <div><label>Monthly ceiling (USD, blank for none)</label>
+      <input name=monthly_usd type=number step="0.01" min="0"></div>
+    <div><label>Per-job ceiling (USD, blank for none)</label>
+      <input name=max_job_usd type=number step="0.01" min="0"></div>
+  </div>
+  <div class=two>
+    <div><label>Alert at (fraction of the monthly ceiling)</label>
+      <input name=alert_at type=number step="0.05" min="0.05" max="1" value="0.8"></div>
+    <div><label>Provider enabled</label>
+      <select name=enabled><option value="1">enabled</option>
+      <option value="0">disabled</option></select></div>
+  </div>
+  <button>Save budget</button>
+</form>
+<p class=muted>A billable operation that would breach a ceiling is refused before the provider
+is called, which is the only point at which refusing is free. Disabling a provider here stops
+new spending without a deploy.</p>
+</div>"""
+    return admin_page("Creative usage", body, "creative")
+
+
+@router.post("/admin/creative/usage/budget", dependencies=[Depends(require_admin)])
+async def budget_route(request: Request):
+    """Set a budget. `admin`, because this authorises or withdraws spending."""
+    org_id = require_org()
+    form = await request.form()
+    provider = str(form.get("provider") or "all")
+    if provider not in ("all", "veo", "vizard", "adobe_express", "tts"):
+        return RedirectResponse("/admin/creative/usage?error=Unknown+provider.",
+                                status_code=303)
+
+    def number(name: str):
+        raw = str(form.get(name) or "").strip()
+        if not raw:
+            return None
+        try:
+            value = float(raw)
+        except ValueError:
+            return None
+        return value if value >= 0 else None
+
+    campaign = form.get("campaign_id")
+    campaign_id = int(campaign) if campaign else None
+    alert = number("alert_at") or 0.8
+    alert = min(1.0, max(0.05, alert))
+    enabled_flag = str(form.get("enabled") or "1") == "1"
+
+    # Two upserts rather than one, because the unique indexes are partial: NULL is not equal to
+    # NULL, so the organisation-wide row and a campaign row cannot share one conflict target.
+    if campaign_id is None:
+        q("""INSERT INTO creative_budgets
+               (org_id, provider, campaign_id, monthly_usd, max_job_usd, alert_at, enabled,
+                updated_by)
+             VALUES (%s,%s,NULL,%s,%s,%s,%s,%s)
+             ON CONFLICT (org_id, provider) WHERE campaign_id IS NULL
+             DO UPDATE SET monthly_usd = excluded.monthly_usd,
+                           max_job_usd = excluded.max_job_usd,
+                           alert_at = excluded.alert_at, enabled = excluded.enabled,
+                           updated_by = excluded.updated_by, updated_at = now()""",
+          (org_id, provider, number("monthly_usd"), number("max_job_usd"), alert,
+           enabled_flag, current_user()["id"]))
+    else:
+        q("""INSERT INTO creative_budgets
+               (org_id, provider, campaign_id, monthly_usd, max_job_usd, alert_at, enabled,
+                updated_by)
+             VALUES (%s,%s,%s,%s,%s,%s,%s,%s)
+             ON CONFLICT (org_id, provider, campaign_id) WHERE campaign_id IS NOT NULL
+             DO UPDATE SET monthly_usd = excluded.monthly_usd,
+                           max_job_usd = excluded.max_job_usd,
+                           alert_at = excluded.alert_at, enabled = excluded.enabled,
+                           updated_by = excluded.updated_by, updated_at = now()""",
+          (org_id, provider, campaign_id, number("monthly_usd"), number("max_job_usd"),
+           alert, enabled_flag, current_user()["id"]))
+    audit("creative_budget_set", f"{provider} / "
+                                 f"{'campaign #' + str(campaign_id) if campaign_id else 'org'}",
+          f"monthly={number('monthly_usd')} per_job={number('max_job_usd')} "
+          f"enabled={enabled_flag}")
+    return RedirectResponse("/admin/creative/usage?msg=Budget+saved.", status_code=303)

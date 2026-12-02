@@ -200,8 +200,13 @@ class TestTick:
         real_claim = jobs.claim
         monkeypatch.setattr(jobs, "register_handlers",
                             lambda: calls.append("register") or real_register())
-        monkeypatch.setattr(jobs, "claim",
-                            lambda limit=1: calls.append("claim") or real_claim(limit))
+        # The stub mirrors `claim`'s real signature, keyword arguments included. `tick` passes
+        # `kinds` and `exclude_kinds` so an API process and a worker can share one queue, and a
+        # stub that accepted only `limit` would make this test fail on the signature rather than
+        # on the ordering it is about.
+        monkeypatch.setattr(
+            jobs, "claim",
+            lambda limit=1, **kwargs: calls.append("claim") or real_claim(limit, **kwargs))
         jobs.tick(1)
         assert calls.index("register") < calls.index("claim")
 
@@ -210,6 +215,14 @@ class TestTick:
         jobs.register_handlers()
         assert "notification_email" in jobs.HANDLERS
         assert "video_render" in jobs.HANDLERS
+        # Creative production. A kind named in HEAVY_KINDS with no handler would make the worker
+        # claim work nothing can run, so the whole label is checked rather than a sample.
+        for kind in ("vizard_submit", "vizard_poll", "vizard_fetch", "vizard_sweep",
+                     "obs_upload_finalise", "obs_sweep", "adobe_asset_import",
+                     "creative_remux", "creative_usage_rollup"):
+            assert kind in jobs.HANDLERS, kind
+        for kind in jobs.HEAVY_KINDS:
+            assert kind in jobs.HANDLERS, kind
 
     def test_a_handler_module_that_cannot_import_does_not_stop_the_tick(self, monkeypatch):
         """One broken module must not stop the notification queue. The consequence is contained:

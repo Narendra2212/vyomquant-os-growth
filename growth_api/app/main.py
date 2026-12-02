@@ -19,9 +19,9 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
 from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse
 from pydantic import BaseModel
 
-from . import (affiliates, compliance, dashboard, ingest, integrations, jobs, launch, llm,
-               linking, mailer, media, notify, portal, products, publishing, readiness,
-               referrals, saaslink, studio, tasks, team)
+from . import (affiliates, compliance, creative, dashboard, ingest, integrations, jobs, launch,
+               llm, linking, mailer, media, notify, obsdevice, portal, products, publishing,
+               readiness, referrals, saaslink, studio, tasks, team, veostudio)
 from .auth import audit, bootstrap_owner, current_user
 from .ui import admin_page
 from .common import (APP_URL, AUTO_APPROVE_ACTIVATION, DAILY_SEND_CAP, EVENT_SECRET,
@@ -132,6 +132,13 @@ app.include_router(media.router)
 app.include_router(publishing.router)
 app.include_router(linking.router)
 app.include_router(saaslink.router)
+app.include_router(veostudio.router)
+# Creative production: the studio pages and the Vizard/Adobe orchestration, then the OBS device
+# surface. `obsdevice` is included separately rather than folded into `creative` because its
+# agent-facing routes authenticate with a device token instead of a session, and keeping that
+# boundary visible in the router list is worth one more line here.
+app.include_router(creative.router)
+app.include_router(obsdevice.router)
 
 JOIN_URL = f"{affiliates.PUBLIC_URL}/join"
 

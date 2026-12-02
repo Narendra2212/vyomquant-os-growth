@@ -56,6 +56,14 @@ ALLOWED_TYPES: dict[str, str] = {
     # video
     ".mp4": "video/mp4", ".mov": "video/quicktime", ".webm": "video/webm",
     ".m4v": "video/x-m4v",
+    # Matroska, added for OBS Studio recordings. OBS records to `.mkv` by default and does so
+    # deliberately: an `.mp4` truncated by a crash or a power loss is unplayable, while an
+    # `.mkv` is still readable up to the point it stopped. Requiring the operator to change the
+    # container, or making the desktop agent remux before upload, would both trade that safety
+    # for a file extension -- and remuxing needs FFmpeg on the workstation and rewrites the file
+    # OBS told the operator it had saved. Matroska carries an unambiguous four-byte EBML
+    # signature, so it is checkable to the same standard as every other entry here.
+    ".mkv": "video/x-matroska",
     # audio
     ".mp3": "audio/mpeg", ".m4a": "audio/mp4", ".wav": "audio/wav",
     # documents and subtitles
@@ -80,6 +88,11 @@ _MAGIC: dict[str, tuple[bytes, ...]] = {
     "application/pdf": (b"%PDF-",),
     "application/zip": (b"PK\x03\x04", b"PK\x05\x06"),
     "audio/mpeg": (b"ID3", b"\xff\xfb", b"\xff\xf3", b"\xff\xf2"),
+    # EBML, the container Matroska and WebM share. Checked at offset zero like the rest of this
+    # map; `.webm` is deliberately left out of it, because WebM files were already accepted on
+    # their extension alone and adding a signature requirement to an existing type would start
+    # rejecting uploads that work today.
+    "video/x-matroska": (b"\x1a\x45\xdf\xa3",),
 }
 
 #: Containers whose signature sits at a fixed offset rather than at byte zero. ISO base media
@@ -339,6 +352,49 @@ def exists(key: str) -> bool:
         return _local_path(key).is_file()
     except Exception:
         return False
+
+
+def signed_url(key: str, expires_in: int = 3600) -> tuple[str | None, str]:
+    """A short-lived, read-only URL an external service can fetch this object from.
+
+    Returns `(url, reason)`. On the S3 backend the url is a presigned GET and the reason names
+    the mechanism; on any other backend the url is None and the reason says why, so a caller can
+    fall back rather than discover the gap as an exception.
+
+    **Why this exists at all.** Nothing in this application served a storage object directly
+    before: objects are private, carry no public ACL, and the only read path is an authenticated
+    FastAPI route that streams them. That is still the rule for anything a *person* reads. But a
+    clipping provider fetches its source over HTTP from the public internet, and the two ways to
+    let it do so are to proxy several hundred megabytes through a 2 GB web host or to hand out a
+    narrow, expiring grant on one object. This is the second.
+
+    **It is a grant and not a capability.** The URL names one key, carries its own expiry inside
+    the signature, is read-only, and cannot be widened into a listing or another object. That is
+    a strictly smaller grant than the credential this process already holds, which is what makes
+    it a safe thing to emit. It is still a bearer secret for its lifetime, so a caller must not
+    log it, render it, or persist it -- `vizard.ClipRequest.redacted()` exists for that reason.
+
+    `expires_in` is clamped to a day. A longer-lived grant is indistinguishable from publishing
+    the object, and the callers that need one are wrong rather than unlucky.
+    """
+    if backend() != "s3":
+        return None, ("Signed URLs need the S3 backend. MEDIA_BACKEND is "
+                      f"{MEDIA_BACKEND!r}, so an expiring grant route is used instead.")
+    ok, why = s3_available()
+    if not ok:
+        return None, why
+    ttl = max(60, min(int(expires_in), 24 * 3600))
+    try:
+        url = _s3_client().generate_presigned_url(
+            "get_object",
+            Params={"Bucket": MEDIA_S3_BUCKET, "Key": _s3_key(key)},
+            ExpiresIn=ttl,
+        )
+    except Exception as exc:  # noqa: BLE001 - reported, never raised past this boundary
+        # The message names the failure type and no part of the configuration: this string
+        # reaches an operator-facing page.
+        return None, f"S3 refused to sign a URL for this object ({type(exc).__name__})."
+    return url, f"S3 presigned GET, valid for {ttl} seconds."
 
 
 def guess_extension(mime: str) -> str:

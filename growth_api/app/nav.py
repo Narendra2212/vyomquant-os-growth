@@ -68,6 +68,27 @@ FIRST_PARTY: tuple[PageEntry, ...] = (
     # person this task is assigned to" -- which a route-level role floor cannot.
     PageEntry("tasks", "/admin/tasks", "Tasks", "viewer", "Growth", 20),
     PageEntry("studio", "/admin/studio", "Content studio", "editor", "Content", 10),
+    # Veo Video Studio. 'viewer' so the provider status and the spend trail are readable by
+    # anyone in the admin area -- a generation budget nobody can see is a budget nobody checks.
+    # Every billable action (generate, retry) requires 'editor' and the budget requires
+    # 'admin', gated on the routes themselves where the refusal can explain itself.
+    #
+    # order_hint 12 puts it between the content studio and the media library: it produces
+    # footage the library then holds, so that is where an operator looks for it. Nothing a role
+    # already saw moves relative to anything else, which is what test_prop_nav_regression
+    # asserts.
+    PageEntry("veo", "/admin/veo", "Veo video studio", "viewer", "Content", 12),
+    # Creative Production Studio: OBS recording, Vizard clipping, Adobe Express design, and the
+    # creative cost trail. 'viewer' for the same reason the Veo studio is -- provider status and
+    # spend must be readable by anyone in the admin area, because a budget nobody can see is a
+    # budget nobody checks. Every billable action requires 'editor' and budgets require 'admin',
+    # gated on the routes themselves where the refusal can explain itself.
+    #
+    # order_hint 13 puts it between the Veo studio and the media library: it produces footage
+    # and graphics the library then holds, so that is where an operator looks for it. 13 rather
+    # than 14 or 20 so that nothing a role already saw moves relative to anything else, which is
+    # what test_prop_nav_regression asserts.
+    PageEntry("creative", "/admin/creative", "Creative studio", "viewer", "Content", 13),
     # Media library. 'viewer' so anyone who can read the admin area can see what exists;
     # uploading and planning destinations require 'editor', gated on the routes themselves.
     PageEntry("media", "/admin/media", "Media library", "viewer", "Content", 15),

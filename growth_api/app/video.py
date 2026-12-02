@@ -71,9 +71,15 @@ FPS = int(os.getenv("VIDEO_FPS", "30"))
 WORDS_PER_MINUTE = int(os.getenv("VIDEO_WORDS_PER_MINUTE", "145"))
 
 #: Voice for edge-tts. Free and keyless, which is why the notebook chose it and why it survives
-#: the port. A different locale is a configuration change, not a code change.
+#: the port. A different locale is a configuration change, not a code change: the voice name
+#: carries the language, so `en-US-GuyNeural` -> `hi-IN-MadhurNeural` is the whole edit.
 TTS_VOICE = os.getenv("VIDEO_TTS_VOICE", "en-US-GuyNeural")
 TTS_RATE = os.getenv("VIDEO_TTS_RATE", "+5%")
+
+#: Which speech provider the voiceover stage uses. edge-tts by default, and that default is a
+#: commitment rather than a placeholder: it is free, needs no key, and every existing project
+#: was voiced with it.
+VOICE_PROVIDER = os.getenv("VIDEO_VOICE_PROVIDER", "edge-tts").strip().lower() or "edge-tts"
 
 #: Pexels supplies b-roll. Optional: without a key the render falls back to a plain background,
 #: which is a worse video and not a failed one.
@@ -129,13 +135,30 @@ def ffmpeg_available() -> tuple[bool, str]:
     return True, binary
 
 
-def tts_available() -> tuple[bool, str]:
+def edge_tts_available() -> tuple[bool, str]:
     try:
         import edge_tts  # noqa: F401
     except ImportError:
         return False, ("edge-tts is not installed in this image. It is in "
                        "growth_api/requirements-worker.txt, not the API requirements.")
     return True, "edge-tts"
+
+
+def tts_available() -> tuple[bool, str]:
+    """Whether the *configured* speech provider can be used on this host.
+
+    Kept under its original name because `_voiceover` and `capabilities()` already call it and
+    the question it answers has not changed -- only the number of possible answers has.
+    """
+    if VOICE_PROVIDER != "edge-tts":
+        # The constant exists so a second provider can be selected without touching call sites,
+        # but `_synthesise` still speaks edge-tts and only edge-tts. Reporting that is better
+        # than letting a configured-but-unimplemented provider fail at render time, minutes into
+        # a pipeline run.
+        return False, (f"VIDEO_VOICE_PROVIDER is {VOICE_PROVIDER!r}, and edge-tts is the only "
+                       f"speech provider this build implements. Unset it or set it to "
+                       f"'edge-tts'.")
+    return edge_tts_available()
 
 
 def pexels_available() -> tuple[bool, str]:
@@ -543,8 +566,55 @@ def stage_broll(job: dict) -> dict:
     return _run_stage("broll", job, _broll)
 
 
+def _veo_clips(project: Project) -> list[dict]:
+    """Generated Veo scenes already stored for this project, in storyboard order.
+
+    Imported inside the function because `veostudio` imports this module for `probe_media`, so
+    a module-level import here would close the cycle -- the same deferred-import pattern `nav`
+    uses for `readiness`. A failure to import costs the Veo clips and not the stage: a project
+    whose footage is Pexels must not stop rendering because the Veo module is broken.
+    """
+    try:
+        from . import veostudio
+
+        return veostudio.ready_clips_for_project(project.id)
+    except Exception:  # noqa: BLE001 - see docstring
+        log.exception("could not read Veo clips for project %s", project.id)
+        return []
+
+
+def _visual_source(project: Project) -> str:
+    """Which footage this project's visual track is built from: veo, pexels or mixed.
+
+    Read from the project's own artefacts first so one campaign can differ from the default,
+    then from `VIDEO_VISUAL_SOURCE`. 'mixed' is the default because it is the only one that
+    cannot fail for want of material: Veo scenes lead, and Pexels fills whatever the storyboard
+    did not cover.
+    """
+    chosen = str(project.artefacts.get("visual_source")
+                 or os.getenv("VIDEO_VISUAL_SOURCE", "mixed")).strip().lower()
+    return chosen if chosen in ("veo", "pexels", "creative", "mixed") else "mixed"
+
+
+def _creative_clips(project: Project) -> list[dict]:
+    """OBS recordings, Veo scenes and Vizard clips stored for this campaign, in cut order.
+
+    Imported inside the function for the reason `_veo_clips` gives: `creative` imports this
+    module for `probe_media`, so a module-level import here would close the cycle. A failure to
+    import costs the creative clips and not the stage -- a project whose footage is Pexels must
+    not stop rendering because the creative module is broken.
+    """
+    try:
+        from . import creative
+
+        return creative.ready_clips_for_project(project.id)
+    except Exception:  # noqa: BLE001 - see docstring
+        log.exception("could not read creative clips for project %s", project.id)
+        return []
+
+
 def _broll(project: Project) -> tuple[dict, dict]:
-    """Fetch stock footage for the visual track.
+    """Assemble the visual track's source clips: generated Veo scenes, stock footage, or both.
 
     Missing footage is not a failure. The notebook falls back to a dark `ColorClip`, and that is
     the right instinct: a plain-background video with correct narration is publishable, and a
@@ -554,10 +624,41 @@ def _broll(project: Project) -> tuple[dict, dict]:
 
     Clips are stored as assets rather than kept on local disk, because the render may run on a
     different host from the fetch.
+
+    VEO SCENES ARE NOT A SECOND PIPELINE. A generated clip arrives here already stored and
+    already registered in `media_assets` -- `veostudio` put it there through the same
+    `storage.save_path` call this stage uses for a Pexels download. Both end up as
+    `{"key": ..., "query": ...}` entries in one list, so `_visual_track` scales, crops and
+    concatenates them with one filter chain and knows nothing about where any of them came
+    from. That is what makes the mixed workflow work, and why adding Veo did not add an FFmpeg
+    implementation.
     """
     import urllib.error
     import urllib.parse
     import urllib.request
+
+    source = _visual_source(project)
+    # 'creative' collects every creative provider's output -- OBS recordings first as real
+    # product footage, then Veo scenes, then Vizard clips. 'veo' keeps its original narrower
+    # meaning so an existing project's behaviour does not change under it, and 'mixed' prefers
+    # the wider set because an OBS recording of the real product is better footage than stock.
+    if source == "creative":
+        generated = _creative_clips(project)
+    elif source == "mixed":
+        generated = _creative_clips(project) or _veo_clips(project)
+    elif source == "veo":
+        generated = _veo_clips(project)
+    else:
+        generated = []
+
+    if source in ("veo", "creative"):
+        if not generated:
+            raise StageBlocked(
+                "This project is set to use generated or recorded footage only, and none has "
+                "been stored for it yet. Generate the campaign's scenes at /admin/veo, record "
+                "it at /admin/creative/obs, or switch the project's visual source to mixed.")
+        return {"broll": {"clips": generated, "source": source,
+                          "note": f"{len(generated)} {source} clip(s)."}}, {}
 
     key = os.getenv(PEXELS_API_KEY_ENV, "").strip()
     research = project.artefacts.get("research") or {}
@@ -569,10 +670,19 @@ def _broll(project: Project) -> tuple[dict, dict]:
     queries = [x for x in dict.fromkeys(q_ for q_ in queries if q_ and q_ != "None")][:14]
 
     if not key:
+        # With Veo scenes present this is no longer the plain-background case: the storyboard
+        # supplies the visual track and stock footage was only ever going to extend it.
+        if generated:
+            return {"broll": {"clips": generated, "source": "veo",
+                              "note": f"{len(generated)} Veo scene(s); "
+                                      f"{PEXELS_API_KEY_ENV} is not set, so no stock footage "
+                                      f"was added."}}, {}
         return {"broll": {"clips": [], "note": f"{PEXELS_API_KEY_ENV} is not set; the render "
                                                f"will use a plain background."}}, {}
 
-    clips: list[dict] = []
+    # Generated scenes lead. They were written for this campaign's beats and were paid for;
+    # stock footage extends the track when the storyboard is shorter than the narration.
+    clips: list[dict] = list(generated)
     failures: list[str] = []
     with tempfile.TemporaryDirectory() as tmp:
         for index, query in enumerate(queries):
@@ -593,8 +703,15 @@ def _broll(project: Project) -> tuple[dict, dict]:
                 failures.append(f"{query}: {type(exc).__name__}")
                 continue
 
-    note = "" if not failures else f"{len(failures)} of {len(queries)} searches returned nothing."
-    return {"broll": {"clips": clips, "note": note, "failed": failures[:20]}}, {}
+    parts = []
+    if generated:
+        parts.append(f"{len(generated)} Veo scene(s)")
+    parts.append(f"{len(clips) - len(generated)} stock clip(s)")
+    if failures:
+        parts.append(f"{len(failures)} of {len(queries)} searches returned nothing")
+    return {"broll": {"clips": clips, "note": "; ".join(parts) + ".",
+                      "source": "mixed" if generated else "pexels",
+                      "failed": failures[:20]}}, {}
 
 
 def _pexels_pick(query: str, api_key: str) -> str | None:

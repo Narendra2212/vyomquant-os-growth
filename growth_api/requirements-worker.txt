@@ -23,6 +23,24 @@ edge-tts==7.*
 # storage.s3_available() reports that rather than raising an ImportError at upload time.
 boto3>=1.35
 
+# Google Veo 3.1 video generation, through Vertex AI. The official Gen AI SDK, which is what
+# growth_api/app/veo.py is written against.
+#
+# Worker-only, and that is a deployment boundary rather than an oversight: generation is the
+# step that fetches an MP4 and hands it to FFmpeg, so it belongs on the host that has FFmpeg.
+# veo.sdk_available() reports the SDK's absence on the API host instead of raising an
+# ImportError at submission time, so /admin/veo renders the gap rather than failing.
+#
+# Pinned to a minor range. The SDK renamed GenerateVideosConfig fields between minors, which
+# veo._config survives by dropping an unknown keyword rather than failing the request -- but a
+# pin is what keeps that a safety net instead of the normal path.
+google-genai>=1.0,<2
+
+# Only needed when VEO_OUTPUT_GCS_URI is set, which is not the default: with it empty Veo
+# returns video bytes inline and no bucket is involved. Listed so the GCS path is installable
+# without editing this file under pressure.
+google-cloud-storage>=2.18
+
 # YouTube Data API v3 for the private-upload workflow.
 # The notebook's Cell 4 pickles OAuth credentials to token.pickle. That is not carried over:
 # unpickling executes arbitrary code in the pickle, and the file is an unencrypted refresh token

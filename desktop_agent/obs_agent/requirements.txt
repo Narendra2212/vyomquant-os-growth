@@ -1,0 +1,21 @@
+# OBS connector agent dependencies. Installed on an operator's Windows workstation only --
+# never into growth_api's runtime image or the media worker image, which is why this file is
+# here and not referenced from either Dockerfile.
+#
+# Three packages, and the reason each one is not avoidable:
+
+# The obs-websocket client. The protocol is WebSocket, and the standard library has no client.
+# No obs-websocket wrapper is used: this agent needs seven requests and one event, and a wrapper
+# would be a version to track plus a surface of features the agent must specifically not expose.
+websockets>=12.0,<16
+
+# The Growth OS HTTP client. `urllib` would do for the JSON calls, but a multi-gigabyte chunked
+# upload wants connection reuse and a sane timeout model, and httpx gives both without a session
+# object to manage by hand.
+httpx>=0.27,<1
+
+# Windows Credential Manager access, for the OBS WebSocket password and the device token.
+# Optional at runtime: config.py falls back to a permission-restricted file and warns loudly on
+# every write if this is missing. Installing it is strongly preferred -- the fallback is a file
+# on disk, and on Windows the permission bits are advisory.
+keyring>=25.0

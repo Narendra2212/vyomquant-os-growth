@@ -392,8 +392,14 @@ def duplicate_of(org_id: int, sha256: str, exclude_id: int | None = None):
     constraint would be wrong; what is useful is telling the uploader that this is the file they
     already uploaded in March, so they can reuse its variants instead of rebuilding them.
     """
+    # The casts are not decoration. Without them, calling this with the documented
+    # `exclude_id=None` default sends an untyped NULL into `%s IS NULL`, and PostgreSQL answers
+    # *"could not determine data type of parameter"* rather than running the query -- so the
+    # default argument was unusable and only callers that passed an id worked. Annotating the
+    # placeholder makes the None path do what the signature says it does.
     return one("""SELECT id, filename, created_at FROM media_assets
-                   WHERE org_id = %s AND sha256 = %s AND (%s IS NULL OR id <> %s)
+                   WHERE org_id = %s AND sha256 = %s
+                     AND (%s::bigint IS NULL OR id <> %s::bigint)
                    ORDER BY id LIMIT 1""", (org_id, sha256, exclude_id, exclude_id))
 
 
@@ -571,8 +577,25 @@ def _render_variant(variant, spec: dict, source: Path, tmpdir: Path) -> Path:
 
 # ---------------- reads ----------------
 
+#: Provenance values `media_assets.provider` may hold, matching the CHECK constraint added in
+#: `019_creative_production.sql`. `origin` answers upload-or-generated; this answers which of
+#: several generators, which is the question the creative library filters ask. Kept here rather
+#: than in `creative.py` because `list_assets` is the only reader that has to validate it, and a
+#: filter value that is not in this tuple is ignored rather than passed to the database.
+PROVIDERS: tuple[str, ...] = ("upload", "obs", "veo", "vizard", "adobe_express", "pexels",
+                              "render", "tts")
+
+#: Label per provider for the library's filter control.
+PROVIDER_LABELS: dict[str, str] = {
+    "upload": "Uploaded", "obs": "OBS recording", "veo": "Veo footage",
+    "vizard": "Vizard clip", "adobe_express": "Adobe Express graphic",
+    "pexels": "Pexels footage", "render": "FFmpeg render", "tts": "Voiceover",
+}
+
+
 def list_assets(org_id: int, *, kind: str = "", origin: str = "", search: str = "",
-                limit: int = 40, offset: int = 0) -> list[dict]:
+                provider: str = "", approval: str = "", limit: int = 40,
+                offset: int = 0) -> list[dict]:
     where = ["a.org_id = %s"]
     params: list = [org_id]
     if kind in ("image", "video", "audio", "document", "subtitle"):
@@ -581,6 +604,27 @@ def list_assets(org_id: int, *, kind: str = "", origin: str = "", search: str = 
     if origin in ("upload", "generated", "studio"):
         where.append("a.origin = %s")
         params.append(origin)
+    if provider in PROVIDERS:
+        where.append("a.provider = %s")
+        params.append(provider)
+    elif provider == "unspecified":
+        # Rows written before the column existed. Their provenance is genuinely unknown, so
+        # they are filterable as such rather than being guessed into a category.
+        where.append("a.provider IS NULL")
+    # Approval state is not a column on an asset and deliberately is not becoming one: an asset
+    # is approved by virtue of an approved `social_content_items` row referencing it, and a
+    # second copy of that fact would be a second source of truth for the thing the compliance
+    # and approval modules own. So the filter is a subquery against the existing table.
+    if approval == "approved":
+        where.append("""EXISTS (SELECT 1 FROM social_content_items i
+                                 WHERE i.asset_id = a.id
+                                   AND i.status IN ('approved','scheduled','publishing',
+                                                    'complete'))""")
+    elif approval == "unapproved":
+        where.append("""NOT EXISTS (SELECT 1 FROM social_content_items i
+                                     WHERE i.asset_id = a.id
+                                       AND i.status IN ('approved','scheduled','publishing',
+                                                        'complete'))""")
     if search.strip():
         where.append(r"a.filename ILIKE %s ESCAPE '\'")
         params.append(f"%{_like_escape(search.strip()[:100])}%")
@@ -613,12 +657,13 @@ def asset_variants(asset_id: int) -> list[dict]:
 
 @router.get("/admin/media", response_class=HTMLResponse)
 def media_library(user=Depends(require_viewer), kind: str = "", origin: str = "",
-                  search: str = "", page: int = 1, msg: str = "", error: str = ""):
+                  search: str = "", provider: str = "", approval: str = "", page: int = 1,
+                  msg: str = "", error: str = ""):
     """The media library: everything uploaded or generated, newest first."""
     org_id = require_org()
     page = max(1, int(page))
-    rows = list_assets(org_id, kind=kind, origin=origin, search=search, limit=40,
-                       offset=(page - 1) * 40)
+    rows = list_assets(org_id, kind=kind, origin=origin, search=search, provider=provider,
+                       approval=approval, limit=40, offset=(page - 1) * 40)
     caps = video.capabilities()
     warn = ""
     if not caps["ffmpeg"][0]:
@@ -634,18 +679,30 @@ def media_library(user=Depends(require_viewer), kind: str = "", origin: str = ""
     origin_opts = "".join(
         f'<option value="{o}" {"selected" if o == origin else ""}>{o}</option>'
         for o in ("upload", "generated", "studio"))
+    provider_opts = "".join(
+        f'<option value="{p}" {"selected" if p == provider else ""}>'
+        f'{esc(PROVIDER_LABELS[p])}</option>' for p in PROVIDERS)
+    provider_opts += (f'<option value="unspecified" '
+                      f'{"selected" if provider == "unspecified" else ""}>Unspecified</option>')
+    approval_opts = "".join(
+        f'<option value="{a}" {"selected" if a == approval else ""}>{label}</option>'
+        for a, label in (("approved", "Approved"), ("unapproved", "Not approved")))
 
     return admin_page("Media library", f"""
 <div class=row style="justify-content:space-between"><h1>Media library</h1>
 <a class=btn href="/admin/media/upload">+ Upload</a></div>
 {_flash(msg, error)}{warn}
 <form class="card row" method=get style="align-items:flex-end">
-  <div style="flex:1;min-width:180px"><label>Search filename</label>
+  <div style="flex:1;min-width:160px"><label>Search filename</label>
     <input name=search value="{esc(search)}"></div>
   <div><label>Kind</label><select name=kind style="width:auto">
     <option value="">any</option>{kind_opts}</select></div>
-  <div><label>Source</label><select name=origin style="width:auto">
+  <div><label>Origin</label><select name=origin style="width:auto">
     <option value="">any</option>{origin_opts}</select></div>
+  <div><label>Provider</label><select name=provider style="width:auto">
+    <option value="">any</option>{provider_opts}</select></div>
+  <div><label>Approval</label><select name=approval style="width:auto">
+    <option value="">any</option>{approval_opts}</select></div>
   <button class=ghost>Filter</button>
 </form>
 <div class=card><table><tr><th>File</th><th>Kind</th><th>Size</th><th>Destinations</th>
@@ -666,7 +723,9 @@ def _asset_row(asset) -> str:
     return (f'<tr><td><a href="{detail}">{esc(asset["filename"])}</a>{probed}'
             f'<div class=muted>{esc(dims)}</div></td>'
             f'<td><span class=pill>{esc(asset["kind"])}</span>'
-            f'<div class=muted>{esc(asset["origin"])}</div></td>'
+            f'<div class=muted>{esc(asset["origin"])}'
+            f'{" &middot; " + esc(PROVIDER_LABELS.get(asset.get("provider"), asset.get("provider") or "")) if asset.get("provider") else ""}'
+            f'</div></td>'
             f'<td class=muted>{_bytes(asset["bytes"])}</td>'
             f'<td class=muted>{esc(variants)}</td>'
             f'<td class=muted style="white-space:nowrap">{esc(asset["at"])}</td></tr>')

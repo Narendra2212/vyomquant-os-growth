@@ -66,6 +66,13 @@ PUBLIC = {
     "/invite/{token}": "invite acceptance, authenticated by the invite token",
     "/unsubscribe": "a signed link in an email; the signature is the authorisation (R13)",
     "/r/{code}": "the public referral redirect",
+    # The same mechanism as /unsubscribe, for the same reason: the authorisation is an HMAC
+    # inside the URL, verified with `compare_digest` before anything is read, and the consumer
+    # is a clipping provider's fetcher rather than a person who could hold a session. The grant
+    # names one asset id and carries its own expiry inside the signature, so it is equivalent in
+    # power to the S3 presigned URL it stands in for when S3 is not the media backend.
+    "/media/grant/{asset_id}": "a signed, expiring, single-asset media grant; the signature is "
+                               "the authorisation (creative.media_grant)",
 }
 
 
@@ -110,6 +117,24 @@ def _needs_api_key(route):
     return False
 
 
+def _needs_device_token(route):
+    """Whether this route authenticates an enrolled OBS workstation rather than a person.
+
+    Checked by finding `require_device` in the dependency tree, not by matching a path prefix:
+    a prefix would forgive any future route that happened to live under `/obs/v1/`, and the
+    claim being made here is that the route actually resolves a device credential.
+
+    The device is a non-user principal with its own revocable token, like a Creator_Token --
+    a role dependency would be wrong rather than missing, because an agent is not a Growth OS
+    user. What it *is* bounded by lives in `obsdevice.require_device`: an approved,
+    unrevoked device with an unexpired token, and nothing else.
+    """
+    for dep in _deps(route):
+        if getattr(getattr(dep, "call", None), "__qualname__", "") == "require_device":
+            return True
+    return False
+
+
 ROUTES = [r for r in main.app.routes if getattr(r, "path", None) and hasattr(r, "methods")]
 
 
@@ -119,6 +144,13 @@ def _classify(route):
         return "role"
     if _needs_api_key(route):
         return "api_key"
+    if _needs_device_token(route):
+        return "device_token"
+    if path == "/obs/v1/enrol":
+        # Unauthenticated by necessity: the one-time enrolment code *is* the authentication,
+        # and the device it can create is `pending` -- which receives no command until an admin
+        # approves it. So the most this route grants is a row awaiting a human decision.
+        return "enrolment_code"
     if path == "/events":
         # R1.3: the HMAC over the raw body is the authorisation, checked before anything is
         # parsed or written. A role would be meaningless -- the caller is the SaaS platform.
@@ -156,6 +188,31 @@ def test_every_admin_route_carries_a_role():
     missing = sorted({r.path for r in ROUTES
                       if r.path.startswith("/admin") and not _min_role(r)})
     assert missing == [], missing
+
+
+def test_the_obs_agent_surface_is_exactly_the_device_token_routes():
+    """The agent-facing routes, enumerated, so a new one has to be a visible edit here.
+
+    These carry no role because the caller is an enrolled workstation rather than a person, and
+    `require_device` admits only an approved, unrevoked device with an unexpired token. The
+    enrolment route is listed separately because it is the one that cannot be authenticated at
+    all -- the code is the credential, and what it creates is a device awaiting approval.
+    """
+    device = sorted({r.path for r in ROUTES if _classify(r) == "device_token"})
+    assert device == [
+        "/obs/v1/commands",
+        "/obs/v1/commands/{command_id}/result",
+        "/obs/v1/heartbeat",
+        "/obs/v1/recordings",
+        "/obs/v1/uploads",
+        "/obs/v1/uploads/{upload_id}/chunk",
+        "/obs/v1/uploads/{upload_id}/complete",
+    ], device
+    assert sorted({r.path for r in ROUTES if _classify(r) == "enrolment_code"}) == \
+        ["/obs/v1/enrol"]
+    # And none of them is in the admin area, so none of them can reach an operator surface.
+    for path in device:
+        assert not path.startswith("/admin"), path
 
 
 def test_the_creator_portal_is_the_only_person_facing_route_without_a_role():

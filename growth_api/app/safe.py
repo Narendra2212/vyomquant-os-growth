@@ -207,6 +207,13 @@ FIRST_PARTY_SECRET_ENVS: tuple[str, ...] = (
     "DISCORD_WEBHOOK_URL",
     "SAAS_READONLY_DSN",
     "FX_RATE_API_KEY",
+    # Creative production providers. The Vizard key is a bearer credential on a paid account,
+    # and the Adobe client secret is half of an OAuth pair; both are plausible contents of a
+    # provider traceback, which is exactly what this filter exists for. The Adobe *client id* is
+    # deliberately absent: it is documented as browser-visible, and declaring it as a secret
+    # would have _secret_values() scrub it out of every log line that mentions it.
+    "VIZARDAI_API_KEY",
+    "ADOBE_EXPRESS_CLIENT_SECRET",
     # Not secrets. Declared anyway because _secret_values() skips any value shorter than
     # _MIN_REDACTABLE = 6, and their real values ("INR", "20") are three and two characters, so
     # neither is redactable at its real value. Membership only bites if a deployment sets

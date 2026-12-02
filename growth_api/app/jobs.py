@@ -64,6 +64,53 @@ WORKER_ID = f"{socket.gethostname()}:{os.getpid()}"
 #: recorded as the result. Raising marks the attempt failed and schedules a retry.
 HANDLERS: dict[str, Callable[[dict], dict | None]] = {}
 
+#: Job kinds that need FFmpeg, the Google Gen AI SDK, or minutes of CPU -- the work that must
+#: not run on the web host. The production API instance is 2 GB and 2 vCPU shared with
+#: PostgreSQL, n8n, Caddy and listmonk, so an H.264 transcode there is an outage rather than a
+#: slow request.
+#:
+#: This is a *label*, not an enforcement. By default `tick()` still claims everything, because
+#: the deployment that exists today has no separate worker and excluding these would silently
+#: stop media conversion. Enforcement is opt-in per process, which is what lets the worker be
+#: deployed without a flag day:
+#:
+#:   API container     JOB_EXCLUDE_KINDS=heavy   -> leaves this work for the worker
+#:   worker container  ticks with kinds=HEAVY_KINDS
+#:
+#: Set the API's variable only once a worker is actually running, or the heavy queue stops.
+#: Names must match the strings passed to `@handler`, which a test asserts against HANDLERS
+#: rather than trusting this list to stay in step.
+HEAVY_KINDS: tuple[str, ...] = (
+    "video_voiceover", "video_broll", "video_render",
+    "media_probe", "media_build_variant",
+    "veo_submit", "veo_poll", "veo_reap",
+    # Creative production. `vizard_fetch` downloads up to a gigabyte of clips and shells out to
+    # ffprobe; `creative_remux` runs FFmpeg; `obs_upload_finalise` and `adobe_asset_import` read
+    # probe output the worker wrote. `vizard_submit` and `vizard_poll` are network-bound rather
+    # than CPU-bound, but they belong on the same host as the fetch they hand off to -- splitting
+    # one provider's chain across two images is a debugging cost with no benefit.
+    #
+    # The sweeps are deliberately absent. They are cheap indexed UPDATEs that must keep running
+    # on a deployment with no worker, and `obs_sweep` additionally cleans the upload staging
+    # directory, which belongs to whichever host accepted the chunks -- the web host.
+    "vizard_submit", "vizard_poll", "vizard_fetch",
+    "obs_upload_finalise", "adobe_asset_import", "creative_remux",
+)
+
+
+def _exclusions() -> tuple[str, ...]:
+    """Kinds this process refuses to claim, from `JOB_EXCLUDE_KINDS`.
+
+    `heavy` is a shorthand for HEAVY_KINDS; anything else is read as a comma-separated list of
+    kind names. Empty by default, which preserves today's single-host behaviour exactly.
+    """
+    raw = os.getenv("JOB_EXCLUDE_KINDS", "").strip()
+    if not raw:
+        return ()
+    if raw.lower() == "heavy":
+        return HEAVY_KINDS
+    return tuple(part.strip() for part in raw.split(",") if part.strip())
+
 
 def handler(kind: str):
     """Register a job handler. Registration is by import, so the module defining a handler must
@@ -80,7 +127,8 @@ def handler(kind: str):
 #: Modules that register handlers with `@handler`. Imported for the side effect, by name rather
 #: than by a package scan: a scan would import whatever happened to be in the directory, and the
 #: failure mode of a typo here is a missing handler, which `run_one` reports loudly.
-_HANDLER_MODULES = ("notify", "tasks", "media", "publishing", "video", "crmsync")
+_HANDLER_MODULES = ("notify", "tasks", "media", "publishing", "video", "crmsync", "veostudio",
+                    "creative", "obsdevice")
 
 
 def register_handlers() -> None:
@@ -146,26 +194,62 @@ def enqueue(
 
 # ---------------- claim and run ----------------
 
-def claim(limit: int = TICK_LIMIT) -> list[dict]:
+def claim(limit: int = TICK_LIMIT, *, kinds: tuple[str, ...] | None = None,
+          exclude_kinds: tuple[str, ...] | None = None) -> list[dict]:
     """Take up to `limit` due jobs, atomically, in one statement.
 
     `FOR UPDATE SKIP LOCKED` is what lets two ticks overlap safely: the second skips the rows
     the first has locked instead of blocking on them or taking them twice. The `attempts`
     increment happens here rather than on failure so that a job which crashes its worker still
     runs out of attempts -- see the module docstring.
+
+    `kinds` and `exclude_kinds` are what let an API process and a worker process share one queue
+    without fighting over it. Both filters are part of the same atomic UPDATE, so a job the
+    worker should take is never briefly claimed by the web host and handed back.
+
+    Both default to None, so the rows selected are the same ones this function has always
+    selected: the production path takes no filters.
+
+    **The returned list is ordered, and that needs a CTE rather than a bare `RETURNING`.** The
+    inner `ORDER BY ... LIMIT` decides *which* rows are claimed, but `UPDATE ... RETURNING`
+    makes no promise about the order it yields them in -- SQL has none to make, and PostgreSQL
+    returns them in whatever order the join produced. The earlier form of this statement relied
+    on that order anyway, and it held until the predicate list grew and the planner formed a
+    different opinion. So the claim is wrapped in a CTE and the outer `SELECT` sorts it, which
+    makes "a tick runs the oldest due work first" a property of the statement instead of an
+    accident of the plan.
+
+    It is still **one statement**, which is the load-bearing part: `db.q` commits per statement,
+    so there is no transaction for a select-then-update claim to live in, and `FOR UPDATE SKIP
+    LOCKED` inside the CTE is what lets two ticks take disjoint sets of rows.
     """
+    predicates = ["status = 'queued'", "run_after <= now()"]
+    params: list[object] = []
+    if kinds:
+        predicates.append("kind = ANY(%s)")
+        params.append(list(kinds))
+    if exclude_kinds:
+        predicates.append("NOT (kind = ANY(%s))")
+        params.append(list(exclude_kinds))
+    params.append(max(1, int(limit)))
+    params.append(WORKER_ID)
     return q(
-        """UPDATE jobs AS j
-              SET status = 'running', locked_at = now(), locked_by = %s,
-                  attempts = j.attempts + 1, updated_at = now()
-             FROM (SELECT id FROM jobs
-                    WHERE status = 'queued' AND run_after <= now()
-                    ORDER BY run_after, id
-                    LIMIT %s
-                    FOR UPDATE SKIP LOCKED) AS due
-            WHERE j.id = due.id
-        RETURNING j.*""",
-        (WORKER_ID, max(1, int(limit))),
+        f"""WITH due AS (
+                SELECT id FROM jobs
+                 WHERE {' AND '.join(predicates)}
+                 ORDER BY run_after, id
+                 LIMIT %s
+                 FOR UPDATE SKIP LOCKED
+            ), claimed AS (
+                UPDATE jobs AS j
+                   SET status = 'running', locked_at = now(), locked_by = %s,
+                       attempts = j.attempts + 1, updated_at = now()
+                  FROM due
+                 WHERE j.id = due.id
+             RETURNING j.*
+            )
+            SELECT * FROM claimed ORDER BY run_after, id""",
+        tuple(params),
     )
 
 
@@ -242,17 +326,33 @@ def reap() -> int:
     return len(rows)
 
 
-def tick(limit: int = TICK_LIMIT) -> dict:
+def tick(limit: int = TICK_LIMIT, *, kinds: tuple[str, ...] | None = None,
+         exclude_kinds: tuple[str, ...] | None = None) -> dict:
     """One scheduler pass: recover stranded jobs, then run what is due.
 
     Reap first. A job stranded by a crash is due work, and reaping after claiming would leave it
     waiting a whole tick interval for no reason.
+
+    With no arguments this claims every kind, as it always has. `exclude_kinds` falls back to
+    `JOB_EXCLUDE_KINDS`, which is empty unless a deployment sets it, so the web host's behaviour
+    does not change until someone deploys a worker and says so.
     """
     register_handlers()
     recovered = reap()
     counts = {"done": 0, "queued": 0, "failed": 0}
     started = time.monotonic()
-    for job in claim(limit):
+    skipped = exclude_kinds if exclude_kinds is not None else _exclusions()
+    # Built conditionally, and this is not style. Passing `kinds=None, exclude_kinds=None`
+    # explicitly would make `claim(limit)` -- the call this function has always made -- into a
+    # three-argument call, and a test that substitutes its own `claim` to observe ordering would
+    # break on the signature rather than on the behaviour. One such test exists. When no
+    # filtering is asked for, nothing new is passed.
+    selectors: dict[str, tuple[str, ...]] = {}
+    if kinds:
+        selectors["kinds"] = tuple(kinds)
+    if skipped:
+        selectors["exclude_kinds"] = tuple(skipped)
+    for job in claim(limit, **selectors):
         counts[run_one(job)] += 1
     return {
         "recovered": recovered,
