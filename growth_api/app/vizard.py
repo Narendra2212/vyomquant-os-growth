@@ -299,6 +299,37 @@ def usd_per_minute() -> float | None:
     return _rate("VIZARD_USD_PER_MINUTE")
 
 
+def max_concurrent_per_org() -> int:
+    """How many clipping projects one organisation may have in flight at once.
+
+    A rate limit on *our* side of the provider, which is a different control from the budget
+    and catches a different failure. A budget stops the month's spend exceeding a figure; this
+    stops a single mistake -- a loop, a script, a stuck finger on a submit button -- spending
+    the whole month's figure in a minute, before any ceiling has been reached and so before any
+    refusal would fire.
+
+    Three by default: enough for an operator working through a backlog, few enough that a
+    runaway costs three submissions rather than thirty. Zero disables the limit.
+    """
+    try:
+        return max(0, int(_env("VIZARD_MAX_CONCURRENT_PER_ORG", "3")))
+    except ValueError:
+        return 3
+
+
+def max_per_day_per_org() -> int:
+    """How many clipping submissions one organisation may authorise in a rolling 24 hours.
+
+    The companion to the concurrency limit, for the slow runaway: a scheduled job that submits
+    one project every ten minutes never exceeds three in flight and still spends a month's
+    minutes in a day. Zero disables the limit.
+    """
+    try:
+        return max(0, int(_env("VIZARD_MAX_PER_DAY_PER_ORG", "25")))
+    except ValueError:
+        return 25
+
+
 def max_usd_per_request() -> float | None:
     """Hard ceiling on one submission's estimated cost. None disables the per-request cap."""
     raw = _env("VIZARD_MAX_USD_PER_REQUEST")

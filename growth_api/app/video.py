@@ -530,6 +530,23 @@ def _voiceover(project: Project) -> tuple[dict, dict]:
                                              filename=f"project-{project.id}-short.mp3")
             out["voiceover_short"] = {"key": stored_short.key, "bytes": stored_short.bytes,
                                       "duration_s": _probe_duration(short_path)}
+    # Recorded against the `tts` provider, which was in the cost vocabulary with nothing writing
+    # it. With the shipped edge-tts voice there is no rate configured and the estimate is None,
+    # so the dashboard reads "unknown" rather than claiming either a charge or a saving. A
+    # deployment that registers a paid speech provider sets the rate and the line appears.
+    #
+    # Imported inside the function for the reason `_veo_clips` gives: `creative` imports this
+    # module, so a module-level import would close the cycle. A failure to record usage must
+    # cost the ledger row and not the voiceover that has already been synthesised and stored.
+    try:
+        from . import creative
+        spoken = len(narration) + len(short_hook)
+        creative.record_voice_usage(
+            org_id=project.org_id, campaign_id=project.id, characters=spoken,
+            provider_name=(voice_provider().name if voice_provider() else VOICE_PROVIDER),
+            seconds=(out.get("voiceover") or {}).get("duration_s"))
+    except Exception:  # noqa: BLE001 - see above
+        log.exception("could not record voice usage for project %s", project.id)
     return out, {}
 
 

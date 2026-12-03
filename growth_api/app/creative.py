@@ -412,6 +412,107 @@ def month_to_date_estimate(org_id: int, provider: str, campaign_id: int | None =
     return float((row or {}).get("total") or 0)
 
 
+def _rate(name: str) -> float | None:
+    """A USD rate from the environment, or None when unset or unusable.
+
+    None rather than 0.0, and the distinction carries the whole cost story: zero means "this is
+    free" and None means nobody told this system what it costs. `_money()` renders the second as
+    the word "unknown", which is the honest answer.
+    """
+    raw = (os.getenv(name, "") or "").strip()
+    if not raw:
+        return None
+    try:
+        value = float(raw)
+    except ValueError:
+        return None
+    return value if value >= 0 else None
+
+
+def _transfer_cost(byte_count: int) -> float | None:
+    """What moving these bytes is expected to cost, or None when no rate is configured.
+
+    Egress pricing is per gigabyte and varies by host and region by an order of magnitude, so
+    this application ships no default. An operator who wants transfer in the totals sets
+    `CREATIVE_USD_PER_GB_TRANSFER` from their own bill.
+    """
+    rate = _rate("CREATIVE_USD_PER_GB_TRANSFER")
+    if rate is None:
+        return None
+    return round(rate * (byte_count / (1024 ** 3)), 6)
+
+
+def voice_cost(characters: int) -> float | None:
+    """What synthesising this much speech is expected to cost, or None.
+
+    None by default and deliberately so: the shipped voice is edge-tts, which is free and needs
+    no key, so a default rate here would invent a charge that does not exist. A deployment that
+    registers a paid speech provider sets `CREATIVE_USD_PER_1K_TTS_CHARS` to match its plan,
+    which is also how the cost dashboard starts showing a `tts` line.
+    """
+    rate = _rate("CREATIVE_USD_PER_1K_TTS_CHARS")
+    if rate is None:
+        return None
+    return round(rate * (characters / 1000.0), 6)
+
+
+def record_voice_usage(*, org_id: int, campaign_id: int | None, characters: int,
+                       provider_name: str, seconds: float | None = None) -> None:
+    """Record one speech synthesis against the `tts` provider.
+
+    Called from the voiceover stage, which is the only place that knows how much text was
+    spoken. It lives here rather than in `video.py` because this module owns the usage ledger
+    and `video.py` owns the pipeline; a second writer of `creative_provider_usage` would be a
+    second place for the cost vocabulary to drift.
+    """
+    record_usage(org_id=org_id, provider="tts", operation_type="voiceover_synthesised",
+                 campaign_id=campaign_id,
+                 model_or_service=provider_name[:120],
+                 request_reference=f"voiceover:{campaign_id or 'none'}:{characters}",
+                 units=float(characters), unit="character",
+                 estimated=voice_cost(characters),
+                 metadata={"seconds": seconds, "provider": provider_name})
+
+
+def throttle_refusal(org_id: int) -> str | None:
+    """The reason this organisation may not submit another clipping project now, or None.
+
+    TWO LIMITS, BECAUSE ONE DOES NOT COVER BOTH RUNAWAYS. Concurrency catches the fast one -- a
+    loop, a retried script, a double-clicked button -- which can spend a month's minutes in a
+    minute without ever exceeding a monthly ceiling, so no budget refusal would fire. A rolling
+    daily count catches the slow one: a scheduler submitting every ten minutes never has more
+    than one in flight and still empties the account by evening.
+
+    Counted from `vizard_projects` rather than from a counter table, so there is no second
+    number to keep in step and a cancelled or failed project stops counting the moment its
+    status changes. Local clipping is excluded: it spends no provider minutes, and throttling
+    free work would be a limit with nothing behind it.
+    """
+    concurrent = vizard.max_concurrent_per_org()
+    if concurrent:
+        row = one("""SELECT count(*) AS n FROM vizard_projects
+                      WHERE org_id = %s AND provider = 'vizard'
+                        AND status = ANY(%s)""",
+                  (org_id, list(ACTIVE_VIZARD))) or {}
+        in_flight = int(row.get("n") or 0)
+        if in_flight >= concurrent:
+            return (f"{in_flight} clipping project(s) are already in flight and the limit is "
+                    f"{concurrent}. Wait for one to finish or cancel it. Raise "
+                    f"VIZARD_MAX_CONCURRENT_PER_ORG if this limit is wrong for your plan.")
+    daily = vizard.max_per_day_per_org()
+    if daily:
+        row = one("""SELECT count(*) AS n FROM vizard_projects
+                      WHERE org_id = %s AND provider = 'vizard'
+                        AND created_at >= now() - interval '24 hours'""", (org_id,)) or {}
+        today = int(row.get("n") or 0)
+        if today >= daily:
+            return (f"{today} clipping project(s) have been submitted in the last 24 hours and "
+                    f"the limit is {daily}. This is a guard against a runaway loop rather than "
+                    f"a provider limit. Raise VIZARD_MAX_PER_DAY_PER_ORG if it is wrong for "
+                    f"your plan.")
+    return None
+
+
 def budget_refusal(org_id: int, provider: str, campaign_id: int | None,
                    this_request: float | None) -> str | None:
     """The reason this spend must be refused, or None.
@@ -555,6 +656,13 @@ def create_vizard_project(*, org_id: int, asset_id: int, actor_id: int,
     refusal = budget_refusal(org_id, "vizard", campaign_id, request.estimated_cost_usd)
     if refusal:
         raise HTTPException(400, refusal)
+    # Checked after the budget and before anything is written, because it is the cheaper of the
+    # two refusals and the one that catches a different failure: a budget stops the month's
+    # spend exceeding a figure, and this stops one mistake spending that figure in a minute,
+    # before any ceiling has been reached.
+    throttled = throttle_refusal(org_id)
+    if throttled:
+        raise HTTPException(429, throttled)
 
     session = open_session(org_id=org_id, source_type="vizard_clipping", provider="vizard",
                            user_id=actor_id, campaign_id=campaign_id,
@@ -906,7 +1014,7 @@ def fetch_clips_job(job: dict) -> dict:
         _queue_poll(one("SELECT * FROM vizard_projects WHERE id = %s", (project_id,)))
         return {"project_id": project_id, "returned_to_polling": True}
 
-    stored, failed = 0, 0
+    stored, failed, transferred = 0, 0, 0
     with tempfile.TemporaryDirectory() as tmp:
         for clip in state.clips:
             row = one("""SELECT * FROM vizard_clips
@@ -933,6 +1041,7 @@ def fetch_clips_job(job: dict) -> dict:
                       WHERE id = %s""",
                   (asset["id"], json.dumps({"bytes": size}), claimed["id"]))
                 stored += 1
+                transferred += size
             except Exception as exc:  # noqa: BLE001 - one clip must not cost the others
                 log.warning("vizard clip %s of project %s could not be stored: %s",
                             clip.external_clip_id, project_id, type(exc).__name__)
@@ -953,6 +1062,25 @@ def fetch_clips_job(job: dict) -> dict:
        json.dumps({"clips_reported": len(state.clips), "clips_stored": stored,
                    "clips_failed": failed}),
        project_id))
+    # Inbound transfer, recorded because it is a real cost that the provider ledger had no row
+    # for: pulling clips out of Vizard is egress on their side and ingress plus storage on ours,
+    # and on a metered host it is the line that surprises people. Measured from the bytes
+    # actually written rather than from the provider's declared sizes, so a truncated download
+    # is not counted as a whole file.
+    #
+    # `estimated` comes from a configured rate and is None when there is none. Never zero: this
+    # host's bandwidth is not free, it is merely unmetered by this application, and those are
+    # different claims.
+    if transferred:
+        record_usage(org_id=project["org_id"], provider="transfer",
+                     operation_type="clips_downloaded",
+                     campaign_id=project.get("campaign_id"),
+                     session_id=project.get("session_id"),
+                     actor_id=project.get("requested_by"),
+                     request_reference=f"vizard:project:{project_id}:transfer",
+                     units=round(transferred / (1024 ** 3), 6), unit="GB_in",
+                     estimated=_transfer_cost(transferred),
+                     metadata={"clips": stored, "bytes": transferred})
     _close_session(project.get("session_id"),
                    "completed" if final == "completed" else
                    ("partially_completed" if final == "partially_completed" else "failed"))
