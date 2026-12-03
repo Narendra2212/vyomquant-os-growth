@@ -666,6 +666,38 @@ class TestMigration:
         duplicates = sorted({n for n in numbers if numbers.count(n) > 1})
         assert duplicates == [], f"two migrations share a number: {duplicates}"
 
+    def test_migrations_replay_cleanly_with_data_present(self):
+        """`migrate.run()` executes every file on every startup, so the second run matters more
+        than the first and is the one nothing else tests.
+
+        THE BUG THIS CATCHES, because it already happened. A later migration widened a CHECK
+        that 019 drops and re-adds. On a fresh database that looks fine: 019 narrows, the later
+        file widens, done. On the *next* boot, with a row written under the wider vocabulary,
+        019's `ADD CONSTRAINT` validates existing rows, fails, and every migration after it
+        stops running -- on a deployment that worked the day before.
+
+        A row per allowed provider value is inserted first, because a CHECK that re-adds
+        successfully against an empty table proves nothing at all.
+        """
+        from growth_api.app import media as media_module
+        org = one("SELECT id FROM organisations ORDER BY id LIMIT 1")["id"]
+        for provider in media_module.PROVIDERS:
+            tag = secrets.token_hex(16)
+            q("""INSERT INTO media_assets
+                   (org_id, kind, origin, provider, filename, mime, bytes, sha256, storage_key)
+                 VALUES (%s,'video','generated',%s,'replay.mp4','video/mp4',1,%s,%s)""",
+              (org, provider, tag, f"replay/{tag}.mp4"))
+        # The assertion is simply that this does not raise.
+        applied = migrate.run()
+        assert "019_creative_production.sql" in applied
+        # And every value is still storable afterwards, which is the property that broke.
+        for provider in media_module.PROVIDERS:
+            tag = secrets.token_hex(16)
+            q("""INSERT INTO media_assets
+                   (org_id, kind, origin, provider, filename, mime, bytes, sha256, storage_key)
+                 VALUES (%s,'video','generated',%s,'replay2.mp4','video/mp4',1,%s,%s)""",
+              (org, provider, tag, f"replay2/{tag}.mp4"))
+
     def test_the_new_migration_declares_itself_idempotent(self):
         from pathlib import Path
 

@@ -61,10 +61,25 @@ ALTER TABLE media_assets ADD COLUMN IF NOT EXISTS provider TEXT;
 -- Drop-then-add, because there is no ADD CONSTRAINT IF NOT EXISTS and this file runs on every
 -- boot. The vocabulary is closed so a typo in application code is a database error rather than
 -- an unfilterable row.
+--
+-- THIS LIST IS THE ONE DEFINITION, AND A LATER MIGRATION CANNOT WIDEN IT.
+--
+-- `migrate.run()` replays every file in order on every startup, so these two statements run
+-- again after the ones that follow them. A later file that dropped this constraint and re-added
+-- a wider list would be undone on the next boot -- and worse, *this* statement would then fail,
+-- because `ADD CONSTRAINT` validates existing rows and a row written under the wider vocabulary
+-- violates the narrower one. The symptom is every migration after this point silently not
+-- running, on a deployment that was working yesterday.
+--
+-- So a new provenance value is added here, to this list, even though the feature that needs it
+-- arrives in a later file. `024_local_clipping.sql` is where 'localclip' is explained; this is
+-- where it has to be declared. Found the hard way: 024 originally widened the constraint itself
+-- and the suite failed with "check constraint is violated by some row" on the second run.
 ALTER TABLE media_assets DROP CONSTRAINT IF EXISTS media_assets_provider_check;
 ALTER TABLE media_assets ADD CONSTRAINT media_assets_provider_check
   CHECK (provider IS NULL OR provider IN
-         ('upload', 'obs', 'veo', 'vizard', 'adobe_express', 'pexels', 'render', 'tts'));
+         ('upload', 'obs', 'veo', 'vizard', 'adobe_express', 'pexels', 'render', 'tts',
+          'localclip'));
 
 -- Partial: the interesting rows are the ones that carry a provider, and the index should not
 -- grow with the rows that do not.

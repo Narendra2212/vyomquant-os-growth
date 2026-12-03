@@ -62,3 +62,16 @@ google-auth>=2.34
 # installs first with `-r requirements.txt`, because the credential encryption in app/crypto.py
 # runs in the API request path as well as on the worker. The worker still gets it; it is simply
 # inherited rather than declared twice, so the two files cannot drift to different versions.
+
+# Speech-to-text for free local clip extraction (growth_api/app/localclip.py). CTranslate2 under
+# the hood, which is why this one and not openai-whisper: it has CPU builds for AArch64, and the
+# production worker is a t4g.medium. No API key and no network at inference time.
+#
+# Worker-only, and firmly so: this pulls in a few hundred megabytes of runtime and downloads a
+# model on first use. `localclip.asr_available()` reports its absence rather than raising an
+# ImportError when somebody opens the clipping page, so the API image staying without it is the
+# designed state and not a missing step.
+#
+# Pinned to a major range. The transcribe() signature has changed across majors, and the one
+# keyword this code depends on -- vad_filter -- is the kind of thing that moves.
+faster-whisper>=1.0,<2

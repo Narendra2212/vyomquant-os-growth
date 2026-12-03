@@ -109,6 +109,14 @@ STATUS_PILL = {
     "revoked": "bad", "imported": "ok", "exported": "ok", "editing": "warn",
 }
 
+#: How a clipping project's provider is named in the listing. Separate from
+#: `media.PROVIDER_LABELS`, which labels *assets*: there "Vizard clip" is right for a stored
+#: clip and wrong for the project that produced it.
+CLIP_PROVIDER_LABELS: dict[str, str] = {
+    "vizard": "Vizard (paid)",
+    "localclip": "Local (free)",
+}
+
 VIZARD_STATUS_HELP = {
     "draft": "Created, nothing sent. Nothing is billable.",
     "queued": "Authorised for submission; a worker will send it.",
@@ -1187,8 +1195,16 @@ def create_local_project(*, org_id: int, asset_id: int, actor_id: int,
                  f"LOCALCLIP_MAX_SOURCE_SECONDS or clip a shorter export.")
     aspect = aspect_ratio if aspect_ratio in localclip.ASPECTS else localclip.DEFAULT_ASPECT
 
-    session_id = open_session(org_id=org_id, source_type="library", provider="ffmpeg",
-                             user_id=actor_id, campaign_id=campaign_id)
+    # `local_clipping`, added to the vocabulary by 024. Deliberately not 'vizard_clipping',
+    # which would name a paid provider that was not used, and not 'ffmpeg_composition', which
+    # means assembling a cut from several clips and is the composer's job rather than this one.
+    # `["id"]` because `open_session` returns the whole row, not an id. Without it the dict
+    # reaches psycopg as a parameter and the insert fails with "cannot adapt type 'dict'",
+    # which is how this was found.
+    session = open_session(org_id=org_id, source_type="local_clipping", provider="ffmpeg",
+                           user_id=actor_id, campaign_id=campaign_id,
+                           configuration={"selector": "localclip"})
+    session_id = session["id"]
     project = one("""INSERT INTO vizard_projects
                        (org_id, campaign_id, session_id, source_media_asset_id, requested_by,
                         provider, status, mode, language, configuration,
@@ -2133,23 +2149,34 @@ Billing is by account upload minutes, so the length of the source is the size of
 </form></div>"""
 
     rows = "".join(
-        f'<tr><td>#{p["id"]}</td><td>{esc(p["source_filename"] or "")}</td>'
+        f'<tr><td>#{p["id"]}</td>'
+        f'<td class=muted>{esc(CLIP_PROVIDER_LABELS.get(p["provider"], p["provider"] or ""))}'
+        f'</td>'
+        f'<td>{esc(p["source_filename"] or "")}</td>'
         f'<td class=muted>{esc(p["campaign_title"] or "")}</td>'
         f'<td>{_pill(p["status"])}</td>'
         f'<td class=muted>{p["clips_stored"]}/{p["clips_expected"] or "?"}</td>'
-        f'<td class=muted>{_money(p["estimated_cost_usd"])}</td>'
+        # "free" only for the local provider. An unpriced *Vizard* project is unknown rather
+        # than free -- the minutes were spent and no rate was configured -- and saying free
+        # there would be the one error the cost rendering exists to prevent.
+        f'<td class=muted>{_money(p["estimated_cost_usd"], "free" if p["provider"] == "localclip" else "unknown")}</td>'
         f'<td class=muted>{esc(p["created_at"].strftime("%d %b %H:%M"))}</td>'
         f'<td><a href="/admin/creative/vizard/{p["id"]}">open</a></td></tr>'
-        for p in projects) or '<tr><td colspan=8 class=muted>Nothing submitted yet.</td></tr>'
+        for p in projects) or '<tr><td colspan=9 class=muted>Nothing submitted yet.</td></tr>'
 
     flash = (f'<div class=flash>{esc(msg)}</div>' if msg else "") + \
             (f'<div class=badbox>{esc(error)}</div>' if error else "")
     body = f"""<h1>Clipping</h1>{flash}{gate}{form}{local_form}{prep_box}
 <h2>Projects</h2>
 <div class=card><table>
-<tr><th>#</th><th>Source</th><th>Campaign</th><th>Status</th><th>Clips</th>
-<th>Est. cost</th><th>Created</th><th></th></tr>{rows}</table></div>"""
-    return admin_page("Vizard clipping", body, "creative")
+<tr><th>#</th><th>Provider</th><th>Source</th><th>Campaign</th><th>Status</th><th>Clips</th>
+<th>Est. cost</th><th>Created</th><th></th></tr>{rows}</table></div>
+<p class=muted>Both providers write to the same project and clip tables, so a clip is a clip
+once it is stored: the library, the campaign composer and the draft action do not care which
+one produced it. "Est. cost" reads <i>free</i> for a local run because no provider was
+billed -- worker CPU is a real cost this system does not meter, which is not the same claim as
+nothing.</p>"""
+    return admin_page("Clipping", body, "creative")
 
 
 @router.post("/admin/creative/vizard/submit", dependencies=[Depends(require_editor)])
