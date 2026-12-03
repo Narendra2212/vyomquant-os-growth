@@ -1375,8 +1375,16 @@ def create_local_project(*, org_id: int, asset_id: int, actor_id: int,
                        "selector": "heuristic/no-llm",
                    }),
                    duration, int(max_clip_number or localclip.max_clips())))
+    # `user=` explicitly, from the actor this function was given, rather than letting `audit`
+    # read the request contextvar. This function is called directly by jobs and by tests as well
+    # as from a route, and the contextvar outlives the request that set it: in a long-lived
+    # process it can still name a user who has since been deleted, which is a foreign-key
+    # violation on `audit_log` that fails the whole operation.
+    #
+    # `draft_from_clip` has the same note for the same reason. An audit row attributed to
+    # ambient state rather than to the actor the caller named is the wrong row anyway.
     audit("localclip_project_created", f"localclip project #{project['id']}",
-          f"asset #{asset_id}, {duration:.0f}s, {aspect}")
+          f"asset #{asset_id}, {duration:.0f}s, {aspect}", user={"id": actor_id})
     if autostart:
         jobs.enqueue("localclip_run", {"project_id": project["id"]}, org_id=org_id,
                      idempotency_key=f"localclip:project:{project['id']}:run",

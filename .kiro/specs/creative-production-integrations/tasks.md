@@ -156,3 +156,101 @@ that every task leaves the repository in a state where the full test suite can r
 
 Tasks 10.3–10.5 are gated on production access and vendor credentials. The completion report
 states the exact blocker and the exact command sequence to run once each is available.
+
+## 11. Follow-up after the completeness audit
+
+The first pass left a set of things that were built but unreachable, computed but never shown, or
+in a vocabulary with nothing writing them. An audit against the original requirements found them;
+this section records what was closed and, where something was deliberately not built, why.
+
+### Reachability
+
+- [x] 11.1 `growth_api/app/videostudio.py`: the `/admin/video` router. `video.py` had seven
+  working stages, no `APIRouter`, no entry in `main.py`, and `create_project()` with zero
+  callers -- so a `video_projects` row, which is what this application calls a campaign, could
+  only be created by hand in SQL. That dead-ended the campaign pickers in the creative and Veo
+  studios and made `ready_clips_for_project` unreachable. Split from `video.py` the way
+  `veostudio.py` is split from `veo.py`. _R1.1, R9.9_
+- [x] 11.2 FFmpeg composer at `/admin/creative/composer`: per campaign, the footage attached to
+  it in cut order, the visual source, and what would stop it rendering. The ordering rule is
+  stated on the page because it is an editorial decision somebody should be able to disagree
+  with. Blockers are re-checked on the POST, not only rendered, because a stale tab is the
+  normal way that request arrives. _R2.6_
+- [x] 11.3 Clip to reviewable draft via `publishing.create_item`. The chain stopped one step
+  short of publishing and this module named the destination in a docstring without calling it.
+  Copy comes from the provider's own headline and transcript, so it costs nothing per clip, and
+  it lands as `preparing` behind the approval gate with the provenance on the approval trail.
+  One draft per clip, enforced by a unique index as well as a check. _R4.2, R10.1_
+
+### Provenance and cost
+
+- [x] 11.4 `provider` stamped by every writer. Three of seven left it NULL, so "Uploaded",
+  "Veo footage" and "FFmpeg renders" each matched nothing -- a filter that returns an empty list
+  reads as "there are none" rather than "this is broken". _R8.3_
+- [x] 11.5 `creative_usage_all` (migration 020) unions `veo_usage_events` into the cost
+  dashboard. The most expensive provider contributed nothing to the page whose job is to say
+  what things cost, and `month_to_date_estimate` read the bare table too -- so a Veo budget
+  could never be reached. _R11.1, R11.4_
+- [x] 11.6 Voice and transfer recorded. Both were in the ledger vocabulary with no writer. Both
+  record NULL rather than 0 when no rate is configured: edge-tts genuinely is free, bandwidth is
+  merely unmetered here, and one default cannot be honest about both. _R11.2_
+- [x] 11.7 Budget alerts notified, not just displayed. An operator who did not open the usage
+  page learned about an overrun when the refusals started. Deduped per org, provider, campaign,
+  month and side of the ceiling; admins and owners only. _R11.5_
+
+### Operator surfaces
+
+- [x] 11.8 Approval state as a column as well as a filter, from one SQL fragment so the two
+  cannot drift. Three states, because "no draft" needs copy written and "in review" needs a
+  reviewer. _R8.4_
+- [x] 11.9 Inline previews: lazy thumbnails for images in the listing, a real player on the
+  detail page. Deliberately not forty `<video>` elements in a forty-row listing, which on S3 is
+  forty signed range requests to draw a table. _R8.5_
+- [x] 11.10 Upload progress rendered. `received_bytes` was written per chunk and read by
+  nobody, and twenty minutes of apparent silence is indistinguishable from a stuck agent. _R2.8_
+- [x] 11.11 Vizard `templateId` reachable from the form. It was supported by the adapter and
+  hardcoded to `None` at the route, so configured branding could not be asked for. _R3.6_
+- [x] 11.12 "Already clipped" reminder before the submit form. Shown, not enforced: re-clipping
+  with a different aspect ratio or template is legitimate. _R3.9_
+
+### Controls
+
+- [x] 11.13 Per-organisation throttle: concurrency and a rolling daily count. A budget cannot
+  catch a loop that spends the month's figure in a minute, because no ceiling has been reached
+  when it fires; a concurrency limit cannot catch a scheduler that never exceeds it. Refused
+  with 429, before any insert. _R11.6_
+- [x] 11.14 `apply_template`: the one operation that changes an OBS setting. Preset-only (the
+  geometry is resolved server-side and submitted values are dropped), `admin` with a typed
+  confirmation on its own route, bounded again by the agent, refused while recording, and
+  reversible from its own result. Container and audio stay advisory, because they live in the
+  operator's profile under device names this application would have to guess at. _R2.9, R2.10_
+- [x] 11.15 Free local clipping as a second provider behind the existing seam
+  (`growth_api/app/localclip.py`, migration 024). `vizard_projects.provider` already existed
+  with a default and no CHECK, so no parallel tables were needed. Worker-only, off by default.
+- [x] 11.16 Vizard smoke test, skipped by default and refusing to run without a spend cap. The
+  only test in this repository that can spend money. _R13.2_
+
+### Deliberately not built
+
+- [ ] 11.17 Vizard **editing mode**. `vizard_projects.mode` admits `'editing'` and nothing
+  implements it. **Not built on purpose:** the API reference this adapter was written against
+  documents the clipping endpoints only. Implementing an editing flow would mean inventing a
+  request shape, a status vocabulary and a result contract for a provider mode nobody here has
+  seen, and shipping that as working code is worse than leaving a column unused. It needs the
+  provider's editing documentation, or an account to observe, first.
+- [ ] 11.18 Vizard **webhooks**. The chain polls, which works and is tested. A webhook endpoint
+  would be a public route this application maintains for a callback nobody has confirmed the
+  provider makes. **Not built on purpose:** polling is not a placeholder here, it is the
+  mechanism the documented API offers, and an unused receiver is an attack surface rather than a
+  feature. If the provider documents webhooks, the poll job is the thing to replace.
+
+### Still outstanding, and not this feature's to fix
+
+- [ ] 11.19 **No media worker is deployed.** `docker-compose.lean.yml` runs postgres, the API,
+  Caddy, backup, listmonk and uptime-kuma. `media-worker` exists only in
+  `docker-compose.worker.yml`, which is not deployed, and FFmpeg is absent from the API image by
+  design. So in production nothing can currently run `media_probe`, `media_build_variant`, the
+  Veo store step, `creative_remux`, `localclip_run` or the render stage. Every one of those
+  queues and waits. `/admin/video` and the composer both say so, measured from the queue rather
+  than read from configuration, which is the best this feature can do about it from inside the
+  application. _R12.3_

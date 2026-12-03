@@ -61,6 +61,31 @@ human approval at `/approvals`.
   `dropdb vqtest && createdb -O growth vqtest`. This matters more than it sounds: a half-finished
   run leaves rows that make *later, unrelated* modules fail, and a stray `pytest` still writing
   to the same database produces failures that disappear when you investigate them.
+  **One database per runner when more than one person or agent is working in this tree.**
+  `wsl_run_tests.sh` drops and recreates the database on every invocation, which is right for one
+  runner and destructive for two: the second run pulls the database out from under the first, and
+  the symptom is not a clear collision but a wall of `FATAL: the database system is shutting down`
+  and `terminating connection due to administrator command` errors that look exactly like code
+  failures. Set `VQ_TEST_DB` to something unique: `VQ_TEST_DB=vqtest_alice bash
+  scripts/wsl_run_tests.sh`. The default is `vqtest`, so a single runner behaves as before.
+
+- **A CHECK an early migration re-creates has exactly one definition, in that early migration.**
+  `migrate.run()` executes every file in `app/sql/` in order on *every* startup. Some constraints
+  are declared inline in `CREATE TABLE IF NOT EXISTS` and are therefore created once; others --
+  `media_assets_provider_check` is the one that bites, because `media_assets` predates the file
+  that constrains it -- are dropped and re-added explicitly on every boot.
+  Widening the second kind in a later file does not work, and fails in the worst direction: the
+  later file widens it, the next boot narrows it again, and then the earlier `ADD CONSTRAINT`
+  *fails*, because it validates existing rows and a row written under the wider vocabulary
+  violates the narrower one. Every migration after that point silently stops running, on a
+  deployment that worked the day before.
+  So a new provenance value goes in `019`, whichever later feature needs it, and the later file
+  explains the value without redefining the constraint. Check per constraint rather than
+  assuming: `obs_commands.operation` is inline, so `025` widens it safely.
+  `test_migrations_replay_cleanly_with_data_present` is the guard. It inserts a row for every
+  allowed value and then runs the migrations again, because a CHECK that re-adds cleanly against
+  an empty table proves nothing -- which is why the first run of the suite passed and the second
+  failed.
   Install deps first: `pip install -r growth_api/requirements.txt pytest httpx hypothesis`.
   Test-only deps (`pytest`, `httpx`, `hypothesis`) stay on this line and out of `growth_api/requirements.txt`,
   which the Dockerfile installs into the runtime image.
