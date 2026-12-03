@@ -6,6 +6,19 @@
 # run leaves rows that make later modules fail in ways that have nothing to do with the code --
 # the steering file records this as a real trap.
 #
+# ONE DATABASE PER RUNNER, because the drop is destructive to anyone else using it.
+#
+# `VQ_TEST_DB` names the database, defaulting to `vqtest`. It exists because two agents working
+# on this tree at once each invoked this script, and the `dropdb` below then pulled the database
+# out from under the other one mid-run: the symptom is a wall of
+# "FATAL: the database system is shutting down" and "terminating connection due to administrator
+# command" errors that look like code failures and are not. Set it to something unique when more
+# than one person or process might be running the suite:
+#
+#   VQ_TEST_DB=vqtest_alice wsl -d Ubuntu-24.04 -u root -- bash scripts/wsl_run_tests.sh
+#
+# The default is unchanged so an existing invocation behaves exactly as before.
+#
 # Usage, from the repository root:
 #   wsl -d Ubuntu-24.04 -u root -- bash scripts/wsl_run_tests.sh
 #   wsl -d Ubuntu-24.04 -u root -- bash scripts/wsl_run_tests.sh tests/test_vizard.py -q
@@ -13,7 +26,7 @@ set -uo pipefail
 
 ENV_DIR=/opt/vqtestenv
 PORT=5434
-DB=vqtest
+DB="${VQ_TEST_DB:-vqtest}"
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 [ -x "$ENV_DIR/bin/pytest" ] || { echo "run scripts/wsl_testenv.sh first"; exit 2; }
