@@ -3,7 +3,7 @@
 # Usage: scripts/aws_set_secrets.sh [region]   (re-run any time to update a value; Enter skips a key)
 set -euo pipefail
 REGION="${1:-ap-south-1}"; P="/vyomquant-growth"
-KEYS=(ANTHROPIC_API_KEY SMTP_HOST SMTP_PORT SMTP_USER SMTP_PASSWORD SMTP_FROM YOUTUBE_API_KEY
+KEYS=(XAI_API_KEY SMTP_HOST SMTP_PORT SMTP_USER SMTP_PASSWORD SMTP_FROM YOUTUBE_API_KEY
       TELEGRAM_BOT_TOKEN TELEGRAM_CHANNEL_ID TELEGRAM_FOUNDER_CHAT_ID
       FB_PAGE_ID FB_PAGE_TOKEN DISCORD_WEBHOOK_URL DEVTO_API_KEY)
 for k in "${KEYS[@]}"; do

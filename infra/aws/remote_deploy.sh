@@ -37,7 +37,7 @@ PY
 done
 chmod 600 "$APP/.env.new" && mv "$APP/.env.new" "$APP/.env"
 
-for req in ANTHROPIC_API_KEY SMTP_USER SMTP_PASSWORD; do
+for req in XAI_API_KEY SMTP_USER SMTP_PASSWORD; do
   grep -qE "^$req=.+" "$APP/.env" || echo "WARNING: $req not set in SSM yet (run scripts/aws_set_secrets.sh). Related features will fail until it is."
 done
 

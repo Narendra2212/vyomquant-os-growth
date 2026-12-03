@@ -29,9 +29,10 @@ python3 -m venv "$ENV_DIR"
   'fastapi==0.115.*' \
   'pydantic>=2.7' \
   'python-multipart==0.0.*' \
-  'anthropic>=0.40' \
+  'openai>=1.60' \
   'sentry-sdk==2.*' \
   'uvicorn[standard]==0.32.*' \
+  'cryptography>=43.0' \
   pytest httpx hypothesis
 
 "$ENV_DIR/bin/python" -c 'import psycopg, fastapi, pytest, hypothesis, sentry_sdk; print("WSL test env ready")'

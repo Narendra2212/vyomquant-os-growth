@@ -100,6 +100,19 @@ async def lifespan(_app):
     # handler module appears in the startup log where a deploy is being watched, instead of
     # fifteen minutes later inside whichever n8n run happened to call POST /jobs/run.
     jobs.register_handlers()
+    # Publish the enabled platform connectors into `publishing.CONNECTORS`. Both calls are
+    # idempotent and both are deliberately *after* migrate.run(), because a provider reads the
+    # tables 023 adds.
+    #
+    # Registration happens at startup rather than at import so the set reflects the environment
+    # the process actually has: `connectors.register()` registers only the platforms whose
+    # <PLATFORM>_PUBLISH_ENABLED is on, and `publishing._dispatch_publish` renders a missing key
+    # as "no connector is configured" with the platform's own setup note. That is the right
+    # message for a platform nobody has switched on, and it is only correct if the dict is built
+    # from live configuration.
+    from . import connectors, social
+    log.info("platform connectors live: %s", connectors.register() or "none")
+    log.info("social providers registered: %s", social.register() or "none")
     yield
 
 

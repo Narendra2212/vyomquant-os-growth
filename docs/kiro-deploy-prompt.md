@@ -43,7 +43,7 @@ STEP 4 - SECRETS (I do this myself)
   (table below). Never ask for, print or log any key value.
 - Afterwards confirm only the parameter NAMES that exist:
   aws ssm get-parameters-by-path --path /vyomquant-growth --query "Parameters[].Name" --output table
-- Required for core features: ANTHROPIC_API_KEY, SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASSWORD, SMTP_FROM.
+- Required for core features: XAI_API_KEY, SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASSWORD, SMTP_FROM.
   Tell me which optional ones are missing and what each would enable.
 
 STEP 5 - DEPLOY
@@ -109,7 +109,7 @@ The server's `.env` is rebuilt on every deploy: it starts from `.env.example` an
 ### Entered by you with `Set-GrowthSecrets.ps1` (SSM SecureString)
 | Name | Needed for | Where to get it |
 |---|---|---|
-| `ANTHROPIC_API_KEY` | All drafting, scoring, reports (**required**) | console.anthropic.com → API keys |
+| `XAI_API_KEY` | All drafting, scoring, reports (**required**) | console.x.ai → API Keys (load credits first) |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM` | Sending outreach, lifecycle and creator emails (**required**) | Your mail provider (Zoho, Google Workspace, SES, Brevo). Use a separate, warmed-up outreach domain |
 | `YOUTUBE_API_KEY` | Creator discovery | Google Cloud → enable YouTube Data API v3 → API key |
 | `TELEGRAM_BOT_TOKEN` | Alerts, weekly report, channel posts | @BotFather |
@@ -124,7 +124,7 @@ X and LinkedIn are connected inside n8n (OAuth), not here.
 ### Defaults you can tune later (from `.env.example`)
 | Name | Default | Meaning |
 |---|---|---|
-| `ANTHROPIC_MODEL` / `ANTHROPIC_MODEL_FAST` | `claude-sonnet-5-5` / `claude-haiku-4-5-20251001` | Models for writing / quick tasks |
+| `XAI_MODEL` / `XAI_MODEL_FAST` | `grok-4.3` / `grok-4.20-0309-non-reasoning` | Models for writing / quick tasks. Not the flagship: `grok-4.7` measured 33x the cost of the non-reasoning model on the same draft, because reasoning tokens are billed as output and ignore `max_output_tokens` |
 | `DAILY_SEND_CAP` | 40 | Max emails per day (start at 20 while warming up) |
 | `MIN_CREATOR_SCORE` | 60 | Minimum fit score before outreach |
 | `AUTO_APPROVE_ACTIVATION` | false | Send lifecycle emails without approval |

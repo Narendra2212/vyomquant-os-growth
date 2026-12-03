@@ -240,7 +240,7 @@ activating a schedule trigger starts firing real jobs.
 
 Workflows read twelve variables through `$env`, listed one by one on the n8n service rather
 than loaded with `env_file`. Expression access to the environment is enabled, so any workflow
-can read all of it; handing n8n the whole `.env` would also hand over `ANTHROPIC_API_KEY`,
+can read all of it; handing n8n the whole `.env` would also hand over `XAI_API_KEY`,
 `POSTGRES_PASSWORD` and `ADMIN_PASSWORD`.
 
 `N8N_BLOCK_ENV_ACCESS_IN_NODE` is pinned to `false` because n8n has announced that default

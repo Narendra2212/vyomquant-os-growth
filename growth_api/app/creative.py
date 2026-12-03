@@ -85,8 +85,8 @@ from pathlib import Path
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, StreamingResponse
 
-from . import (adobe_express, jobs, media, obsdevice, publishing, storage, veo, video,
-               videostudio, vizard)
+from . import (adobe_express, jobs, localclip, media, obsdevice, publishing, storage, veo,
+               video, videostudio, vizard)
 from .auth import audit, current_user
 from .common import require_admin, require_editor, require_key, require_viewer
 from .db import one, q
@@ -1133,6 +1133,250 @@ def remux_job(job: dict) -> dict:
     return {"from_asset": asset_id, "asset_id": new_asset["id"], "bytes": stored.bytes}
 
 
+# ---------------------------------------------------------------------------------------------
+# local clip extraction -- the free provider, beside Vizard rather than instead of it
+# ---------------------------------------------------------------------------------------------
+#
+# WHY THIS REUSES THE VIZARD TABLES RATHER THAN GETTING ITS OWN.
+#
+# `vizard_projects.provider` was declared `TEXT NOT NULL DEFAULT 'vizard'` with no CHECK, which
+# was a bet that a second clipping provider would arrive. It has. A local run is the same row
+# shape, the same status vocabulary and the same `vizard_clips` children, so the listing, the
+# detail page, the clip-to-draft action and the composer all pick it up without being told a
+# second provider exists. A parallel `localclip_projects` table would have duplicated every one
+# of those surfaces to no purpose.
+#
+# ONE JOB, NOT A CHAIN. The Vizard chain is submit/poll/fetch because the work happens on
+# somebody else's computer and the state between steps is the thing that survives a crash. Here
+# the work is local and sequential, so a single job that transcribes, selects and cuts is both
+# simpler and more honest about what is happening. It is `localclip_run`, it is a HEAVY kind,
+# and a crash costs the run rather than money.
+#
+# NOTHING BILLABLE, AND THE LEDGER STILL GETS A ROW. Local clipping spends worker CPU, which is
+# a real cost that is already paid for. It records against provider 'ffmpeg' -- already in the
+# usage vocabulary for exactly this -- with an estimated cost of None rather than zero, because
+# "we do not meter our own CPU" is not the same claim as "this was free".
+
+def create_local_project(*, org_id: int, asset_id: int, actor_id: int,
+                         campaign_id: int | None = None, aspect_ratio: str = "",
+                         target_seconds: int | None = None, max_clip_number: int | None = None,
+                         autostart: bool = True) -> dict:
+    """Record a local clipping run and queue it. Nothing runs here.
+
+    Validation happens now rather than in the job so an operator learns about an unprobed asset
+    or an over-length recording on the form. The checks are different from Vizard's and
+    deliberately so: there is no container restriction, because FFmpeg reads what OBS writes and
+    this never uploads anywhere, so the remux that Vizard needs is simply not required.
+    """
+    asset = one("""SELECT * FROM media_assets
+                    WHERE id = %s AND org_id = %s AND kind = 'video'""", (asset_id, org_id))
+    if asset is None:
+        raise HTTPException(404, "No such video in this organisation's media library.")
+    if asset["probe"] is None or not asset["duration_s"]:
+        raise HTTPException(
+            400, "This video has not been probed yet, so its duration is unknown and the "
+                 "selector cannot plan clips. The probe runs on the media worker shortly after "
+                 "upload; try again once it has.")
+    duration = float(asset["duration_s"])
+    ceiling = localclip.max_source_seconds()
+    if duration > ceiling:
+        raise HTTPException(
+            400, f"This recording is {duration / 60:.0f} minutes and the local selector accepts "
+                 f"up to {ceiling / 60:.0f}. Transcription is roughly real time on the worker's "
+                 f"CPU, so a longer source would hold it for hours. Raise "
+                 f"LOCALCLIP_MAX_SOURCE_SECONDS or clip a shorter export.")
+    aspect = aspect_ratio if aspect_ratio in localclip.ASPECTS else localclip.DEFAULT_ASPECT
+
+    session_id = open_session(org_id=org_id, source_type="library", provider="ffmpeg",
+                             user_id=actor_id, campaign_id=campaign_id)
+    project = one("""INSERT INTO vizard_projects
+                       (org_id, campaign_id, session_id, source_media_asset_id, requested_by,
+                        provider, status, mode, language, configuration,
+                        source_duration_seconds, clips_expected)
+                     VALUES (%s,%s,%s,%s,%s,'localclip','queued','clipping',%s,%s::jsonb,%s,%s)
+                     RETURNING *""",
+                  (org_id, campaign_id, session_id, asset_id, actor_id,
+                   os.getenv("LOCALCLIP_LANGUAGE", "").strip() or "en",
+                   json.dumps({
+                       "provider": "localclip",
+                       "aspect_ratio": aspect,
+                       "target_seconds": int(target_seconds or localclip.target_seconds()),
+                       "max_clips": int(max_clip_number or localclip.max_clips()),
+                       "model": localclip.model_name(),
+                       "selector": "heuristic/no-llm",
+                   }),
+                   duration, int(max_clip_number or localclip.max_clips())))
+    audit("localclip_project_created", f"localclip project #{project['id']}",
+          f"asset #{asset_id}, {duration:.0f}s, {aspect}")
+    if autostart:
+        jobs.enqueue("localclip_run", {"project_id": project["id"]}, org_id=org_id,
+                     idempotency_key=f"localclip:project:{project['id']}:run",
+                     max_attempts=2)
+    return project
+
+
+@jobs.handler("localclip_run")
+def local_run_job(job: dict) -> dict:
+    """Transcribe one recording, choose highlights, cut them, register them as media assets.
+
+    THE CLAIM IS CONDITIONAL AND THE GUARD IS A CONDITIONAL UPDATE, the same shape the Vizard
+    submit uses: `SET status='processing' WHERE status='queued'` means two workers racing past
+    the idempotency key cannot both proceed, because only one UPDATE matches. There is no money
+    at stake here, but there is an hour of a single worker's CPU, and two runs of it would
+    starve everything else in the heavy queue.
+
+    `max_attempts=2` rather than 3: a failure here is usually a missing model, a missing FFmpeg
+    or a source FFmpeg cannot read, and none of those is fixed by trying again. The second
+    attempt exists for the genuinely transient case of the worker being killed mid-run.
+    """
+    project_id = int(job["payload"]["project_id"])
+    claimed = one("""UPDATE vizard_projects
+                        SET status = 'processing', submitted_at = now(), updated_at = now()
+                      WHERE id = %s AND status = 'queued' AND provider = 'localclip'
+                      RETURNING *""", (project_id,))
+    if claimed is None:
+        return {"skipped": "not queued, or not a local project"}
+
+    ok, problems = localclip.ready()
+    if not ok:
+        _terminal(claimed, "blocked", " ".join(problems)[:2000])
+        return {"blocked": problems}
+
+    asset = one("SELECT * FROM media_assets WHERE id = %s",
+                (claimed["source_media_asset_id"],))
+    if asset is None:
+        _terminal(claimed, "failed",
+                  "The source recording has been deleted, so there is nothing to clip.")
+        return {"failed": "source asset gone"}
+
+    config = claimed["configuration"] or {}
+    aspect = str(config.get("aspect_ratio") or localclip.DEFAULT_ASPECT)
+    stored_count = 0
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmpdir = Path(tmp)
+            source = storage.fetch_to(asset["storage_key"], tmpdir / asset["filename"])
+            segments = localclip.transcribe(Path(source))
+            if not segments:
+                _terminal(claimed, "failed",
+                          "No speech was transcribed from this recording, so there is nothing "
+                          "to select clips from. A screen recording with no narration cannot be "
+                          "clipped by this selector.")
+                return {"failed": "no speech"}
+            highlights = localclip.select_highlights(
+                segments,
+                target=int(config.get("target_seconds") or localclip.target_seconds()),
+                limit=int(config.get("max_clips") or localclip.max_clips()))
+            if not highlights:
+                _terminal(claimed, "failed",
+                          "Speech was transcribed but no passage reached the minimum clip "
+                          "length. Lower LOCALCLIP_MIN_SECONDS or use a longer recording.")
+                return {"failed": "no highlights"}
+            q("UPDATE vizard_projects SET clips_expected = %s, status = 'retrieving', "
+              "updated_at = now() WHERE id = %s", (len(highlights), project_id))
+            for index, highlight in enumerate(highlights, start=1):
+                destination = tmpdir / f"clip-{index:02d}.mp4"
+                try:
+                    localclip.cut(Path(source), destination, highlight, aspect)
+                except Exception as exc:  # noqa: BLE001 - one clip must not lose the rest
+                    log.warning("localclip: cut %s of project %s failed: %s", index,
+                                project_id, exc)
+                    _record_local_clip_failure(claimed, index, highlight, str(exc))
+                    continue
+                _store_local_clip(claimed, index, highlight, destination)
+                stored_count += 1
+    except Exception as exc:  # noqa: BLE001
+        _terminal(claimed, "failed", f"{type(exc).__name__}: {exc}"[:2000])
+        raise
+
+    # Recorded with estimated=None, never 0. Worker CPU is a real cost that this system does not
+    # meter, and a zero would state that the run was free.
+    record_usage(org_id=claimed["org_id"], provider="ffmpeg",
+                 operation_type="local_clips_extracted",
+                 campaign_id=claimed["campaign_id"], session_id=claimed["session_id"],
+                 actor_id=claimed["requested_by"],
+                 model_or_service=f"localclip/{config.get('model') or 'base'}",
+                 request_reference=f"localclip:project:{project_id}",
+                 units=float(claimed["source_duration_seconds"] or 0), unit="source_second",
+                 estimated=None,
+                 metadata={"clips": stored_count, "aspect_ratio": aspect})
+
+    expected = len(highlights)
+    status = ("completed" if stored_count == expected
+              else "partially_completed" if stored_count else "failed")
+    q("""UPDATE vizard_projects
+            SET status = %s, clips_stored = %s, completed_at = now(), updated_at = now(),
+                error = CASE WHEN %s = 0 THEN 'Every clip failed to cut. The recording may be '
+                                              'unreadable by FFmpeg.' ELSE error END
+          WHERE id = %s""", (status, stored_count, stored_count, project_id))
+    _close_session(claimed["session_id"], "completed" if stored_count else "failed")
+    return {"project_id": project_id, "clips": stored_count, "expected": expected}
+
+
+def _store_local_clip(project: dict, index: int, highlight, local: Path) -> dict:
+    """Store one locally cut clip as a probed media asset and a `vizard_clips` row.
+
+    `provider = 'localclip'`, which 024 added to the vocabulary. Specifically not 'vizard': that
+    would claim a paid provider produced it and make the library's provenance filter lie about
+    what was bought.
+
+    `external_clip_id` is derived from the project and the index rather than random, so a
+    re-run writes the row it already wrote instead of a duplicate -- the same reason the Vizard
+    retrieval keys on the provider's clip id.
+    """
+    try:
+        probe = video.probe_media(local)
+    except Exception as exc:  # noqa: BLE001 - metadata is not worth the clip
+        log.warning("ffprobe unavailable for local clip %s of project %s: %s", index,
+                    project["id"], type(exc).__name__)
+        probe = {}
+    stored = storage.save_path(
+        local, org_id=project["org_id"], kind="clip",
+        filename=f"localclip-{project['id']}-{index:02d}.mp4")
+    asset = one("""INSERT INTO media_assets
+                     (org_id, kind, origin, provider, filename, mime, bytes, sha256,
+                      storage_key, width, height, duration_s, video_codec, audio_codec, probe,
+                      uploaded_by)
+                   VALUES (%s,'video','generated','localclip',%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                   RETURNING *""",
+                (project["org_id"], stored.filename, stored.mime, stored.bytes, stored.sha256,
+                 stored.key, probe.get("width"), probe.get("height"),
+                 probe.get("duration_s") or highlight.seconds,
+                 probe.get("video_codec"), probe.get("audio_codec"),
+                 json.dumps(probe.get("raw")) if probe.get("raw") else None,
+                 project.get("requested_by")))
+    config = project["configuration"] or {}
+    return one("""INSERT INTO vizard_clips
+                    (org_id, vizard_project_id, media_asset_id, external_clip_id, title,
+                     duration_seconds, aspect_ratio, captions_metadata, status, metadata,
+                     stored_at)
+                  VALUES (%s,%s,%s,%s,%s,%s,%s,%s::jsonb,'stored',%s::jsonb, now())
+                  ON CONFLICT (vizard_project_id, external_clip_id) DO UPDATE
+                    SET media_asset_id = EXCLUDED.media_asset_id, status = 'stored',
+                        stored_at = now()
+                  RETURNING *""",
+               (project["org_id"], project["id"], asset["id"], f"local-{index:02d}",
+                highlight.title[:300], round(highlight.seconds, 3),
+                str(config.get("aspect_ratio") or localclip.DEFAULT_ASPECT),
+                json.dumps(localclip.captions_metadata(highlight)),
+                json.dumps({"start_seconds": highlight.start, "end_seconds": highlight.end,
+                            "score": highlight.score})))
+
+
+def _record_local_clip_failure(project: dict, index: int, highlight, error: str) -> None:
+    """Record a clip that could not be cut, so a partial run says which part failed."""
+    q("""INSERT INTO vizard_clips
+           (org_id, vizard_project_id, external_clip_id, title, duration_seconds,
+            aspect_ratio, status, last_error)
+         VALUES (%s,%s,%s,%s,%s,%s,'failed',%s)
+         ON CONFLICT (vizard_project_id, external_clip_id) DO UPDATE
+           SET status = 'failed', last_error = EXCLUDED.last_error""",
+      (project["org_id"], project["id"], f"local-{index:02d}", highlight.title[:300],
+       round(highlight.seconds, 3),
+       str((project["configuration"] or {}).get("aspect_ratio") or localclip.DEFAULT_ASPECT),
+       error[:2000]))
+
+
 @jobs.handler("vizard_sweep")
 def vizard_sweep_job(_job: dict) -> dict:
     """Fail projects stranded mid-submission.
@@ -1801,6 +2045,53 @@ so there is no re-encode and no quality loss, and the original recording is kept
                   'submitted until the key is configured and the feature is switched on.</p>'
                   '</div>')
 
+    # The free provider, offered beside the paid one rather than buried. Its source list is
+    # every probed video, not `submittable`: there is no container restriction here because
+    # FFmpeg reads what OBS writes and nothing is uploaded anywhere, so the remux Vizard needs
+    # is simply not required.
+    local_ok, local_problems = localclip.ready()
+    local_sources = "".join(
+        f'<option value="{s["id"]}">{esc(s["filename"])}'
+        f'{" - " + str(round(float(s["duration_s"]), 1)) + "s" if s["duration_s"] else ""}'
+        f'{" (" + esc(s["provider"]) + ")" if s["provider"] else ""}</option>'
+        for s in sources)
+    local_aspects = "".join(
+        f'<option value="{esc(k)}"{" selected" if k == localclip.DEFAULT_ASPECT else ""}>'
+        f'{esc(k)}</option>' for k in localclip.ASPECTS)
+    local_gate = ""
+    if not local_ok:
+        local_gate = ('<div class=warnbox><b>Local clipping is not available on this host.</b>'
+                      '<ul>' + "".join(f"<li>{esc(p)}</li>" for p in local_problems)
+                      + '</ul></div>')
+    local_form = f"""<div class=card>
+<h2>Free local clipping</h2>
+<p class=muted>Transcribes the recording on our own media worker, picks the densest passages
+with a measurable heuristic, and cuts them with FFmpeg. <b>No provider is called and no
+language model is used, so this costs nothing per clip</b> beyond worker CPU.</p>
+<p class=muted><b>It is not as good as Vizard, and it is not meant to be.</b> Vizard scores
+against a model trained on short-form performance; this scores speech by word density, how much
+the opening looks like a hook, and whether the passage ends on a finished sentence. It will find
+the quotable parts of a talk and it will miss a joke. Use it to work through recordings you
+would otherwise never clip, and use Vizard when the cut matters.</p>
+{local_gate}
+<form method=post action="/admin/creative/localclip/submit">
+  <label>Source video (any probed library video)</label>
+  <select name=asset_id required>{local_sources or '<option value="">No probed video in the library</option>'}</select>
+  <label>Campaign</label><select name=campaign_id>{_campaign_options(org_id)}</select>
+  <div class=two>
+    <div><label>Output shape</label><select name=aspect_ratio>{local_aspects}</select></div>
+    <div><label>Target clip length (seconds)</label>
+      <input name=target_seconds type=number min=10 max=180
+             value="{localclip.target_seconds()}"></div>
+  </div>
+  <label>Maximum clips</label>
+  <input name=max_clip_number type=number min=1 max=30 value="{localclip.max_clips()}">
+  <button type=submit{" disabled" if not local_ok else ""}>Extract clips on the worker</button>
+</form>
+<p class=muted>Transcription is roughly real time on the worker's CPU, so a 30-minute recording
+takes about 30 minutes. The project appears in the list below and updates when it finishes.</p>
+</div>"""
+
     form = f"""<div class=card>
 <h2>Submit a video for clipping</h2>
 <p class=muted>Vizard downloads the source over a short-lived signed link and returns short
@@ -1853,7 +2144,7 @@ Billing is by account upload minutes, so the length of the source is the size of
 
     flash = (f'<div class=flash>{esc(msg)}</div>' if msg else "") + \
             (f'<div class=badbox>{esc(error)}</div>' if error else "")
-    body = f"""<h1>Vizard AI clipping</h1>{flash}{gate}{form}{prep_box}
+    body = f"""<h1>Clipping</h1>{flash}{gate}{form}{local_form}{prep_box}
 <h2>Projects</h2>
 <div class=card><table>
 <tr><th>#</th><th>Source</th><th>Campaign</th><th>Status</th><th>Clips</th>
@@ -1907,6 +2198,46 @@ async def vizard_submit_route(request: Request):
     except vizard.VizardError as exc:
         return RedirectResponse(
             f"/admin/creative/vizard?error={urllib.parse.quote(str(exc)[:400])}",
+            status_code=303)
+    return RedirectResponse(f"/admin/creative/vizard/{project['id']}", status_code=303)
+
+
+@router.post("/admin/creative/localclip/submit", dependencies=[Depends(require_editor)])
+async def localclip_submit_route(request: Request):
+    """Queue a free local clipping run.
+
+    `editor` rather than `viewer` because it spends worker CPU for minutes, and not `admin`
+    because it spends no provider money -- the same reasoning as the remux action, and the
+    reason this is a different role from the Vizard submission beside it.
+
+    On its own path because one path declares one minimum role, and because the two providers
+    take different parameters: there is no language, no clip model and no container restriction
+    here, and folding them into one handler would mean a form field deciding which validation
+    applies.
+    """
+    org_id = require_org()
+    form = await request.form()
+
+    def number(name: str) -> int | None:
+        raw = str(form.get(name) or "").strip()
+        return int(raw) if raw.isdigit() else None
+
+    try:
+        asset_id = int(form.get("asset_id") or 0)
+    except (TypeError, ValueError):
+        return RedirectResponse("/admin/creative/vizard?error=Choose+a+source+video.",
+                                status_code=303)
+    campaign = form.get("campaign_id")
+    try:
+        project = create_local_project(
+            org_id=org_id, asset_id=asset_id, actor_id=current_user()["id"],
+            campaign_id=int(campaign) if campaign else None,
+            aspect_ratio=str(form.get("aspect_ratio") or ""),
+            target_seconds=number("target_seconds"),
+            max_clip_number=number("max_clip_number"))
+    except HTTPException as exc:
+        return RedirectResponse(
+            f"/admin/creative/vizard?error={urllib.parse.quote(str(exc.detail)[:400])}",
             status_code=303)
     return RedirectResponse(f"/admin/creative/vizard/{project['id']}", status_code=303)
 

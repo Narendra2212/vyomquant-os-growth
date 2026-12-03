@@ -186,6 +186,29 @@ PLATFORM_SPECS: dict[str, PlatformSpec] = {
                 Rendition("primary", max_bytes=20 * 1024 * 1024, container="jpg"),
             ),
         }),
+    "discord": PlatformSpec(
+        key="discord", label="Discord channel", accepts=("video", "image", "document"),
+        text_limit=2000,  # message content
+        native_draft=False,
+        api_note=("Incoming webhook or an authorised bot, both over REST -- no gateway process "
+                  "and no privileged intents. A webhook posts to exactly one channel, which is "
+                  "what makes it the safer credential. The 8 MB attachment ceiling is the "
+                  "unboosted default and rises with the server's boost tier, so "
+                  "DISCORD_MAX_UPLOAD_BYTES moves it rather than an edit here."),
+        renditions={
+            "video": (
+                Rendition("primary", size=_LANDSCAPE_1080,
+                          max_bytes=8 * 1024 * 1024,
+                          note="Compressed to fit the unboosted attachment ceiling."),
+            ),
+            "image": (
+                Rendition("primary", max_bytes=8 * 1024 * 1024, container="jpg"),
+            ),
+            "document": (
+                Rendition("primary", max_bytes=8 * 1024 * 1024, container="",
+                          note="Sent as an attachment, unaltered."),
+            ),
+        }),
     "telegram": PlatformSpec(
         key="telegram", label="Telegram channel", accepts=("video", "image", "document"),
         text_limit=1024,  # caption on a media message
@@ -588,13 +611,17 @@ def _render_variant(variant, spec: dict, source: Path, tmpdir: Path) -> Path:
 #: than in `creative.py` because `list_assets` is the only reader that has to validate it, and a
 #: filter value that is not in this tuple is ignored rather than passed to the database.
 PROVIDERS: tuple[str, ...] = ("upload", "obs", "veo", "vizard", "adobe_express", "pexels",
-                              "render", "tts")
+                              "render", "tts", "localclip")
 
 #: Label per provider for the library's filter control.
 PROVIDER_LABELS: dict[str, str] = {
     "upload": "Uploaded", "obs": "OBS recording", "veo": "Veo footage",
     "vizard": "Vizard clip", "adobe_express": "Adobe Express graphic",
     "pexels": "Pexels footage", "render": "FFmpeg render", "tts": "Voiceover",
+    # Distinguished from "Vizard clip" on purpose: both are clips of a longer recording, and
+    # only one of them cost provider minutes. Collapsing them would make the library unable to
+    # answer "what did we pay to produce", which is the question provenance exists for.
+    "localclip": "Local clip (free)",
 }
 
 

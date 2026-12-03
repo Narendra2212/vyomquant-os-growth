@@ -125,6 +125,16 @@
         "executionId": "15d29766-1036-4a4f-8ec8-c0f7f44714a9",
         "chatSessionId": "sess_c5d1d54e-f20c-45d4-9a49-9b0208b74c5e",
         "timestamp": 1795069541577
+      },
+      {
+        "executionId": "5df360b0-8343-4428-8804-d04416dfc567",
+        "chatSessionId": "sess_c5d1d54e-f20c-45d4-9a49-9b0208b74c5e",
+        "timestamp": 1796147894916
+      },
+      {
+        "executionId": "5df360b0-8343-4428-8804-d04416dfc567",
+        "chatSessionId": "sess_c5d1d54e-f20c-45d4-9a49-9b0208b74c5e",
+        "timestamp": 1796148218602
       }
     ],
     "4.2 Implement the message, thread, pin and read-position reads": [
@@ -132,6 +142,16 @@
         "executionId": "15d29766-1036-4a4f-8ec8-c0f7f44714a9",
         "chatSessionId": "sess_c5d1d54e-f20c-45d4-9a49-9b0208b74c5e",
         "timestamp": 1795069542968
+      },
+      {
+        "executionId": "6a6b7537-45ee-4fae-b4d8-99877bb14838",
+        "chatSessionId": "sess_c5d1d54e-f20c-45d4-9a49-9b0208b74c5e",
+        "timestamp": 1796148340543
+      },
+      {
+        "executionId": "6a6b7537-45ee-4fae-b4d8-99877bb14838",
+        "chatSessionId": "sess_c5d1d54e-f20c-45d4-9a49-9b0208b74c5e",
+        "timestamp": 1796148609749
       }
     ],
     "4.3 Create `tests/test_chat.py` and `tests/chat_strategies.py`, with the read tests": [
@@ -139,6 +159,16 @@
         "executionId": "15d29766-1036-4a4f-8ec8-c0f7f44714a9",
         "chatSessionId": "sess_c5d1d54e-f20c-45d4-9a49-9b0208b74c5e",
         "timestamp": 1795069543515
+      },
+      {
+        "executionId": "6a6b7537-45ee-4fae-b4d8-99877bb14838",
+        "chatSessionId": "sess_c5d1d54e-f20c-45d4-9a49-9b0208b74c5e",
+        "timestamp": 1796148626240
+      },
+      {
+        "executionId": "6a6b7537-45ee-4fae-b4d8-99877bb14838",
+        "chatSessionId": "sess_c5d1d54e-f20c-45d4-9a49-9b0208b74c5e",
+        "timestamp": 1796148679790
       }
     ],
     "5.1 Implement `create_group`, `update_group_settings` and the membership writes": [
@@ -146,6 +176,16 @@
         "executionId": "15d29766-1036-4a4f-8ec8-c0f7f44714a9",
         "chatSessionId": "sess_c5d1d54e-f20c-45d4-9a49-9b0208b74c5e",
         "timestamp": 1795069544260
+      },
+      {
+        "executionId": "8b379644-adb0-4d8d-89a0-6aa9d28b0b7a",
+        "chatSessionId": "sess_c5d1d54e-f20c-45d4-9a49-9b0208b74c5e",
+        "timestamp": 1796148753376
+      },
+      {
+        "executionId": "8b379644-adb0-4d8d-89a0-6aa9d28b0b7a",
+        "chatSessionId": "sess_c5d1d54e-f20c-45d4-9a49-9b0208b74c5e",
+        "timestamp": 1796148834263
       }
     ],
     "5.2 Implement the role, capability, ownership and status writes": [
@@ -153,6 +193,16 @@
         "executionId": "15d29766-1036-4a4f-8ec8-c0f7f44714a9",
         "chatSessionId": "sess_c5d1d54e-f20c-45d4-9a49-9b0208b74c5e",
         "timestamp": 1795069545801
+      },
+      {
+        "executionId": "8b379644-adb0-4d8d-89a0-6aa9d28b0b7a",
+        "chatSessionId": "sess_c5d1d54e-f20c-45d4-9a49-9b0208b74c5e",
+        "timestamp": 1796148859457
+      },
+      {
+        "executionId": "8b379644-adb0-4d8d-89a0-6aa9d28b0b7a",
+        "chatSessionId": "sess_c5d1d54e-f20c-45d4-9a49-9b0208b74c5e",
+        "timestamp": 1796148934521
       }
     ],
     "6.1 Implement `post_message` with attachments and reply references": [
@@ -160,6 +210,16 @@
         "executionId": "15d29766-1036-4a4f-8ec8-c0f7f44714a9",
         "chatSessionId": "sess_c5d1d54e-f20c-45d4-9a49-9b0208b74c5e",
         "timestamp": 1795069546359
+      },
+      {
+        "executionId": "8b379644-adb0-4d8d-89a0-6aa9d28b0b7a",
+        "chatSessionId": "sess_c5d1d54e-f20c-45d4-9a49-9b0208b74c5e",
+        "timestamp": 1796148962032
+      },
+      {
+        "executionId": "8b379644-adb0-4d8d-89a0-6aa9d28b0b7a",
+        "chatSessionId": "sess_c5d1d54e-f20c-45d4-9a49-9b0208b74c5e",
+        "timestamp": 1796149034127
       }
     ],
     "6.2 Implement `edit_message`, `delete_message` and `moderate_message`": [
@@ -167,6 +227,16 @@
         "executionId": "15d29766-1036-4a4f-8ec8-c0f7f44714a9",
         "chatSessionId": "sess_c5d1d54e-f20c-45d4-9a49-9b0208b74c5e",
         "timestamp": 1795069546800
+      },
+      {
+        "executionId": "8b379644-adb0-4d8d-89a0-6aa9d28b0b7a",
+        "chatSessionId": "sess_c5d1d54e-f20c-45d4-9a49-9b0208b74c5e",
+        "timestamp": 1796149059304
+      },
+      {
+        "executionId": "8b379644-adb0-4d8d-89a0-6aa9d28b0b7a",
+        "chatSessionId": "sess_c5d1d54e-f20c-45d4-9a49-9b0208b74c5e",
+        "timestamp": 1796149135692
       }
     ],
     "6.3 Implement `toggle_reaction`, `set_pin` and `advance_read_position`": [
@@ -174,6 +244,16 @@
         "executionId": "15d29766-1036-4a4f-8ec8-c0f7f44714a9",
         "chatSessionId": "sess_c5d1d54e-f20c-45d4-9a49-9b0208b74c5e",
         "timestamp": 1795069547239
+      },
+      {
+        "executionId": "8b379644-adb0-4d8d-89a0-6aa9d28b0b7a",
+        "chatSessionId": "sess_c5d1d54e-f20c-45d4-9a49-9b0208b74c5e",
+        "timestamp": 1796149162552
+      },
+      {
+        "executionId": "8b379644-adb0-4d8d-89a0-6aa9d28b0b7a",
+        "chatSessionId": "sess_c5d1d54e-f20c-45d4-9a49-9b0208b74c5e",
+        "timestamp": 1796149232189
       }
     ],
     "7.1 Implement `LIMITS` and `check_limit`": [
@@ -489,6 +569,27 @@
         "executionId": "15d29766-1036-4a4f-8ec8-c0f7f44714a9",
         "chatSessionId": "sess_c5d1d54e-f20c-45d4-9a49-9b0208b74c5e",
         "timestamp": 1795073845526
+      }
+    ],
+    "4. Implement the chat read layer": [
+      {
+        "executionId": "6a6b7537-45ee-4fae-b4d8-99877bb14838",
+        "chatSessionId": "sess_c5d1d54e-f20c-45d4-9a49-9b0208b74c5e",
+        "timestamp": 1796148679964
+      }
+    ],
+    "5. Implement the chat group writes": [
+      {
+        "executionId": "8b379644-adb0-4d8d-89a0-6aa9d28b0b7a",
+        "chatSessionId": "sess_c5d1d54e-f20c-45d4-9a49-9b0208b74c5e",
+        "timestamp": 1796148934718
+      }
+    ],
+    "6. Implement messages, attachments and interactions": [
+      {
+        "executionId": "8b379644-adb0-4d8d-89a0-6aa9d28b0b7a",
+        "chatSessionId": "sess_c5d1d54e-f20c-45d4-9a49-9b0208b74c5e",
+        "timestamp": 1796149234262
       }
     ]
   }

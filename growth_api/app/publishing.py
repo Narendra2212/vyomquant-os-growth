@@ -165,10 +165,23 @@ def create_item(*, org_id: int, creator, title: str, body: str, platforms,
             text = item["body"]
             if spec.text_limit and len(text) > spec.text_limit:
                 text = text[:spec.text_limit]
+            # The conflict target names the expression, not just the two columns, because 023
+            # replaced the plain UNIQUE (item_id, platform) with
+            # UNIQUE (item_id, platform, COALESCE(destination_id, 0)) so that one item can reach
+            # several channels on one platform. ON CONFLICT infers an index by matching its
+            # definition, and a bare column list does not match an expression index -- which
+            # surfaces as `InvalidColumnReference: there is no unique or exclusion constraint
+            # matching the ON CONFLICT specification` rather than as a silent fallback.
+            #
+            # This insert leaves `destination_id` NULL, so COALESCE yields 0 and the guard still
+            # means "one target per platform" for an item created this way. Items that fan out to
+            # several destinations are built by the multi-destination path, which supplies a
+            # destination per target.
             tq(c, """INSERT INTO social_platform_targets (org_id, item_id, platform, status,
                                                           title, body, draft_kind)
                      VALUES (%s,%s,%s,'processing',%s,%s,'internal')
-                     ON CONFLICT (item_id, platform) DO NOTHING""",
+                     ON CONFLICT (item_id, platform, COALESCE(destination_id, 0))
+                       DO NOTHING""",
                (org_id, item["id"], platform, item["title"][:300], text))
         created = f"Item created for {len(wanted)} destination(s)."
         tq(c, """INSERT INTO social_approvals (org_id, item_id, decision, mode, actor_id, note)

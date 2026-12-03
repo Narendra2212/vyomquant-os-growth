@@ -1,4 +1,4 @@
-"""Run: GROWTH_DB_URL=postgresql://... pytest -q  (Claude + SMTP are mocked)."""
+"""Run: GROWTH_DB_URL=postgresql://... pytest -q  (the model API + SMTP are mocked)."""
 import hashlib
 import hmac
 import itertools

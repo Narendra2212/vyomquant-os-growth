@@ -13,7 +13,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $keys = @(
-    @{ Name = 'ANTHROPIC_API_KEY'; Secret = $true; Hint = 'console.anthropic.com -> API keys' },
+    @{ Name = 'XAI_API_KEY'; Secret = $true; Hint = 'console.x.ai -> API Keys' },
     @{ Name = 'SMTP_HOST'; Secret = $false; Hint = 'e.g. smtp.zoho.in' },
     @{ Name = 'SMTP_PORT'; Secret = $false; Hint = '587' },
     @{ Name = 'SMTP_USER'; Secret = $false; Hint = 'outreach mailbox login' },

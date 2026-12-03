@@ -1,13 +1,76 @@
-"""Thin wrapper around the Claude API with the VyomQuant brand brief baked in."""
+"""Thin wrapper around the xAI Grok API with the VyomQuant brand brief baked in.
+
+WHY THE OPENAI SDK AND NOT AN XAI ONE.
+
+xAI's API is OpenAI-compatible, so `openai` pointed at `https://api.x.ai/v1` is the documented
+client and the one this module is written against. The alternative, `xai-sdk`, speaks gRPC and
+covers products this application does not use (Collections, Batch, image and video generation --
+video generation here is Veo, in `veo.py`). One HTTP dependency is the smaller surface.
+
+THE RESPONSES API, NOT CHAT COMPLETIONS.
+
+xAI deprecated Chat Completions and documents `POST /v1/responses` as the primary interface. The
+difference that matters for this codebase is that Chat Completions has no field for a reasoning
+model's encrypted thinking, so it discards it. Nothing here holds a multi-turn conversation, so
+that costs us nothing today -- but writing against the deprecated endpoint on the way in would be
+choosing the path xAI has said it is retiring.
+
+NOTHING IS STORED ON XAI'S SERVERS.
+
+`store` defaults to true on the Responses API, which keeps the request and the response on xAI's
+servers for 30 days. Every call from this module carries data that must not sit in a third party's
+retention window: `score_creator` sends a creator's profile, `draft_outreach` sends their name and
+email, `classify_reply` sends the body of a real person's reply, and `write_report` sends the
+company's own funnel metrics. So `store=False` is set on every request and is not a parameter --
+an opt-in to retention belongs in a decision with an audit record, not in a keyword argument.
+"""
 import json
 import os
 import re
 from pathlib import Path
 
-from anthropic import Anthropic
+from openai import OpenAI
 
-MODEL_SMART = os.getenv("ANTHROPIC_MODEL", "claude-sonnet-5-5")
-MODEL_FAST = os.getenv("ANTHROPIC_MODEL_FAST", "claude-haiku-4-5-20251001")
+#: NEITHER DEFAULT IS THE FLAGSHIP, AND THAT IS A MEASURED DECISION.
+#:
+#: xAI recommends grok-4.7 for everything that is not audio, image or video. It was the first
+#: default here and it was the wrong one. Measured on a real `draft_content` call -- one X post,
+#: the same prompt for each row:
+#:
+#:   grok-4.7                      6,083 output tokens, 6,009 of them reasoning   63.5s   $40.21
+#:   grok-4.3                        676 output tokens,   600 of them reasoning   10.5s    $2.70
+#:   grok-4.20-0309-non-reasoning     90 output tokens,     0 of them reasoning    1.6s    $1.22
+#:
+#: (cost per 1,000 calls, at the published rates below)
+#:
+#: grok-4.7 spent six thousand reasoning tokens to emit seventy-four visible ones, for a post
+#: capped at 270 characters. Reasoning tokens are billed as output and are NOT capped by
+#: `max_output_tokens`, so the parameter that looks like a cost ceiling is not one -- which is
+#: why this is documented here rather than left for someone to discover on an invoice.
+#:
+#: The cheapest row was not the worst row: it named concrete taker-fee percentages where the
+#: flagship stayed general. For short, heavily-constrained copy, thinking budget is not the
+#: binding constraint; the brand brief is.
+
+#: Writing and analysis: Grok 4.3, USD 1.25 / 1M input and USD 2.50 / 1M output, 1M context.
+#: Reasoning is kept on this tier because `comparison_page`, `launch_kit` and `write_report` ask
+#: for 800+ words or a numeric judgement, where it earns its keep. Set `XAI_MODEL=grok-4.7` if
+#: long-form quality ever disappoints and the 15x is worth it on that day.
+MODEL_SMART = os.getenv("XAI_MODEL", "grok-4.3")
+
+#: Scoring, classification and nudges, where judgement is not the product: a non-reasoning model,
+#: so no reasoning tokens are billed at all. A dated snapshot rather than an alias, deliberately
+#: -- a silent upgrade to a reasoning variant would restore the 33x without anyone choosing it.
+MODEL_FAST = os.getenv("XAI_MODEL_FAST", "grok-4.20-0309-non-reasoning")
+
+#: Both defaults are reasoning models, and a reasoning model can think for minutes on a long
+#: prompt. The SDK's default timeout is shorter than that, so a slow `launch_kit` call would
+#: surface as a client-side timeout rather than as a result. xAI's own examples set 3600.
+LLM_TIMEOUT_SECONDS = float(os.getenv("XAI_TIMEOUT_SECONDS", "900"))
+
+#: xAI's OpenAI-compatible base URL. Overridable only so a test or a proxy can redirect it.
+XAI_BASE_URL = os.getenv("XAI_BASE_URL", "https://api.x.ai/v1")
+
 
 def _brand_brief() -> str:
     f = json.loads((Path(__file__).parent / "data" / "product_facts.json").read_text())
@@ -42,20 +105,61 @@ _client = None
 
 
 def client():
+    """The xAI client, built once.
+
+    The key is passed explicitly rather than left to the SDK. `OpenAI()` would otherwise read
+    `OPENAI_API_KEY`, and picking up an unrelated key from the environment and sending this
+    application's prompts to a different vendor is a failure worth one line of code to prevent.
+    """
     global _client
     if _client is None:
-        _client = Anthropic()  # reads ANTHROPIC_API_KEY
+        key = os.getenv("XAI_API_KEY", "").strip()
+        if not key:
+            # Named in full, because the one thing an operator needs here is the variable to set.
+            raise RuntimeError(
+                "XAI_API_KEY is empty, so no model call can be made. Set it from "
+                "console.x.ai -> API Keys. Every drafting, scoring and report feature depends "
+                "on it; nothing else in the application is affected.")
+        _client = OpenAI(api_key=key, base_url=XAI_BASE_URL, timeout=LLM_TIMEOUT_SECONDS)
     return _client
 
 
+def _text_of(response) -> str:
+    """The visible text of a Responses API result.
+
+    `output_text` is the SDK's documented accessor and already excludes reasoning items, which is
+    what we want: the encrypted thinking of a reasoning model is not content. The fallback walks
+    `output` by hand for SDK versions that do not synthesise the property, and is the same shape
+    as the content-block walking this replaced when the client was Anthropic's.
+    """
+    text = getattr(response, "output_text", None)
+    if text:
+        return text.strip()
+    parts: list[str] = []
+    for item in getattr(response, "output", None) or []:
+        if getattr(item, "type", "") != "message":
+            continue  # reasoning, tool calls: not content
+        for block in getattr(item, "content", None) or []:
+            if getattr(block, "type", "") == "output_text":
+                parts.append(getattr(block, "text", "") or "")
+    return "".join(parts).strip()
+
+
 def complete(prompt: str, *, fast: bool = False, max_tokens: int = 1200, system_extra: str = "") -> str:
-    msg = client().messages.create(
+    response = client().responses.create(
         model=MODEL_FAST if fast else MODEL_SMART,
-        max_tokens=max_tokens,
-        system=BRAND_BRIEF + ("\n" + system_extra if system_extra else ""),
-        messages=[{"role": "user", "content": prompt}],
+        # The brand brief is the system prompt. `instructions` is the Responses API's field for
+        # it, and keeping it there rather than as a leading input message means it cannot be
+        # mistaken for something the user asked for.
+        instructions=BRAND_BRIEF + ("\n" + system_extra if system_extra else ""),
+        input=prompt,
+        # Caps visible output only -- reasoning tokens are billed but not counted here, which is
+        # why the callers' existing budgets carry over unchanged. Left unset it would default to
+        # 128,000.
+        max_output_tokens=max_tokens,
+        store=False,  # see the module docstring: none of this may sit in a 30-day window
     )
-    return "".join(b.text for b in msg.content if getattr(b, "type", "") == "text").strip()
+    return _text_of(response)
 
 
 def complete_json(prompt: str, **kw) -> dict:

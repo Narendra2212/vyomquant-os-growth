@@ -188,10 +188,21 @@ CREATE TABLE IF NOT EXISTS social_platform_targets (
   updated_at     TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
--- One target per platform per item. This is the duplicate-publication guard at the data layer:
--- whatever a retry or a double-submitted form does, there is one row per destination to publish.
-CREATE UNIQUE INDEX IF NOT EXISTS uq_social_targets_platform
-  ON social_platform_targets (item_id, platform);
+-- One target per destination per item: the duplicate-publication guard at the data layer, so
+-- whatever a retry or a double-submitted form does, there is one row per place to publish.
+--
+-- The index that enforces it lives in 023, not here, and is
+-- UNIQUE (item_id, platform, COALESCE(destination_id, 0)).
+--
+-- It moved because this file's version was UNIQUE (item_id, platform), which made the unit of
+-- destination the *platform* and allowed one item exactly one Telegram channel, one subreddit and
+-- one Discord channel. 023 adds `social_destinations` and lets one item reach many places on one
+-- platform, which is what a campaign to four Telegram channels or three subreddits actually is.
+--
+-- The line that used to create `uq_social_targets_platform` is deliberately gone rather than
+-- commented out and left runnable. migrate.py re-executes every file in this directory on every
+-- startup; once a second destination exists for one item and platform, recreating that index
+-- would raise on a duplicate key and take the application down at boot.
 CREATE INDEX IF NOT EXISTS idx_social_targets_item ON social_platform_targets (item_id);
 CREATE INDEX IF NOT EXISTS idx_social_targets_queue
   ON social_platform_targets (org_id, status, scheduled_at)

@@ -232,9 +232,9 @@ suite.
     - **Validates: Requirements 6.1, 6.2, 6.5, 6.8, 6.9, 6.10**
     - _Requirements: R6.1, R6.2, R6.5, R6.8, R6.9, R6.10_
 
-- [ ] 4. Implement the chat read layer
+- [x] 4. Implement the chat read layer
 
-  - [~] 4.1 Implement `membership`, `get_group`, `require_group`, `list_groups` and `oversight_groups`
+  - [x] 4.1 Implement `membership`, `get_group`, `require_group`, `list_groups` and `oversight_groups`
     - `membership(group_id, user_id, org_id)` resolves the group, this user's membership and this
       user's capabilities in **one** statement, with a `LEFT JOIN` rather than an inner one so a
       non-member still resolves the group — which is what lets a Platform_Owner oversight read be told
@@ -249,7 +249,7 @@ suite.
       raises nothing and silently binds the wrong value; this exact bug shipped in `tasks.list_tasks`
     - _Requirements: R1.9, R1.10, R4.1, R14.1, R14.4, R3.18, R14.3_
 
-  - [~] 4.2 Implement the message, thread, pin and read-position reads
+  - [x] 4.2 Implement the message, thread, pin and read-position reads
     - `messages_page` (100 per page, `id < %s ORDER BY id DESC`, R5.7 ordering restored for render),
       `messages_since` (the poll batch, at most 200, `id > %s ORDER BY m.id`), `thread`,
       `thread_counts`, `pins`, `member_list`, `read_positions`, `reader_counts`, `unread_counts`,
@@ -262,7 +262,7 @@ suite.
       receipts cannot disagree
     - _Requirements: R5.7, R5.8, R9.3, R9.4, R9.11, R2.10, R11.3, R11.4, R11.6, R11.7, R11.9, R4.3, R10.3, R10.8, R14.4_
 
-  - [~] 4.3 Create `tests/test_chat.py` and `tests/chat_strategies.py`, with the read tests
+  - [x] 4.3 Create `tests/test_chat.py` and `tests/chat_strategies.py`, with the read tests
     - Copy the fixture shape from `tests/test_tasks.py` verbatim rather than inventing a second idiom:
       a session-scoped autouse `migrated` fixture calling `migrate.run()`; an autouse `clean` fixture
       truncating the ten chat tables plus `notifications`, `notification_preferences`, `jobs`,
@@ -290,9 +290,9 @@ suite.
     - **Validates: Requirements 6.6, 7.1, 7.6, 7.7, 13.3, 16.7**
     - _Requirements: R6.6, R7.1, R7.6, R7.7, R13.3, R16.7_
 
-- [ ] 5. Implement the chat group writes
+- [x] 5. Implement the chat group writes
 
-  - [~] 5.1 Implement `create_group`, `update_group_settings` and the membership writes
+  - [x] 5.1 Implement `create_group`, `update_group_settings` and the membership writes
     - `create_group` enforces the 1-to-80-character trimmed name, the 500-character description and the
       `editor` rank floor, and writes the group, the owner membership, the four owner capability rows
       and the audit row in one `db.tx()`
@@ -305,7 +305,7 @@ suite.
       passes twice under concurrency, and never as a 500
     - _Requirements: R1.1, R1.2, R1.3, R1.4, R1.5, R1.6, R1.7, R1.8, R2.1, R2.2, R2.3, R2.4, R2.5, R2.6, R2.7, R2.8, R2.9, R16.10, R29.14_
 
-  - [~] 5.2 Implement the role, capability, ownership and status writes
+  - [x] 5.2 Implement the role, capability, ownership and status writes
     - `appoint_administrator`, `set_capabilities` (replacing the recorded subset with exactly the
       submitted one, and demoting to `member` when the subset is emptied), `transfer_ownership`,
       `reassign_owner`, `set_group_status`, `restore_group`, `record_oversight_read`
@@ -344,9 +344,9 @@ suite.
       that refuses *after* writing is what this catches
     - _Requirements: R1.2, R1.4, R2.6, R2.7, R3.7, R3.8, R3.11, R3.16, R4.3, R16.1, R16.2_
 
-- [ ] 6. Implement messages, attachments and interactions
+- [x] 6. Implement messages, attachments and interactions
 
-  - [~] 6.1 Implement `post_message` with attachments and reply references
+  - [x] 6.1 Implement `post_message` with attachments and reply references
     - The first statement of the transaction is
       `SELECT id FROM chat_groups WHERE id = %s AND org_id = %s FOR UPDATE`. This is what makes the id
       cursor sound: `BIGSERIAL` allocates before commit, so without serialising inserts per group two
@@ -364,7 +364,7 @@ suite.
       find — is real and bounded by R15.3's ten uploads per ten minutes
     - _Requirements: R5.1, R5.2, R5.3, R5.4, R5.5, R8.1, R8.2, R8.3, R8.4, R8.5, R8.6, R9.1, R9.2, R14.10, R29.9, R29.14_
 
-  - [~] 6.2 Implement `edit_message`, `delete_message` and `moderate_message`
+  - [x] 6.2 Implement `edit_message`, `delete_message` and `moderate_message`
     - `edit_message` appends a `chat_message_revisions` row holding the previous body, the editor and
       the timestamp, and stamps `edited_at`
     - `delete_message` sets `deleted_at`/`deleted_by` and empties `body` in the same statement:
@@ -375,7 +375,7 @@ suite.
       bypass it
     - _Requirements: R6.1, R6.2, R6.3, R6.4, R6.5, R6.6, R6.7, R7.1, R7.2, R7.3, R7.4, R7.5, R7.6, R7.7, R16.11, R29.14_
 
-  - [~] 6.3 Implement `toggle_reaction`, `set_pin` and `advance_read_position`
+  - [x] 6.3 Implement `toggle_reaction`, `set_pin` and `advance_read_position`
     - `toggle_reaction` is a DELETE-or-INSERT against the `(message_id, user_id, reaction_key)` primary
       key, so two simultaneous taps cannot leave two rows; a key outside the six is a 400 naming the
       accepted values

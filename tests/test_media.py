@@ -133,15 +133,21 @@ class TestPlannerBasics:
         assert plans[0].status == "skipped"
         assert "video" in plans[0].note and "image" in plans[0].note
 
-    def test_a_document_is_planned_only_for_telegram(self):
+    def test_a_document_is_planned_for_the_platforms_that_take_a_file(self):
+        """Telegram and Discord both send an arbitrary file as an attachment, unaltered.
+
+        Renamed from "only for telegram" when the Discord provider landed. The old name described
+        the platform list of the day rather than the rule, so it read as a failure the moment a
+        second platform could do the same thing.
+        """
         plans = decisions(asset(kind="document", duration=None))
         planned = {p.platform for p in plans if p.status == "planned"}
-        assert planned == {"telegram"}
+        assert planned == {"telegram", "discord"}
 
     def test_an_image_is_planned_for_the_platforms_that_take_images(self):
         plans = decisions(asset(kind="image", duration=None, width=1080, height=1080))
         planned = {p.platform for p in plans if p.status == "planned"}
-        assert planned == {"instagram", "x", "reddit", "telegram"}
+        assert planned == {"instagram", "x", "reddit", "telegram", "discord"}
 
 
 class TestDurationCaps:

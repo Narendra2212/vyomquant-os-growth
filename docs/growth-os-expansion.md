@@ -23,7 +23,7 @@ works on the strength of a written API client.
 | Audit | `auth.audit(action, target, detail)` → `audit_log`, surfaced at `/admin/activity` |
 | Navigation | Generated, not hardcoded: `nav.FIRST_PARTY` (first-party pages) + `registry.REGISTRY` (external products) |
 | Scheduling | **n8n only**, external. `main.py`: "n8n schedules and triggers; this service holds the logic" |
-| AI | Anthropic API via `llm.py` |
+| AI | xAI Grok API via `llm.py` (OpenAI-compatible endpoint, Responses API) |
 | Deployment | One AWS Lightsail instance, `ap-south-1`, **2 GB RAM / 2 vCPU**, `docker-compose.lean.yml`, ~USD 12/month |
 | Tests | pytest + hypothesis, 32 files, **requires a live PostgreSQL**, full run ≈ 27 minutes |
 

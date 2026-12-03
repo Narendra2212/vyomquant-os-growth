@@ -132,7 +132,7 @@ services:
       GROWTH_API_KEY: ${GROWTH_API_KEY}
       # Listed one by one rather than env_file: .env on purpose. Expression access to env is
       # enabled above, so any workflow can read this whole environment; handing it the full
-      # .env would also hand over ANTHROPIC_API_KEY, POSTGRES_PASSWORD and ADMIN_PASSWORD.
+      # .env would also hand over XAI_API_KEY, POSTGRES_PASSWORD and ADMIN_PASSWORD.
       # n8n gets only the variables its own workflows reference.
       GROWTH_PUBLIC_URL: ${GROWTH_PUBLIC_URL}
       TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN}

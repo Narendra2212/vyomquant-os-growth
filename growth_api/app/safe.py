@@ -193,7 +193,7 @@ def safe_http_exception(
 #: Growth OS itself and are just as damaging in a log line, so R8.4 covers them too. Kept as a
 #: literal list because there is no registry to enumerate them: they predate it.
 FIRST_PARTY_SECRET_ENVS: tuple[str, ...] = (
-    "ANTHROPIC_API_KEY",
+    "XAI_API_KEY",
     "SMTP_PASSWORD",
     "GROWTH_SECRET",
     "GROWTH_API_KEY",
@@ -214,6 +214,26 @@ FIRST_PARTY_SECRET_ENVS: tuple[str, ...] = (
     # would have _secret_values() scrub it out of every log line that mentions it.
     "VIZARDAI_API_KEY",
     "ADOBE_EXPRESS_CLIENT_SECRET",
+    # Native social publishing. `SOCIAL_SECRET_KEY` is the Fernet key for credentials stored at
+    # rest, so it is the one value here that would unlock all the others; the rest are the
+    # per-platform credentials themselves. Client *ids* are deliberately absent on the same
+    # reasoning as the Adobe client id: they identify an application rather than authenticate
+    # it, and declaring one as a secret would have `_secret_values()` scrub it out of every log
+    # line that mentions it.
+    #
+    # NOTE ON PROVENANCE: these entries were restored from compiled bytecode after a mistaken
+    # `git checkout` in a shared working tree discarded the uncommitted edit that added them.
+    # The names are exact; the original explanatory comments were lost with the file and this
+    # paragraph stands in for them. Whoever owns the social publishing feature should replace
+    # this note with the real rationale.
+    "SOCIAL_SECRET_KEY",
+    "SOCIAL_SECRET_KEY_PREVIOUS",
+    "REDDIT_CLIENT_SECRET",
+    "REDDIT_REFRESH_TOKEN",
+    "X_CLIENT_SECRET",
+    "X_REFRESH_TOKEN",
+    "DISCORD_BOT_TOKEN",
+    "DISCORD_CLIENT_SECRET",
     # Not secrets. Declared anyway because _secret_values() skips any value shorter than
     # _MIN_REDACTABLE = 6, and their real values ("INR", "20") are three and two characters, so
     # neither is redactable at its real value. Membership only bites if a deployment sets

@@ -239,7 +239,7 @@ try {
         Write-Ok "Config written ($($config.Count) values)"
     }
     $missing = @()
-    foreach ($k in 'ANTHROPIC_API_KEY', 'SMTP_HOST', 'SMTP_USER', 'SMTP_PASSWORD', 'SMTP_FROM') {
+    foreach ($k in 'XAI_API_KEY', 'SMTP_HOST', 'SMTP_USER', 'SMTP_PASSWORD', 'SMTP_FROM') {
         if (-not (Invoke-Aws @('ssm', 'get-parameter', '--name', "$SsmPath/$k", '--query', 'Parameter.Name') -AllowFail -Text)) { $missing += $k }
     }
     if ($missing) { Write-Note "Not set yet: $($missing -join ', '). Run .\infra\powershell\Set-GrowthSecrets.ps1 (deploy continues; those features stay off)." }

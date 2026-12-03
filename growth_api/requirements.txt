@@ -1,7 +1,21 @@
 fastapi==0.115.*
 uvicorn[standard]==0.32.*
 psycopg[binary]==3.2.*
-anthropic>=0.40
+# xAI Grok, through its OpenAI-compatible endpoint. `llm.py` points this client at
+# https://api.x.ai/v1; no OpenAI service is called and no OPENAI_API_KEY is read.
+openai>=1.60
 python-multipart==0.0.*
 pydantic>=2.7
 sentry-sdk==2.*
+# Authenticated-at-rest storage for social platform credentials: Fernet, via app/crypto.py.
+#
+# In the API image rather than worker-only, which is where it used to be declared. The reason is
+# the request path: a Discord webhook URL is encrypted when an operator submits the connect form
+# and decrypted when a publish runs, and both of those happen in this process. A worker-only
+# dependency would make /admin/social refuse to store a credential on the host that serves the
+# form.
+#
+# One compiled wheel, a few megabytes, on a 2 GB host that also runs PostgreSQL, n8n and Caddy.
+# Worth it: the alternative is credentials in plaintext columns, and `crypto.py` refuses to store
+# them at all rather than degrade to that.
+cryptography>=43.0
