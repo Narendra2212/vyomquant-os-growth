@@ -654,7 +654,17 @@ class TestMigration:
         names = sorted(p.name for p in sql_dir.glob("*.sql"))
         assert names[:4] == ["001_schema.sql", "002_affiliates_referrals_launch.sql",
                              "003_content_studio.sql", "004_users_sessions_audit.sql"]
-        assert names[-1] == "019_creative_production.sql"
+        # Deliberately not `names[-1] == "019..."`. The first version asserted that and it
+        # failed as soon as the next feature added 020 -- which is the thing this test exists to
+        # encourage. Pinning the tail turns "additive changes are welcome" into "no further
+        # migrations allowed", and the failure arrives on a correct change.
+        assert "019_creative_production.sql" in names
+        # Unique numbers earn an assertion instead: two people adding a migration at the same
+        # time both reach for the next integer, and two files sharing a prefix would apply in an
+        # order decided by the rest of the filename.
+        numbers = [n.split("_", 1)[0] for n in names]
+        duplicates = sorted({n for n in numbers if numbers.count(n) > 1})
+        assert duplicates == [], f"two migrations share a number: {duplicates}"
 
     def test_the_new_migration_declares_itself_idempotent(self):
         from pathlib import Path

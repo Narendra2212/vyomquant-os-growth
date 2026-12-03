@@ -355,9 +355,14 @@ def store_upload(upload: UploadFile, *, org_id: int, uploader_id: int,
     stored = storage.save_stream(upload.file, org_id=org_id, kind="media",
                                  filename=upload.filename or "upload")
     kind = _kind_of(stored.mime)
-    asset = one("""INSERT INTO media_assets (org_id, kind, origin, filename, mime, bytes,
-                                             sha256, storage_key, uploaded_by)
-                   VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *""",
+    # `provider` is stamped here rather than left to the column default, because the library's
+    # provenance filter reads it and a NULL is invisible to every value of that filter. An asset
+    # a person chose and uploaded has a provider -- the person -- and `upload` is the name this
+    # module's own `PROVIDERS` tuple gives it. Leaving it NULL meant "Uploaded" matched nothing,
+    # which is the worst kind of filter: one that returns an empty list rather than an error.
+    asset = one("""INSERT INTO media_assets (org_id, kind, origin, provider, filename, mime,
+                                             bytes, sha256, storage_key, uploaded_by)
+                   VALUES (%s,%s,%s,'upload',%s,%s,%s,%s,%s,%s) RETURNING *""",
                 (org_id, kind, origin, stored.filename, stored.mime, stored.bytes,
                  stored.sha256, stored.key, uploader_id))
     jobs.enqueue("media_probe", {"asset_id": asset["id"]}, org_id=org_id,

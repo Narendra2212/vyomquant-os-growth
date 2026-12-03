@@ -121,8 +121,18 @@ def policy(org_id: int) -> Policy:
 
 def create_item(*, org_id: int, creator, title: str, body: str, platforms,
                 asset_id: int | None = None, video_project_id: int | None = None,
-                draft_id: int | None = None) -> dict:
+                draft_id: int | None = None, note: str = "") -> dict:
     """Create a reviewable item with one target per destination.
+
+    `note` lets the calling feature add provenance to the system approval row -- for example
+    that a draft was assembled from a clipping provider's transcript and is unedited. It exists
+    so a feature can say that *without* writing `social_approvals` itself: this module is the
+    only writer of the approval trail, and a module that could insert a row there could insert
+    one that says `approved`. `test_no_creative_module_writes_a_publishing_target` enforces
+    that, and this parameter is how a caller contributes to the trail without crossing it.
+
+    The note reaches reviewers and never the audience: it goes on the approval row, not into
+    `body`, which is what publishes.
 
     The compliance gate runs here, at creation, so a blocking finding is visible before anyone
     spends time editing per-platform copy. It runs again at approval, because the body can be
@@ -160,10 +170,11 @@ def create_item(*, org_id: int, creator, title: str, body: str, platforms,
                      VALUES (%s,%s,%s,'processing',%s,%s,'internal')
                      ON CONFLICT (item_id, platform) DO NOTHING""",
                (org_id, item["id"], platform, item["title"][:300], text))
+        created = f"Item created for {len(wanted)} destination(s)."
         tq(c, """INSERT INTO social_approvals (org_id, item_id, decision, mode, actor_id, note)
                  VALUES (%s,%s,'submitted','system',%s,%s)""",
            (org_id, item["id"], creator["id"],
-            f"Item created for {len(wanted)} destination(s)."))
+            f"{created} {note.strip()}".strip()[:1000]))
 
     audit("publish_item_created", f"item #{item['id']}",
           f"{title.strip()[:80]} -> {', '.join(wanted)}")

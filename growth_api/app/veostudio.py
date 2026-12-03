@@ -703,11 +703,15 @@ def _store_scene(scene: dict, operation: veo.Operation) -> dict:
             local, org_id=scene["org_id"], kind="video",
             filename=f"veo-pack{scene['scene_pack_id']}-scene{scene['scene_index']:02d}.mp4")
 
+    # `provider = 'veo'` is what makes a generated scene identifiable in the media library after
+    # the fact. It matters more here than for any other provider: Veo footage is the only kind
+    # that is both expensive and synthetic, so "which of these clips did a model invent, and
+    # what did that cost" is a question the library has to be able to answer.
     asset = one(
-        """INSERT INTO media_assets (org_id, kind, origin, filename, mime, bytes, sha256,
-                                     storage_key, width, height, duration_s, video_codec,
-                                     audio_codec, probe, uploaded_by)
-           VALUES (%s,'video','generated',%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+        """INSERT INTO media_assets (org_id, kind, origin, provider, filename, mime, bytes,
+                                     sha256, storage_key, width, height, duration_s,
+                                     video_codec, audio_codec, probe, uploaded_by)
+           VALUES (%s,'video','generated','veo',%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
            RETURNING *""",
         (scene["org_id"], stored.filename, stored.mime, stored.bytes, stored.sha256,
          stored.key, probe.get("width"), probe.get("height"), probe.get("duration_s"),

@@ -21,7 +21,7 @@ from pydantic import BaseModel
 
 from . import (affiliates, compliance, creative, dashboard, ingest, integrations, jobs, launch,
                llm, linking, mailer, media, notify, obsdevice, portal, products, publishing,
-               readiness, referrals, saaslink, studio, tasks, team, veostudio)
+               readiness, referrals, saaslink, studio, tasks, team, veostudio, videostudio)
 from .auth import audit, bootstrap_owner, current_user
 from .ui import admin_page
 from .common import (APP_URL, AUTO_APPROVE_ACTIVATION, DAILY_SEND_CAP, EVENT_SECRET,
@@ -139,6 +139,11 @@ app.include_router(veostudio.router)
 # boundary visible in the router list is worth one more line here.
 app.include_router(creative.router)
 app.include_router(obsdevice.router)
+# The FFmpeg pipeline's operator surface. `video.py` holds the stages and stays free of HTML, the
+# same split `veo.py`/`veostudio.py` already uses. Until this router existed `video.create_project`
+# had no callers, so a `video_projects` row -- which is what every campaign dropdown in the
+# creative studio selects from -- could only be made by hand in SQL.
+app.include_router(videostudio.router)
 
 JOIN_URL = f"{affiliates.PUBLIC_URL}/join"
 

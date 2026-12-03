@@ -1151,11 +1151,15 @@ def _store_asset(project: Project, path: Path, *, kind: str, filename: str) -> d
     """
     stored = storage.save_path(path, org_id=project.org_id, kind=kind, filename=filename)
     probe = probe_media(path) if kind in ("video", "audio") else {}
+    # `provider = 'render'` covers everything this function stores: the landscape cut, the
+    # vertical cut and the thumbnail are all FFmpeg output from this pipeline. Without it the
+    # library's "FFmpeg render" filter matched nothing, so the one provider whose cost is pure
+    # compute was also the one nobody could find.
     return one(
-        """INSERT INTO media_assets (org_id, kind, origin, filename, mime, bytes, sha256,
-                                     storage_key, width, height, duration_s, video_codec,
-                                     audio_codec, probe)
-           VALUES (%s, %s, 'generated', %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+        """INSERT INTO media_assets (org_id, kind, origin, provider, filename, mime, bytes,
+                                     sha256, storage_key, width, height, duration_s,
+                                     video_codec, audio_codec, probe)
+           VALUES (%s, %s, 'generated', 'render', %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
            RETURNING *""",
         (project.org_id, kind, stored.filename, stored.mime, stored.bytes, stored.sha256,
          stored.key, probe.get("width"), probe.get("height"), probe.get("duration_s"),

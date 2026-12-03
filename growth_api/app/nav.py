@@ -77,6 +77,7 @@ FIRST_PARTY: tuple[PageEntry, ...] = (
     # footage the library then holds, so that is where an operator looks for it. Nothing a role
     # already saw moves relative to anything else, which is what test_prop_nav_regression
     # asserts.
+    PageEntry("video", "/admin/video", "Video pipeline", "viewer", "Content", 11),
     PageEntry("veo", "/admin/veo", "Veo video studio", "viewer", "Content", 12),
     # Creative Production Studio: OBS recording, Vizard clipping, Adobe Express design, and the
     # creative cost trail. 'viewer' for the same reason the Veo studio is -- provider status and

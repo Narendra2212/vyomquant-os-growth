@@ -85,7 +85,8 @@ from pathlib import Path
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, StreamingResponse
 
-from . import adobe_express, jobs, media, obsdevice, storage, veo, video, vizard
+from . import (adobe_express, jobs, media, obsdevice, publishing, storage, veo, video,
+               vizard)
 from .auth import audit, current_user
 from .common import require_admin, require_editor, require_key, require_viewer
 from .db import one, q
@@ -392,8 +393,13 @@ def month_to_date_estimate(org_id: int, provider: str, campaign_id: int | None =
     if campaign_id is not None:
         predicates.append("campaign_id = %s")
         params.append(campaign_id)
+    # `creative_usage_all` rather than `creative_provider_usage`: the view adds Veo spend, which
+    # lives in `veo_usage_events` because a Veo charge is a scene attempt measured in
+    # video-seconds. Reading the bare table here meant a Veo budget could never be reached, so
+    # setting one did nothing -- the ceiling was real and the spend it compared against was
+    # always zero. Writes still go to the table; only the arithmetic reads the view.
     row = one(f"""SELECT coalesce(sum(estimated_cost), 0) AS total
-                    FROM creative_provider_usage WHERE {' AND '.join(predicates)}""",
+                    FROM creative_usage_all WHERE {' AND '.join(predicates)}""",
               tuple(params))
     return float((row or {}).get("total") or 0)
 
@@ -1254,6 +1260,158 @@ def sweep_route():
 # feeding the FFmpeg stage
 # ---------------------------------------------------------------------------------------------
 
+# ---------------- a clip becomes a reviewable draft ----------------
+#
+# WHY THIS IS THE STEP THAT WAS MISSING.
+#
+# `vizard_fetch` stored clips as media assets and stopped. The clips sat in the library and
+# nothing carried them towards an audience, so the chain ended one step short of the thing it
+# exists for. This module even named the destination in a docstring -- `publishing.create_item`
+# -- and never called it.
+#
+# THE COPY IS FREE, AND THAT IS A DELIBERATE CHOICE RATHER THAN A LIMITATION.
+#
+# Vizard already returns a headline and a transcript for every clip, paid for by the clipping
+# submission that produced it. Asking a language model to rewrite them would spend credit per
+# clip to restate text this system already has, on a draft a human is about to edit anyway.
+# So the draft is assembled from the provider's own words: the headline as the opening line,
+# the transcript as the body. No model call, no tokens, no per-clip cost.
+#
+# WHAT THAT MEANS FOR WHOEVER REVIEWS IT. The result is raw material, not finished copy -- a
+# transcript is speech, and speech reads badly as a caption. That is acceptable precisely
+# because of where it lands: `publishing.create_item` creates the item as `preparing`, and there
+# is no code path from `preparing` to `published` that does not pass a person. The draft is a
+# head start on editing, and the UI says so rather than implying the text is ready.
+#
+# THE COMPLIANCE GATE IS NOT BYPASSED. `create_item` runs `compliance.check()` over the body at
+# creation and the approval step runs it again. Clip text is model-generated from a recording,
+# which is exactly the material most likely to contain an unqualified performance claim, so it
+# goes through the same fence as everything else.
+
+#: How much transcript goes into the shared draft body. Generous, because `create_item` trims
+#: per destination from `media.PLATFORM_SPECS` and a reviewer can cut but cannot invent: a body
+#: that arrived pre-truncated to X's 280 characters would be useless for a Reddit post.
+DRAFT_BODY_BUDGET = 1800
+
+#: Destinations offered by default for a clip's shape. A 9:16 cut belongs on the vertical
+#: surfaces and a 16:9 cut does not; offering every platform for every shape would make the
+#: common case a chore and the wrong case easy.
+DRAFT_DEFAULT_PLATFORMS: dict[str, tuple[str, ...]] = {
+    "9:16": ("instagram", "youtube"),
+    "1:1": ("instagram", "x"),
+    "4:5": ("instagram",),
+    "16:9": ("youtube", "x"),
+}
+
+
+def _sentence_trim(text: str, limit: int) -> str:
+    """Trim to `limit` at a sentence boundary where there is one, otherwise at a word boundary.
+
+    Mid-sentence truncation is what makes machine-assembled copy obviously machine-assembled,
+    and a trailing half-sentence reads as a bug rather than as an editing task. Falling back to
+    a word boundary matters for a transcript with no punctuation at all, which is common.
+    """
+    flat = " ".join((text or "").split())
+    if len(flat) <= limit:
+        return flat
+    window = flat[:limit]
+    for mark in (". ", "! ", "? "):
+        cut = window.rfind(mark)
+        if cut >= limit // 2:
+            return window[:cut + 1].strip()
+    cut = window.rfind(" ")
+    return (window[:cut] if cut >= limit // 2 else window).strip()
+
+
+def draft_copy_from_clip(clip: dict, project: dict | None = None) -> tuple[str, str]:
+    """A title and body for a clip's draft, from the provider's own text. No model call.
+
+    Returns `(title, body)`. The title is Vizard's headline, which is written as a hook and is
+    the closest thing to finished copy in the payload. The body opens with that same headline
+    and continues into the transcript, because a caption that repeats the hook reads better
+    than one that starts mid-thought.
+    """
+    captions = clip.get("captions_metadata") or {}
+    headline = str(captions.get("title") or clip.get("title") or "").strip()
+    transcript = str(captions.get("transcript") or "").strip()
+    source = (project or {}).get("source_filename") or ""
+    title = headline or (f"{source} clip {clip.get('external_clip_id')}".strip()
+                         or f"Clip {clip.get('id')}")
+    parts = [p for p in (headline, _sentence_trim(transcript, DRAFT_BODY_BUDGET)) if p]
+    return title[:300], "\n\n".join(parts)
+
+
+def draft_platforms_for(clip: dict) -> tuple[str, ...]:
+    """The destinations to pre-select for this clip, filtered to ones this build knows."""
+    wanted = DRAFT_DEFAULT_PLATFORMS.get(clip.get("aspect_ratio") or "", ("youtube",))
+    return tuple(p for p in wanted if p in media.PLATFORM_SPECS)
+
+
+def draft_from_clip(clip_id: int, org_id: int, *, platforms, actor) -> dict:
+    """Turn one stored clip into a reviewable draft, at most once.
+
+    Refuses rather than duplicating when the clip already has a draft. The duplicate guard is
+    `uq_vizard_clips_content_item` in the database as well as the check here, because this is
+    reached from a button: two clicks arriving together would both pass a read-then-write check
+    and the second insert is what the unique index refuses. Two drafts of one clip could be
+    separately approved and separately published, which is how one clip becomes two posts.
+    """
+    # `source_filename` comes from the source asset rather than from `vizard_projects`, which
+    # holds `source_media_asset_id` and no filename. It is only a fallback for the draft title
+    # when the provider returned no headline, so the join is LEFT: a submission whose source row
+    # was deleted must still be draftable from its clips, which were paid for.
+    clip = one("""SELECT k.*, s.filename AS source_filename, p.campaign_id,
+                         p.id AS project_id
+                    FROM vizard_clips k
+                    JOIN vizard_projects p ON p.id = k.vizard_project_id
+                    LEFT JOIN media_assets s ON s.id = p.source_media_asset_id
+                   WHERE k.id = %s AND k.org_id = %s""", (clip_id, org_id))
+    if clip is None:
+        raise HTTPException(404, "No such clip.")
+    if clip["status"] != "stored" or not clip["media_asset_id"]:
+        raise HTTPException(
+            400, "This clip is not stored yet, so there is nothing to attach to a draft. A clip "
+                 "becomes storable when the retrieval job has downloaded it.")
+    if clip["content_item_id"]:
+        raise HTTPException(
+            400, f"This clip already has draft #{clip['content_item_id']}. Edit that draft "
+                 f"rather than creating a second one, or delete it to start again.")
+
+    title, body = draft_copy_from_clip(clip, clip)
+    # `asset_id` only, never also `video_project_id`. `social_content_items_one_source` permits
+    # at most one of asset / video project / draft, and it is right to: the item's source is the
+    # thing that publishes, and this item publishes the clip. Passing the campaign as well was
+    # the first attempt and the constraint refused it, which is the constraint doing its job.
+    #
+    # Campaign attribution is not lost by this. It is reachable by join -- the clip knows its
+    # Vizard project and that project knows its campaign -- and a join to the truth beats a
+    # second copy of it on a row where it would also have broken an invariant.
+    # The provenance goes on the approval trail rather than in the body, because the reviewer
+    # needs to know the copy is unedited provider text and the *audience* must not be told how
+    # the post was assembled. The body is what publishes; this note is not.
+    #
+    # Passed to `create_item` rather than inserted here, and that is not a style choice:
+    # `publishing` is the only writer of `social_approvals`, because a module that could insert
+    # a row there could insert one saying `approved`. The first version of this function wrote
+    # the row directly and `test_no_creative_module_writes_a_publishing_target` caught it.
+    item = publishing.create_item(
+        org_id=org_id, creator=actor, title=title, body=body,
+        platforms=list(platforms), asset_id=clip["media_asset_id"],
+        note=(f"Drafted from Vizard clip {clip['external_clip_id']} using the provider's own "
+              f"headline and transcript. No language model was used, so this copy is unedited "
+              f"source text and needs an editor before approval."))
+
+    updated = q("""UPDATE vizard_clips SET content_item_id = %s
+                    WHERE id = %s AND content_item_id IS NULL""", (item["id"], clip_id))
+    # `user=actor` explicitly rather than letting `audit` read the request contextvar. This
+    # function already receives the actor, and depending on the contextvar instead would record
+    # a NULL user whenever it is called from anywhere but a request -- a job, a shell, a test.
+    # An audit row with no actor is the one shape an audit trail must not have.
+    audit("creative.clip.drafted", str(clip_id),
+          f"item #{item['id']} for {','.join(platforms)}", user=actor)
+    return {"item_id": item["id"], "clip_id": clip_id, "claimed": bool(updated)}
+
+
 def ready_clips_for_project(project_id: int) -> list[dict]:
     """Every stored creative clip for one campaign, in composition order.
 
@@ -1436,7 +1594,7 @@ def creative_overview(user=Depends(require_viewer), msg: str = "", error: str = 
 
     month = q("""SELECT provider, coalesce(sum(estimated_cost), 0) AS est,
                         count(*) FILTER (WHERE estimated_cost IS NULL) AS unpriced
-                   FROM creative_provider_usage
+                   FROM creative_usage_all
                   WHERE org_id = %s AND created_at >= date_trunc('month', now())
                   GROUP BY provider ORDER BY provider""", (org_id,))
 
@@ -1777,6 +1935,45 @@ async def vizard_prepare_route(request: Request):
                             status_code=303)
 
 
+def _clip_row(clip: dict, project_id: int) -> str:
+    """One clip, with its asset links and its route to an audience.
+
+    A function rather than more of the listing's f-string: the draft action is a form with a
+    set of checkboxes, and nesting that inside a comprehension is how a table renderer becomes
+    unreadable.
+    """
+    if clip["media_asset_id"]:
+        asset = (f'<a href="/admin/media/{clip["media_asset_id"]}">asset</a> &middot; '
+                 f'<a href="/admin/media/{clip["media_asset_id"]}/download">download</a>')
+    else:
+        asset = '<span class=muted>-</span>'
+
+    if clip.get("content_item_id"):
+        action = (f'<a href="/admin/publishing/{clip["content_item_id"]}">'
+                  f'draft #{clip["content_item_id"]}</a>')
+    elif clip["status"] == "stored" and clip["media_asset_id"]:
+        preselected = draft_platforms_for(clip)
+        boxes = "".join(
+            f'<label class=inline><input type=checkbox name=platform value="{esc(p)}"'
+            f'{" checked" if p in preselected else ""}> {esc(spec.label)}</label>'
+            for p, spec in media.PLATFORM_SPECS.items())
+        action = (f'<form method=post '
+                  f'action="/admin/creative/vizard/clip/{clip["id"]}/draft">'
+                  f'<input type=hidden name=project_id value="{project_id}">'
+                  f'{boxes}<button class=ghost type=submit>Draft</button></form>')
+    else:
+        action = '<span class=muted>not stored</span>'
+
+    return (f'<tr><td>{esc(clip["external_clip_id"])}</td>'
+            f'<td>{esc(clip["title"] or "")}</td>'
+            f'<td class=muted>{esc(str(clip["duration_seconds"] or ""))}</td>'
+            f'<td class=muted>{esc(clip["aspect_ratio"] or "")}</td>'
+            f'<td>{_pill(clip["status"])}</td>'
+            f'<td class=muted style="max-width:280px;overflow-wrap:anywhere">'
+            f'{esc(clip["last_error"] or "")}</td>'
+            f'<td>{asset}</td><td>{action}</td></tr>')
+
+
 @router.get("/admin/creative/vizard/{project_id}", response_class=HTMLResponse)
 def vizard_detail(project_id: int, user=Depends(require_viewer), msg: str = "",
                   error: str = ""):
@@ -1791,17 +1988,8 @@ def vizard_detail(project_id: int, user=Depends(require_viewer), msg: str = "",
         f'<tr><td class=muted>{esc(str(k))}</td><td>{esc(str(v))}</td></tr>'
         for k, v in sorted(config.items()))
 
-    clip_rows = "".join(
-        f'<tr><td>{esc(c["external_clip_id"])}</td>'
-        f'<td>{esc(c["title"] or "")}</td>'
-        f'<td class=muted>{esc(str(c["duration_seconds"] or ""))}</td>'
-        f'<td class=muted>{esc(c["aspect_ratio"] or "")}</td>'
-        f'<td>{_pill(c["status"])}</td>'
-        f'<td class=muted style="max-width:280px;overflow-wrap:anywhere">'
-        f'{esc(c["last_error"] or "")}</td>'
-        f'<td>{("<a href=/admin/media/" + str(c["media_asset_id"]) + ">asset</a> &middot; "
-                "<a href=/admin/media/" + str(c["media_asset_id"]) + "/download>download</a>") if c["media_asset_id"] else "<span class=muted>-</span>"}</td>'
-        f'</tr>' for c in clips) or '<tr><td colspan=7 class=muted>No clips reported yet.</td></tr>'
+    clip_rows = "".join(_clip_row(c, project_id) for c in clips) or \
+        '<tr><td colspan=8 class=muted>No clips reported yet.</td></tr>'
 
     actions = ""
     if project["status"] in ACTIVE_VIZARD:
@@ -1840,9 +2028,15 @@ def vizard_detail(project_id: int, user=Depends(require_viewer), msg: str = "",
 <h2>Clips</h2>
 <div class=card><table>
 <tr><th>Provider id</th><th>Title</th><th>Seconds</th><th>Shape</th><th>Status</th>
-<th>Error</th><th></th></tr>{clip_rows}</table>
+<th>Error</th><th>Asset</th><th>Draft</th></tr>{clip_rows}</table>
 <p class=muted>A stored clip is an ordinary media asset. It reaches an audience only through
 <a href="/admin/publishing">publishing approvals</a>, which runs the compliance gate first.</p>
+<p class=muted><b>Draft</b> assembles a reviewable item from Vizard's own headline and
+transcript. No language model is called, so it costs nothing and the copy is unedited source
+text: it is a head start for an editor, not finished writing. The item is created as
+<code>preparing</code> and there is no path from there to published that skips a person. One
+draft per clip, so a second click is refused rather than creating a duplicate that could be
+separately approved.</p>
 </div>
 
 <h2>Request as submitted</h2>
@@ -1850,6 +2044,35 @@ def vizard_detail(project_id: int, user=Depends(require_viewer), msg: str = "",
 <p class=muted>The signed source link is deliberately not recorded here: it is a short-lived
 grant on a private asset, and a stored copy would outlive its purpose.</p></div>"""
     return admin_page(f"Vizard project #{project_id}", body, "creative")
+
+
+@router.post("/admin/creative/vizard/clip/{clip_id}/draft",
+             dependencies=[Depends(require_editor)])
+async def vizard_clip_draft_route(clip_id: int, request: Request):
+    """Turn a stored clip into a reviewable draft.
+
+    `editor` rather than `viewer` because it creates something that enters the approval queue,
+    and not `admin` because it spends no provider money: the copy comes from text the clipping
+    submission already paid for.
+
+    On `/clip/{id}/draft` rather than under the project's path because a clip is the thing being
+    acted on, and a route that took both ids would let the two disagree.
+    """
+    org_id = require_org()
+    form = await request.form()
+    platforms = [str(p) for p in form.getlist("platform") if str(p) in media.PLATFORM_SPECS]
+    back = f"/admin/creative/vizard/{form.get('project_id') or ''}"
+    if not platforms:
+        return RedirectResponse(
+            f"{back}?error={urllib.parse.quote('Choose at least one destination for the draft.')}",
+            status_code=303)
+    try:
+        result = draft_from_clip(clip_id, org_id, platforms=platforms,
+                                 actor=current_user())
+    except HTTPException as exc:
+        return RedirectResponse(f"{back}?error={urllib.parse.quote(str(exc.detail)[:400])}",
+                                status_code=303)
+    return RedirectResponse(f"/admin/publishing/{result['item_id']}", status_code=303)
 
 
 @router.post("/admin/creative/vizard/{project_id}/retry", dependencies=[Depends(require_editor)])
@@ -2238,17 +2461,23 @@ def usage_page(user=Depends(require_viewer), msg: str = "", error: str = ""):
     checks. Changing a budget requires `admin` at its own route."""
     org_id = require_org()
 
+    # All four aggregates read `creative_usage_all`, the view migration 020 defines, rather than
+    # `creative_provider_usage` directly. Veo spend lives in `veo_usage_events` because a Veo
+    # charge is a scene attempt measured in video-seconds, so it was absent from every total on
+    # this page: the most expensive provider in the system contributed nothing to the dashboard
+    # whose whole job is to say what things cost. The view states the projection once, so these
+    # four queries cannot disagree with each other about what counts.
     by_provider = q("""SELECT provider,
                               coalesce(sum(estimated_cost), 0) AS est,
                               coalesce(sum(confirmed_cost), 0) AS confirmed,
                               count(*) AS operations,
                               count(*) FILTER (WHERE estimated_cost IS NULL) AS unpriced,
                               max(created_at) AS last_at
-                         FROM creative_provider_usage
+                         FROM creative_usage_all
                         WHERE org_id = %s AND created_at >= date_trunc('month', now())
                         GROUP BY provider ORDER BY provider""", (org_id,))
     by_unit = q("""SELECT provider, unit, coalesce(sum(units_consumed), 0) AS units
-                     FROM creative_provider_usage
+                     FROM creative_usage_all
                     WHERE org_id = %s AND created_at >= date_trunc('month', now())
                       AND unit <> '' GROUP BY provider, unit ORDER BY provider, unit""",
                 (org_id,))
@@ -2256,7 +2485,7 @@ def usage_page(user=Depends(require_viewer), msg: str = "", error: str = ""):
                               coalesce(sum(u.estimated_cost), 0) AS est,
                               count(*) AS operations,
                               count(*) FILTER (WHERE u.estimated_cost IS NULL) AS unpriced
-                         FROM creative_provider_usage u
+                         FROM creative_usage_all u
                          LEFT JOIN video_projects c ON c.id = u.campaign_id
                         WHERE u.org_id = %s AND u.campaign_id IS NOT NULL
                         GROUP BY c.title, u.campaign_id
@@ -2264,7 +2493,7 @@ def usage_page(user=Depends(require_viewer), msg: str = "", error: str = ""):
     by_month = q("""SELECT to_char(date_trunc('month', created_at), 'YYYY-MM') AS month,
                            provider, coalesce(sum(estimated_cost), 0) AS est,
                            count(*) FILTER (WHERE estimated_cost IS NULL) AS unpriced
-                      FROM creative_provider_usage WHERE org_id = %s
+                      FROM creative_usage_all WHERE org_id = %s
                      GROUP BY 1, 2 ORDER BY 1 DESC, 2 LIMIT 60""", (org_id,))
     budgets = q("""SELECT b.*, c.title AS campaign_title FROM creative_budgets b
                      LEFT JOIN video_projects c ON c.id = b.campaign_id
