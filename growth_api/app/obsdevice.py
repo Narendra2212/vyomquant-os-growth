@@ -102,12 +102,31 @@ router = APIRouter(tags=["obs"])
 ALLOWED_OPERATIONS: tuple[str, ...] = (
     "status", "start", "stop", "pause", "resume",
     "list_scenes", "switch_scene", "connect", "disconnect",
+    # `apply_template` is the one operation that changes an OBS *setting* rather than what OBS
+    # is doing, and it is the exception requirement 2.9 allows rather than a hole in the rule.
+    # Three things make it one:
+    #
+    #   * It carries no values. The argument is a preset *key*, and the resolution and frame
+    #     rate are read from `RECORDING_TEMPLATES` on the server. There is no request shape
+    #     that can set an arbitrary geometry, so a compromised server cannot reconfigure a
+    #     workstation to something nobody chose.
+    #   * It is confirmation-gated at the route and `admin`-only, so it cannot happen as a side
+    #     effect of starting a recording.
+    #   * It returns the previous settings in its result, so the change is reversible from the
+    #     audit trail rather than only from memory.
+    #
+    # Still absent, and deliberately: anything touching an input, a filter, a hotkey, a stream
+    # key, an output path or a profile. Container and audio-device choices stay advisory for the
+    # reason `apply_template`'s docstring gives -- they depend on the operator's own profile and
+    # device names, which this application does not know and must not guess.
+    "apply_template",
 )
 
 #: Operations that change what OBS is doing, as opposed to reading it. Used to require `editor`
 #: and to write an audit row, so a read of recording status does not fill the audit log.
 MUTATING_OPERATIONS: frozenset[str] = frozenset(
-    {"start", "stop", "pause", "resume", "switch_scene", "connect", "disconnect"})
+    {"start", "stop", "pause", "resume", "switch_scene", "connect", "disconnect",
+     "apply_template"})
 
 #: One sentence per operation, for the dashboard. Fixed text.
 OPERATION_HELP: dict[str, str] = {
@@ -120,6 +139,9 @@ OPERATION_HELP: dict[str, str] = {
     "switch_scene": "Switch to a scene an admin has authorised for this device.",
     "connect": "Connect the agent to the local OBS WebSocket.",
     "disconnect": "Disconnect the agent from OBS without stopping the agent.",
+    "apply_template": ("Set the capture resolution and frame rate to a recording preset. "
+                       "Changes this workstation's OBS video settings, so it needs explicit "
+                       "confirmation and reports the previous values."),
 }
 
 
@@ -537,6 +559,19 @@ def enqueue_command(device_id: int, org_id: int, operation: str, *,
             raise HTTPException(400, "That scene is not authorised for this device. Authorised: "
                                      + ", ".join(authorised))
         args = {"scene_name": scene}
+    elif operation == "apply_template":
+        key = str(args.get("template") or "").strip()
+        template = TEMPLATES_BY_KEY.get(key)
+        if template is None:
+            raise HTTPException(400, "That is not a recording preset. Available: "
+                                     + ", ".join(TEMPLATES_BY_KEY))
+        # The geometry is read from the preset here, server-side, and sent as values the agent
+        # will apply. The *key* alone would be simpler, but it would mean the agent carrying its
+        # own copy of the preset table and the two drifting; sending the resolved numbers keeps
+        # one definition. What matters for 2.9 is that an operator cannot submit a geometry --
+        # only choose a preset -- and that is true either way.
+        args = {"template": key, "width": template.width, "height": template.height,
+                "fps": template.fps}
     else:
         # Only `switch_scene` reads arguments. Dropping everything else means a stored argument
         # bag cannot be used to smuggle a payload to the agent for an operation that is
@@ -1328,6 +1363,15 @@ async def command_route(device_id: int, request: Request):
     org_id = require_org()
     form = await request.form()
     operation = str(form.get("operation") or "")
+    # `apply_template` is refused here even though it is in the allow-list, because this route
+    # is `editor` and that operation changes a setting on somebody's workstation. It has its own
+    # `admin` route with a typed confirmation. Refusing explicitly rather than relying on the
+    # form not offering it: the operation arrives in a form field, and "the UI does not show it"
+    # is not an authorisation control.
+    if operation == "apply_template":
+        raise HTTPException(
+            400, "Applying a recording preset changes this workstation's OBS settings, so it "
+                 "goes through its own confirmation step rather than the command form.")
     scene = str(form.get("scene_name") or "")
     recording_id = form.get("recording_id")
 
@@ -1358,3 +1402,53 @@ async def command_route(device_id: int, request: Request):
                     recording_id=int(recording_id) if recording_id else None,
                     actor_id=current_user()["id"])
     return RedirectResponse("/admin/creative/obs?msg=Command+queued.", status_code=303)
+
+
+#: What an administrator has to type to apply a preset. A phrase rather than a checkbox, because
+#: a checkbox is one click away from an accident and this reconfigures someone else's computer.
+APPLY_TEMPLATE_CONFIRMATION = "CHANGE OBS"
+
+
+@router.post("/admin/creative/obs/{device_id}/apply-template",
+             dependencies=[Depends(require_admin)])
+async def apply_template_route(device_id: int, request: Request):
+    """Apply a recording preset's resolution and frame rate to a workstation's OBS.
+
+    `admin` AND A TYPED CONFIRMATION, which is the whole reason this is not part of the command
+    form. Requirement 2.9 says Growth OS must not change somebody's OBS without explicit
+    confirmation, and the honest reading of "explicit" is not a dropdown an operator has already
+    moved past: it is naming what is about to happen and having a person type it back.
+
+    The preset key is all that crosses the boundary. The resolution and frame rate are resolved
+    from `RECORDING_TEMPLATES` inside `enqueue_command`, so there is no request that can set an
+    arbitrary canvas size, and the agent bounds the numbers again on arrival.
+
+    The container and audio choices in the preset are not applied, and the message says so. They
+    live in the operator's own output profile under machine-specific device names; guessing an
+    audio device wrong means silently recording no sound, which is worse than not trying.
+    """
+    org_id = require_org()
+    form = await request.form()
+    if str(form.get("confirm") or "").strip() != APPLY_TEMPLATE_CONFIRMATION:
+        return RedirectResponse(
+            "/admin/creative/obs?error=" + _quote(
+                f"Type {APPLY_TEMPLATE_CONFIRMATION} to confirm changing this workstation's OBS "
+                f"settings. Nothing was sent."),
+            status_code=303)
+    key = str(form.get("template") or "").strip()
+    try:
+        enqueue_command(device_id, org_id, "apply_template",
+                        arguments={"template": key}, actor_id=current_user()["id"])
+    except HTTPException as exc:
+        return RedirectResponse("/admin/creative/obs?error=" + _quote(str(exc.detail)),
+                                status_code=303)
+    return RedirectResponse(
+        "/admin/creative/obs?msg=" + _quote(
+            f"Queued: set capture to the {key} preset. The container and audio choices in the "
+            f"preset are suggestions and were not applied."),
+        status_code=303)
+
+
+def _quote(text: str) -> str:
+    import urllib.parse
+    return urllib.parse.quote(str(text)[:400])

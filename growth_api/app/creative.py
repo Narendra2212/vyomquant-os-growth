@@ -2880,9 +2880,36 @@ refused unless an admin names the scenes it may switch to, which is why the defa
   </div>
   <button>Queue command</button>
 </form>
+<p class=muted>Applying a preset's resolution is not on this form. It changes a setting on
+somebody else's computer rather than changing what OBS is doing, so it has its own confirmation
+below.</p>
+</div>
+
+<h2>Apply a preset to a workstation</h2>
+<div class=card>
+<p class=muted>Sets the <b>capture resolution and frame rate</b> in that workstation's OBS to the
+preset's values, and reports what they were so the change can be undone. Refused while a
+recording is in progress: changing the canvas mid-recording writes a file that is half one size
+and half another.</p>
+<p class=muted><b>The container and audio choices in a preset are never applied.</b> They live
+in the operator's own output profile under device names this application does not know, and
+guessing an audio device wrong means silently recording no sound. They stay suggestions.</p>
+<form method=post action="/admin/creative/obs/0/apply-template" id=tpl
+      onsubmit="this.action='/admin/creative/obs/'+this.device_id.value+'/apply-template'">
+  <div class=two>
+    <div><label>Device</label><select name=device_id required>{device_options or '<option value="">No approved device</option>'}</select></div>
+    <div><label>Preset</label><select name=template>{template_options}</select></div>
+  </div>
+  <label>Type <code>{esc(obsdevice.APPLY_TEMPLATE_CONFIRMATION)}</code> to confirm</label>
+  <input name=confirm autocomplete=off
+         placeholder="{esc(obsdevice.APPLY_TEMPLATE_CONFIRMATION)}">
+  <button class=danger>Change this workstation's OBS</button>
+</form>
 <p class=muted>Commands expire after {obsdevice.command_ttl_seconds()} seconds if no agent
-collects them. A template is a suggestion stored with the recording; the agent does not
-reconfigure your OBS without your confirmation.</p>
+collects them. When a preset is chosen while <i>starting</i> a recording it is a suggestion
+stored with that recording and nothing on the workstation changes. The form above is the only
+way anything in OBS is reconfigured, it needs an administrator and a typed confirmation, and it
+reaches the resolution and frame rate only.</p>
 </div>
 
 <h2>Recording templates</h2>

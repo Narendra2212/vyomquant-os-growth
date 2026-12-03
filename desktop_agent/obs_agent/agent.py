@@ -63,7 +63,19 @@ OPERATIONS: dict[str, str] = {
     "resume": "_op_resume",
     "list_scenes": "_op_list_scenes",
     "switch_scene": "_op_switch_scene",
+    "apply_template": "_op_apply_template",
 }
+
+#: Bounds this agent will accept for a capture geometry, independent of what the server sent.
+#:
+#: The server resolves a preset into numbers and sends those, so a geometry cannot be chosen by
+#: an operator. This is the agent's own check on those numbers, for the same reason the
+#: operation allow-list is duplicated: a compromised server must not be able to set a
+#: workstation's OBS canvas to 16 by 9 pixels, or to something so large that OBS fails to
+#: allocate and the operator is left with a broken profile.
+MIN_CAPTURE_DIMENSION = 640
+MAX_CAPTURE_DIMENSION = 7680
+ALLOWED_FPS = (24, 25, 30, 48, 50, 60)
 
 #: Containers OBS may have written that the media library accepts. Checked before an upload is
 #: opened so a `.flv` recording is reported rather than transferred and then refused.
@@ -223,6 +235,87 @@ class Agent:
         names = [str(s.get("sceneName") or "") for s in (response.get("scenes") or [])]
         return {"scenes": names,
                 "current": str(response.get("currentProgramSceneName") or "")}
+
+    async def _op_apply_template(self, args: dict) -> dict:
+        """Set the capture resolution and frame rate, and report what they were.
+
+        THE ONE OPERATION THAT CHANGES AN OBS SETTING. Everything else in this agent either
+        reads OBS or starts and stops a recording, and the module docstring says so. This is the
+        exception, and three things keep it inside requirement 2.9 rather than outside it:
+
+        **The numbers are bounded here, not just upstream.** The server resolves a preset and
+        sends a geometry, so an operator cannot type one; this method additionally refuses
+        anything outside `MIN_CAPTURE_DIMENSION`..`MAX_CAPTURE_DIMENSION` and a known frame
+        rate. A compromised server cannot set the canvas to 16x9 pixels or to something OBS
+        fails to allocate, which would leave the operator with a profile they have to repair by
+        hand.
+
+        **The previous settings are read first and returned.** The result is what makes the
+        change reversible from the command history rather than from somebody's memory, and it
+        is read before the write so a failure halfway leaves a record of what to go back to.
+
+        **Only the video settings.** `SetVideoSettings` is one documented request covering base
+        and output canvas plus the frame rate. The preset also names a container and whether the
+        microphone and desktop audio should be captured, and those are *not* applied: the
+        container lives in the operator's output profile and the audio devices have
+        machine-specific names this agent would have to guess at. Guessing wrong there means
+        silently recording no sound, so they stay advisory and the dashboard shows them as
+        suggestions.
+
+        A recording in progress is refused rather than interrupted: changing the canvas
+        mid-recording is how a file ends up half one resolution and half another.
+        """
+        width = int(args.get("width") or 0)
+        height = int(args.get("height") or 0)
+        fps = int(args.get("fps") or 0)
+        if not (MIN_CAPTURE_DIMENSION <= width <= MAX_CAPTURE_DIMENSION
+                and MIN_CAPTURE_DIMENSION <= height <= MAX_CAPTURE_DIMENSION):
+            raise AgentError(
+                f"{width}x{height} is outside the capture sizes this agent will set "
+                f"({MIN_CAPTURE_DIMENSION}-{MAX_CAPTURE_DIMENSION} per side).")
+        if fps not in ALLOWED_FPS:
+            raise AgentError(f"{fps} is not a frame rate this agent will set. "
+                             f"Allowed: {', '.join(str(f) for f in ALLOWED_FPS)}.")
+
+        await self._ensure_obs()
+        status = await self.obs.request("GetRecordStatus")
+        if bool(status.get("outputActive")):
+            raise AgentError(
+                "OBS is recording. Changing the capture resolution mid-recording would write a "
+                "file that is half one size and half another. Stop the recording first.")
+
+        before = await self.obs.request("GetVideoSettings")
+        await self.obs.request("SetVideoSettings", {
+            "baseWidth": width, "baseHeight": height,
+            "outputWidth": width, "outputHeight": height,
+            "fpsNumerator": fps, "fpsDenominator": 1,
+        })
+        after = await self.obs.request("GetVideoSettings")
+        return {
+            "template": str(args.get("template") or ""),
+            "applied": {"width": width, "height": height, "fps": fps},
+            "previous": {
+                "base_width": before.get("baseWidth"),
+                "base_height": before.get("baseHeight"),
+                "output_width": before.get("outputWidth"),
+                "output_height": before.get("outputHeight"),
+                "fps_numerator": before.get("fpsNumerator"),
+                "fps_denominator": before.get("fpsDenominator"),
+            },
+            "now": {
+                "base_width": after.get("baseWidth"),
+                "base_height": after.get("baseHeight"),
+                "fps_numerator": after.get("fpsNumerator"),
+                "fps_denominator": after.get("fpsDenominator"),
+            },
+            "not_applied": {
+                "container": str(args.get("container") or ""),
+                "reason": ("Container and audio-device choices live in the operator's own OBS "
+                           "profile and have machine-specific names. They are shown as "
+                           "suggestions and never set, because guessing an audio device wrong "
+                           "means silently recording no sound."),
+            },
+        }
 
     async def _op_switch_scene(self, args: dict) -> dict:
         """Switch scenes, checked against the server's authorised list *and* this agent's copy.
