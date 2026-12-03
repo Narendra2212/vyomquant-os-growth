@@ -474,6 +474,31 @@ def record_voice_usage(*, org_id: int, campaign_id: int | None, characters: int,
                  metadata={"seconds": seconds, "provider": provider_name})
 
 
+def already_clipped(org_id: int, limit: int = 20) -> list[dict]:
+    """Sources that already have stored clips, newest first.
+
+    WHY THIS IS SHOWN RATHER THAN ENFORCED. Clipping the same recording twice is the easiest way
+    to spend provider minutes on nothing, and it is easy to do: the submit form lists every
+    probed video in the library and says nothing about which ones have been through it already.
+
+    But it must not be a refusal. An operator may legitimately re-clip with a different aspect
+    ratio, a longer target length or a different template, and a guard that blocked that would
+    be wrong more often than it was right. So the page says what exists and links to it, and the
+    decision stays with the person spending the money.
+    """
+    return q("""SELECT p.source_media_asset_id AS asset_id, a.filename,
+                       count(*) FILTER (WHERE k.status = 'stored') AS clips,
+                       max(p.id) AS latest_project_id,
+                       min(p.provider) AS provider
+                  FROM vizard_projects p
+                  JOIN vizard_clips k ON k.vizard_project_id = p.id
+                  LEFT JOIN media_assets a ON a.id = p.source_media_asset_id
+                 WHERE p.org_id = %s AND p.source_media_asset_id IS NOT NULL
+                 GROUP BY p.source_media_asset_id, a.filename
+                HAVING count(*) FILTER (WHERE k.status = 'stored') > 0
+                 ORDER BY max(p.id) DESC LIMIT %s""", (org_id, max(1, min(int(limit), 100))))
+
+
 def throttle_refusal(org_id: int) -> str | None:
     """The reason this organisation may not submit another clipping project now, or None.
 
@@ -2358,6 +2383,15 @@ Billing is by account upload minutes, so the length of the source is the size of
              max="{vizard.MAX_CLIP_NUMBER}"></div>
     <div><label>Clip model</label><select name=clip_model>{model_options}</select></div>
   </div>
+  <div class=two>
+    <div><label>Vizard template id (optional)</label>
+      <input name=template_id inputmode=numeric pattern="[0-9]*"
+             placeholder="numeric id from your Vizard workspace"></div>
+    <div><label>&nbsp;</label>
+      <p class=muted style="margin:0">A template carries the branding configured in Vizard:
+      caption style, fonts, logo placement. Those templates live in that workspace, not here,
+      so this takes the id. Blank uses the account default.</p></div>
+  </div>
   <label>Topic keywords (optional)</label>
   <input name=keywords maxlength="{vizard.MAX_KEYWORDS_CHARS}"
          placeholder="product walkthrough, systematic trading">
@@ -2394,7 +2428,28 @@ Billing is by account upload minutes, so the length of the source is the size of
 
     flash = (f'<div class=flash>{esc(msg)}</div>' if msg else "") + \
             (f'<div class=badbox>{esc(error)}</div>' if error else "")
-    body = f"""<h1>Clipping</h1>{flash}{gate}{form}{local_form}{prep_box}
+    # Shown rather than enforced: re-clipping with a different aspect ratio or template is
+    # legitimate, so the decision stays with the person spending the minutes.
+    clipped = already_clipped(org_id)
+    reuse_box = ""
+    if clipped:
+        reuse_rows = "".join(
+            f'<tr><td>{esc(c["filename"] or "(deleted source)")}</td>'
+            f'<td class=muted>{int(c["clips"])} stored</td>'
+            f'<td class=muted>{esc(CLIP_PROVIDER_LABELS.get(c["provider"], c["provider"] or ""))}</td>'
+            f'<td><a href="/admin/creative/vizard/{c["latest_project_id"]}">open clips</a>'
+            f'{" &middot; <a href=/admin/media?provider=vizard>library</a>"}</td></tr>'
+            for c in clipped)
+        reuse_box = f"""<div class=card>
+<h2>Already clipped</h2>
+<p class=muted>These sources have stored clips. Clipping the same recording twice is the easiest
+way to spend provider minutes on nothing, so they are listed here before the form rather than
+left for you to remember. Re-clipping is still allowed and sometimes right -- a different aspect
+ratio, a longer target length, a different template -- so this is a reminder and not a block.</p>
+<table><tr><th>Source</th><th>Clips</th><th>Provider</th><th></th></tr>{reuse_rows}</table>
+</div>"""
+
+    body = f"""<h1>Clipping</h1>{flash}{gate}{reuse_box}{form}{local_form}{prep_box}
 <h2>Projects</h2>
 <div class=card><table>
 <tr><th>#</th><th>Provider</th><th>Source</th><th>Campaign</th><th>Status</th><th>Clips</th>
@@ -2445,7 +2500,12 @@ async def vizard_submit_route(request: Request):
             max_clip_number=int(max_clips) if max_clips else None,
             keywords=str(form.get("keywords") or ""),
             project_name=str(form.get("project_name") or ""),
-            template_id=None)
+            # Passed through rather than hardcoded to None, which it was. `vizard.validate`
+            # and the request body have supported `templateId` all along; the form simply never
+            # offered it, so every submission used the provider account's default template and
+            # the branding an operator had configured in Vizard was unreachable from here.
+            template_id=(int(str(form.get("template_id")).strip())
+                         if str(form.get("template_id") or "").strip().isdigit() else None))
     except HTTPException as exc:
         return RedirectResponse(
             f"/admin/creative/vizard?error={urllib.parse.quote(str(exc.detail)[:400])}",
