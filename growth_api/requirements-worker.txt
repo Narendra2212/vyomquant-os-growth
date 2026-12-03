@@ -40,6 +40,14 @@ google-genai>=1.0,<2
 # returns video bytes inline and no bucket is involved. Listed so the GCS path is installable
 # without editing this file under pressure.
 google-cloud-storage>=2.18
+# Reads the project's real Veo request quota, which `python -m app.veo` reports in its `quota`
+# step. Deliberately NOT installed by default, for two reasons that point the same way: the
+# read needs roles/cloudquotas.viewer, which the generation service account has no reason to
+# hold, and generation works perfectly well on the documented default quota. With this absent,
+# veo._quota_check() reports the documented figure as documentation and marks the step
+# unverified rather than failed -- so preflight still exits zero and still gates VEO_ENABLED on
+# the checks that do prove access. Uncomment it only alongside granting that role.
+# google-cloud-quotas>=0.1
 
 # YouTube Data API v3 for the private-upload workflow.
 # The notebook's Cell 4 pickles OAuth credentials to token.pickle. That is not carried over:
@@ -50,5 +58,7 @@ google-api-python-client>=2.140
 google-auth-oauthlib>=1.2
 google-auth>=2.34
 
-# Authenticated-at-rest token storage for social platform credentials.
-cryptography>=43.0
+# `cryptography` is no longer declared here. It moved into requirements.txt, which this file
+# installs first with `-r requirements.txt`, because the credential encryption in app/crypto.py
+# runs in the API request path as well as on the worker. The worker still gets it; it is simply
+# inherited rather than declared twice, so the two files cannot drift to different versions.

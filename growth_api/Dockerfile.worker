@@ -14,8 +14,12 @@ FROM python:3.12-slim
 # with only one of them, because every probe in media.py and video.py calls ffprobe directly.
 # --no-install-recommends keeps the Debian ffmpeg package from pulling an X11 stack into a
 # headless container.
+# fonts-dejavu-core is not optional: `drawtext` needs a real font file to burn the call to
+# action and the ASCI risk disclaimer into the frame, and `video._mux` BLOCKS a render rather
+# than shipping a crypto advertisement with no visible disclosure. Without this package every
+# branded render fails with "no TrueType font found".
 RUN apt-get update \
- && apt-get install -y --no-install-recommends ffmpeg ca-certificates \
+ && apt-get install -y --no-install-recommends ffmpeg fonts-dejavu-core ca-certificates \
  && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /srv

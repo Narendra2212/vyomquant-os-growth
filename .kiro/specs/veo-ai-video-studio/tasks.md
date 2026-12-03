@@ -184,9 +184,60 @@ repository.
       *Check:* `caps["ffmpeg"]` and `caps["storage"]`, the two keys read elsewhere, still exist.
 - [ ] **15.6** ElevenLabs itself. Not implemented on purpose: untestable without credentials, and
   an untested integration in the render path is worse than an absent one.
-- [ ] **15.7** Music mixing, logo placement, brand colours and CTA template rendering. The
-  existing renderer has none of these; adding them is a substantial change to `_mux` and
-  `_visual_track`, not an extension of this feature.
+- [x] **15.7** Music mixing, logo placement, brand colours, CTA and the ASCI disclaimer. Done in
+  §17 below after it turned out to be the largest remaining gap rather than an optional extra: a
+  generated clip with no disclaimer is not publishable, so the renderer had to grow this before
+  the feature was finishable at all.
+
+## 17. Overlay and branding layer (Part 8)
+
+- [x] **17.1** `Brand` dataclass and `brand()`: logo, music bed, colours, CTA text and font, all
+  from `VIDEO_BRAND_*` configuration, with assets referenced by `media_assets.id` rather than
+  file paths so the existing library stays the one source and stays org-scoped.
+- [x] **17.2** `find_font()` / `font_available()` and a `overlay font` key in `capabilities()`.
+- [x] **17.3** `xfade` transitions between clips, skipped when `per_clip <= overlap * 2.5`
+  because a transition longer than the shot it joins is a dissolve, not a cut.
+- [x] **17.4** Logo overlay with configurable corner, `amix` music bed under the voiceover with
+  a configurable duck level, CTA `drawtext`, and configurable subtitle styling.
+- [x] **17.5** ASCI disclaimer burned in, imported from `compliance.ASCI_FULL` / `ASCI_SHORT` and
+  never retyped. Short form on vertical, because the full text wraps to four lines at 9:16.
+- [x] **17.6** A missing font **blocks** the render when `VIDEO_DISCLAIMER_IN_VIDEO=true`.
+  Every other overlay degrades silently and logs; this one cannot, because a video that silently
+  ships without its required disclaimer is the failure mode the whole gate exists to prevent.
+- [x] **17.7** `drawtext=textfile=` rather than `text=`, which removes the escaping problem for
+  colons, commas, apostrophes, percent signs and backslashes instead of solving it.
+- [x] **17.8** `tests/test_video_composition.py`: 40 tests against real FFmpeg, not a mocked
+  subprocess. Filter graphs that parse in a unit test and fail in FFmpeg are the defect class
+  this file exists to catch.
+
+## 18. Operator control over the storyboard (Parts 2 and 6)
+
+- [x] **18.1** Scene direction, a campaign-wide negative prompt, and a reference image on the
+  campaign form, threaded through `plan_storyboard` and `create_pack`.
+- [x] **18.2** Operator direction is placed *after* the absolute rules in the prompt and every
+  returned prompt is re-checked, so direction shapes shots and cannot unlock a screen, a figure
+  or a performance claim. Asserted by a test that tries.
+- [x] **18.3** The reference image lands on the first *generatable* scene only, and is refused at
+  pack creation when the campaign is not at 8 seconds — where refusing is free and the operator
+  is present, rather than inside a job that retries and backs off.
+- [x] **18.4** `/admin/veo` generated media library: every stored clip with its campaign, beat,
+  length, format, model, estimated cost, date, storage backend and review state. The review
+  column reads from `social_content_items`, so this stays a view over the existing approval
+  workflow rather than a second one.
+- [x] **18.5** Scene reordering (`/move`) and substitution from the media library (`/replace`).
+  Reordering is a three-statement parked swap, because `uq_veo_scenes_slot` is enforced row by
+  row and `CHECK (scene_index > 0)` rules out a negative sentinel.
+- [x] **18.6** Substitution is how the `product_demo` beat is ever filled, and it leaves
+  `estimated_cost_usd` alone: a scene that failed after a real submission cost real money, and
+  zeroing the column would quietly erase that from the pack's history.
+- [x] **18.7** Provider status card: last successful generation, the live queue by state, and the
+  last five failures with their reasons. Configuration reading green is not the same finding as
+  anything working.
+- [x] **18.8** A `quota` step in `preflight()` that reads the real figure when
+  `google-cloud-quotas` and `roles/cloudquotas.viewer` are both present, and otherwise reports
+  the documented default *as documentation* and marks itself unverified. It never fails
+  preflight: gating `VEO_ENABLED` on an optional client library would teach everyone to ignore
+  the exit code.
 
 ## 16. IAM
 

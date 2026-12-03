@@ -64,7 +64,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 from . import jobs, media, storage, veo, video
 from .auth import audit, current_user
 from .common import require_admin, require_editor, require_viewer
-from .db import one, q
+from .db import one, q, tq, tx
 from .orgs import require_org
 from .ui import admin_page, esc
 
@@ -291,15 +291,105 @@ def ready_clips_for_project(project_id: int) -> list[dict]:
             for r in rows]
 
 
+def reference_image_options(org_id: int, limit: int = 50) -> list[dict]:
+    """Images from the existing media library, offerable as a Veo first frame.
+
+    Filtered to `kind = 'image'` and to the provider's 20 MB ceiling, because an option the
+    submit step would then refuse is a dead end dressed as a choice. The library is the only
+    source: there is no separate upload on the campaign form, so a reference image is an asset
+    that already passed `storage.check_type` and is already org-scoped.
+    """
+    return q("""SELECT id, filename, bytes, width, height, created_at
+                  FROM media_assets
+                 WHERE org_id = %s AND kind = 'image' AND bytes <= %s
+                 ORDER BY created_at DESC
+                 LIMIT %s""", (org_id, veo.MAX_REFERENCE_IMAGE_BYTES, limit))
+
+
+def library_videos(org_id: int, limit: int = 60) -> list[dict]:
+    """Video assets an operator can substitute into a scene, newest first.
+
+    The whole library, not only generated clips: the point of the control is to get a real
+    screen recording into the beat the storyboard refuses to generate, and a real screen
+    recording is an upload.
+    """
+    return q("""SELECT id, filename, duration_s, width, height, origin
+                  FROM media_assets
+                 WHERE org_id = %s AND kind = 'video' AND storage_key <> ''
+                 ORDER BY created_at DESC LIMIT %s""", (org_id, limit))
+
+
+def generated_clips(org_id: int, limit: int = 60) -> list[dict]:
+    """Every stored Veo clip in this organisation, newest first, with where it stands.
+
+    One query rather than a page per pack, because the question this answers is "what footage do
+    we own" and that question crosses campaigns. The approval column is a correlated subquery
+    into `social_content_items`: the clip's own row knows nothing about review, and inventing a
+    status column on `veo_scenes` would make this module a second approval system -- the one
+    thing the brief forbids. A clip nobody sent for review reads as `not submitted`, which is
+    the truth and is not the same as `rejected`.
+    """
+    return q("""
+        SELECT s.id, s.scene_index, s.label, s.duration_seconds, s.duration_actual_s,
+               s.aspect_ratio, s.resolution, s.model, s.model_tier, s.estimated_cost_usd,
+               s.completed_at, s.storage_key, s.media_asset_id, s.reference_asset_id,
+               s.clip_source,
+               p.id AS pack_id, p.title AS pack_title, p.topic AS pack_topic,
+               p.project_id,
+               a.filename, a.bytes, a.width AS asset_width, a.height AS asset_height,
+               a.duration_s,
+               (SELECT i.status FROM social_content_items i
+                 WHERE i.asset_id = s.media_asset_id AND i.org_id = s.org_id
+                 ORDER BY i.created_at DESC LIMIT 1) AS review_status
+          FROM veo_scenes s
+          JOIN veo_scene_packs p ON p.id = s.scene_pack_id
+          LEFT JOIN media_assets a ON a.id = s.media_asset_id
+         WHERE s.org_id = %s AND s.status = 'ready'
+         ORDER BY s.completed_at DESC NULLS LAST, s.id DESC
+         LIMIT %s""", (org_id, limit))
+
+
+def queue_snapshot(org_id: int) -> dict:
+    """What the provider is doing for this organisation right now, and what it last did.
+
+    Three separate answers, because an operator watching a campaign asks three questions and a
+    single "N in flight" counter answers none of them well: is anything moving, did anything
+    ever work, and what broke. `last_success` is deliberately the last *stored* clip rather than
+    the last completed operation -- an operation that finished and then failed to store produced
+    nothing usable, so counting it would overstate the pipeline's health.
+    """
+    by_status = {r["status"]: int(r["n"]) for r in q(
+        """SELECT status, count(*) AS n FROM veo_scenes
+            WHERE org_id = %s AND status = ANY(%s)
+            GROUP BY status""", (org_id, list(ACTIVE_SCENE)))}
+    last = one("""SELECT completed_at, scene_pack_id, scene_index
+                    FROM veo_scenes
+                   WHERE org_id = %s AND status = 'ready' AND completed_at IS NOT NULL
+                   ORDER BY completed_at DESC LIMIT 1""", (org_id,))
+    failures = q("""SELECT s.id, s.scene_index, s.label, s.status, s.last_error, s.retry_count,
+                           s.completed_at, s.scene_pack_id
+                      FROM veo_scenes s
+                     WHERE s.org_id = %s AND s.status IN ('failed', 'blocked')
+                     ORDER BY s.completed_at DESC NULLS LAST, s.id DESC
+                     LIMIT 5""", (org_id,))
+    return {
+        "queue": by_status,
+        "in_flight": sum(by_status.values()),
+        "last_success": last,
+        "failures": failures,
+    }
+
+
 # ---------------------------------------------------------------------------------------------
 # storyboard planning
 # ---------------------------------------------------------------------------------------------
 
 def plan_storyboard(*, topic: str, objective: str, audience: str, visual_style: str,
-                    scene_count: int) -> list[dict]:
+                    scene_count: int, instructions: str = "",
+                    negative_prompt: str = "") -> list[dict]:
     """Scene prompts for one campaign, from `llm.py` and the real product facts.
 
-    Uses the existing Claude configuration and the existing brand brief. There is deliberately
+    Uses the existing Grok configuration and the existing brand brief. There is deliberately
     no second LLM configuration: `llm.BRAND_BRIEF` is built from `product_facts.json` and
     carries the "never claim a profit, return or win rate" rules, so a scene prompt written
     through it inherits them.
@@ -318,6 +408,16 @@ def plan_storyboard(*, topic: str, objective: str, audience: str, visual_style: 
     briefs = [{"label": label, "intent": intent, "generate": generate}
               for label, intent, generate in beats]
 
+    # The operator's own direction, passed through verbatim. Bounded because it reaches a model
+    # prompt, and placed *after* the absolute rules below so it can shape the shots without
+    # being able to argue its way past them -- the rules are also re-checked by
+    # `veo.prompt_problems` on every returned prompt, which is what makes them rules.
+    extra = ""
+    if (instructions or "").strip():
+        extra = ("\nThe operator's additional direction for this campaign, to follow where it "
+                 "does not conflict with the absolute rules:\n"
+                 + instructions.strip()[:1500] + "\n")
+
     data = llm.complete_json(f"""Write Veo video-generation prompts for a short VyomQuant
 advertisement storyboard.
 
@@ -325,7 +425,7 @@ TOPIC: {topic or 'systematic crypto trading with VyomQuant'}
 OBJECTIVE: {objective or 'introduce VyomQuant to systematic traders'}
 AUDIENCE: {audience or 'Indian retail traders who already trade actively'}
 VISUAL STYLE: {visual_style or 'clean, cinematic, restrained; deep blues and warm key light'}
-
+{extra}
 BEATS, in order:
 {json.dumps(briefs, ensure_ascii=False, indent=1)}
 
@@ -360,8 +460,12 @@ charts, numbers").""", max_tokens=3000)
             "scene_index": index,
             "label": str(item.get("label") or label)[:80],
             "prompt": prompt,
-            "negative_prompt": str(item.get("negative_prompt")
-                                   or "text, watermark, user interface, charts, numbers")[:500],
+            # The operator's negative prompt wins when they supplied one: it is a deliberate
+            # instruction about this campaign, and the model's suggestion is a default.
+            "negative_prompt": ((negative_prompt or "").strip()
+                                or str(item.get("negative_prompt")
+                                       or "text, watermark, user interface, charts, "
+                                          "numbers"))[:500],
             "generate": bool(generate) and bool(prompt),
             "intent": intent,
         })
@@ -376,6 +480,7 @@ def create_pack(*, org_id: int, requested_by: int, title: str, topic: str, objec
                 audience: str, visual_style: str, platforms: list[str], model_tier: str,
                 aspect_ratio: str, resolution: str, duration_seconds: int, scenes: list[dict],
                 project_id: int | None = None, budget_usd: float | None = None,
+                reference_asset_id: int | None = None,
                 autostart: bool = False) -> dict:
     """Persist a storyboard and, optionally, queue its generation.
 
@@ -403,6 +508,48 @@ def create_pack(*, org_id: int, requested_by: int, title: str, topic: str, objec
             400, f"Veo 3.1 generates {', '.join(str(d) for d in veo.DURATIONS)} second clips.")
     if model_tier not in ("fast", "standard"):
         raise HTTPException(400, "Choose the fast or standard Veo model.")
+
+    # The reference image is checked here, at pack creation, rather than left to `veo.validate`
+    # at submit time. Both refuse the same requests; only this one refuses them while the
+    # operator is still on the page. A reference image that fails at submit time fails inside a
+    # job, which retries, backs off and reports as a scene error an hour later -- for a mistake
+    # that is free and obvious to fix now.
+    reference_asset_id = int(reference_asset_id) if reference_asset_id else None
+    reference_slot: int | None = None
+    if reference_asset_id is not None:
+        asset = one("""SELECT id, kind, mime, bytes, filename FROM media_assets
+                        WHERE id = %s AND org_id = %s""", (reference_asset_id, org_id))
+        if asset is None:
+            raise HTTPException(
+                400, "That reference image is not in this organisation's media library.")
+        if asset["kind"] != "image":
+            raise HTTPException(
+                400, f"Asset #{reference_asset_id} is a {asset['kind']}, not an image. A Veo "
+                     f"reference is the first frame of the clip, so it has to be a still.")
+        if int(asset["bytes"] or 0) > veo.MAX_REFERENCE_IMAGE_BYTES:
+            raise HTTPException(
+                400, f"{asset['filename']} is {int(asset['bytes']) // (1024 * 1024)} MB; Veo "
+                     f"accepts a reference image up to "
+                     f"{veo.MAX_REFERENCE_IMAGE_BYTES // (1024 * 1024)} MB.")
+        if duration_seconds != veo.REFERENCE_IMAGE_DURATION:
+            raise HTTPException(
+                400, f"Reference-image-to-video is only supported at "
+                     f"{veo.REFERENCE_IMAGE_DURATION} seconds on Veo 3.1, and this campaign is "
+                     f"set to {duration_seconds}. Change the clip length or drop the reference "
+                     f"image -- the length is not adjusted silently, because it is what the "
+                     f"cost estimate is calculated from.")
+        # A first frame belongs to the shot that opens the cut and nowhere else: attaching it to
+        # all N scenes would make every clip start from the same image, which is not a
+        # storyboard. It goes on the lowest-numbered scene that will actually be generated,
+        # because putting it on a beat stored `blocked` would discard it in silence.
+        openable = sorted(int(s["scene_index"]) for s in scenes
+                          if s.get("generate")
+                          and not veo.prompt_problems(s.get("prompt") or ""))
+        if not openable:
+            raise HTTPException(
+                400, "No scene in this storyboard can be generated, so there is nothing for a "
+                     "reference image to open. Fix the prompts first.")
+        reference_slot = openable[0]
 
     generated = [s for s in scenes if s.get("generate")]
     estimate = veo.estimate_cost_usd(model_tier, duration_seconds, len(generated))
@@ -436,19 +583,23 @@ def create_pack(*, org_id: int, requested_by: int, title: str, topic: str, objec
         one("""INSERT INTO veo_scenes
                  (org_id, scene_pack_id, project_id, scene_index, label, prompt,
                   negative_prompt, model, model_tier, duration_seconds, aspect_ratio,
-                  resolution, status, estimated_cost_usd, last_error)
-               VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                  resolution, reference_asset_id, status, estimated_cost_usd, last_error)
+               VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
                ON CONFLICT (scene_pack_id, scene_index) DO NOTHING
                RETURNING id""",
             (org_id, pack["id"], project_id, int(scene["scene_index"]),
              str(scene.get("label") or "")[:80], (scene.get("prompt") or "")[:2000],
              (scene.get("negative_prompt") or "")[:500], veo.model_for(model_tier), model_tier,
-             duration_seconds, aspect_ratio, resolution, status,
+             duration_seconds, aspect_ratio, resolution,
+             reference_asset_id if int(scene["scene_index"]) == reference_slot else None,
+             status,
              veo.estimate_cost_usd(model_tier, duration_seconds, 1)
              if status == "queued" else None, error))
 
     audit("veo_pack_created", f"pack #{pack['id']}",
-          f"{len(scenes)} scenes, {model_tier}, {aspect_ratio}, {duration_seconds}s")
+          f"{len(scenes)} scenes, {model_tier}, {aspect_ratio}, {duration_seconds}s"
+          + (f", reference asset #{reference_asset_id} on scene {reference_slot}"
+             if reference_asset_id else ""))
     if autostart:
         start_pack(pack["id"], org_id)
     return get_pack(pack["id"], org_id)
@@ -719,8 +870,12 @@ def _store_scene(scene: dict, operation: veo.Operation) -> dict:
          json.dumps(probe.get("raw")) if probe.get("raw") else None,
          _requester_of(scene["scene_pack_id"])))
 
+    # `clip_source` is written here, not left to the column default, because a scene an operator
+    # previously filled from the library and then retried must flip back to 'generated' -- and
+    # the function that stores a generated clip is the right place to assert that.
     q("""UPDATE veo_scenes
-            SET status = 'ready', media_asset_id = %s, storage_key = %s,
+            SET status = 'ready', clip_source = 'generated',
+                media_asset_id = %s, storage_key = %s,
                 duration_actual_s = %s, width = %s, height = %s,
                 completed_at = now(), last_error = NULL
           WHERE id = %s""",
@@ -887,10 +1042,13 @@ def retry_scene(scene_id: int, org_id: int, *, prompt: str | None = None,
     q("""UPDATE jobs SET idempotency_key = NULL
           WHERE idempotency_key LIKE %s AND status IN ('done','failed','cancelled')""",
       (f"veo:scene:{scene_id}:%",))
+    # `clip_source` goes back to 'generated' here rather than only on success: between a retry
+    # and the clip landing, a scene an operator had filled from the library would otherwise read
+    # as a real recording while Veo was busy generating a replacement for it.
     q("""UPDATE veo_scenes
             SET status = 'queued', prompt = %s, provider_operation_id = NULL, poll_count = 0,
                 retry_count = retry_count + 1, last_error = NULL, completed_at = NULL,
-                submitted_at = NULL,
+                submitted_at = NULL, clip_source = 'generated',
                 estimated_cost_usd = %s
           WHERE id = %s""",
       (new_prompt[:2000],
@@ -940,6 +1098,130 @@ def cancel_pack(pack_id: int, org_id: int, *, actor_id: int | None = None) -> di
           WHERE id = %s AND org_id = %s""", (pack_id, org_id))
     audit("veo_pack_cancelled", f"pack #{pack_id}", f"{len(live)} scene(s) stopped")
     return {"pack_id": pack_id, "stopped": len(live)}
+
+
+def move_scene(scene_id: int, org_id: int, direction: str) -> dict:
+    """Swap a scene with its neighbour. Changes the order of the cut and nothing else.
+
+    `scene_index` is what `ready_clips_for_project` orders by, and therefore what decides the
+    sequence `video._render` composes. Reordering is a column swap: no clip is re-fetched,
+    re-stored or regenerated, and nothing is billed. It is allowed at any scene status, because
+    the order of the storyboard is a decision about the cut and a scene still generating will
+    land in whatever slot it then holds.
+
+    THE SWAP IS THREE STATEMENTS, NOT ONE. `uq_veo_scenes_slot` is a unique index, and
+    PostgreSQL enforces a unique index as each row is written rather than at the end of the
+    statement -- so a single `UPDATE ... SET scene_index = CASE id ... END` over both rows
+    raises a duplicate key the moment the first row lands on the other's slot. One scene
+    therefore parks on a free slot, the other takes its place, and the parked one lands.
+
+    The park slot is computed from the pack's own maximum rather than being a negative
+    sentinel, because `CHECK (scene_index > 0)` rejects negatives -- the obvious trick does not
+    work here, and finding that out from a constraint violation in production would be the
+    expensive way to learn it.
+
+    All three statements run in one `tx()`. Without it a crash in the middle leaves a scene
+    parked above the storyboard, where it renders as a missing beat and sorts last in the cut.
+    """
+    if direction not in ("up", "down"):
+        raise HTTPException(400, "A scene moves up or down.")
+    scene = one("SELECT * FROM veo_scenes WHERE id = %s AND org_id = %s", (scene_id, org_id))
+    if scene is None:
+        raise HTTPException(404, "No such scene.")
+
+    if direction == "up":
+        neighbour = one("""SELECT id, scene_index FROM veo_scenes
+                            WHERE scene_pack_id = %s AND org_id = %s AND scene_index < %s
+                            ORDER BY scene_index DESC LIMIT 1""",
+                        (scene["scene_pack_id"], org_id, scene["scene_index"]))
+    else:
+        neighbour = one("""SELECT id, scene_index FROM veo_scenes
+                            WHERE scene_pack_id = %s AND org_id = %s AND scene_index > %s
+                            ORDER BY scene_index ASC LIMIT 1""",
+                        (scene["scene_pack_id"], org_id, scene["scene_index"]))
+    if neighbour is None:
+        raise HTTPException(
+            400, f"Scene {scene['scene_index']} is already {'first' if direction == 'up' else 'last'} "
+                 f"in this storyboard.")
+
+    ceiling = one("""SELECT max(scene_index) AS top FROM veo_scenes
+                      WHERE scene_pack_id = %s""", (scene["scene_pack_id"],))
+    park = int(ceiling["top"] or 0) + 1
+
+    here, there = int(scene["scene_index"]), int(neighbour["scene_index"])
+    with tx() as c:
+        tq(c, "UPDATE veo_scenes SET scene_index = %s WHERE id = %s", (park, scene["id"]))
+        tq(c, "UPDATE veo_scenes SET scene_index = %s WHERE id = %s", (here, neighbour["id"]))
+        tq(c, "UPDATE veo_scenes SET scene_index = %s WHERE id = %s", (there, scene["id"]))
+
+    # The project's b-roll artefact was written in the old order, so it is now stale. Rewriting
+    # it here is what makes a reorder visible to the renderer; leaving it would mean the page
+    # showed one sequence and the next render produced another.
+    _publish_clips_to_project(scene)
+    audit("veo_scene_moved", f"scene #{scene_id}",
+          f"pack #{scene['scene_pack_id']}: slot {here} -> {there}")
+    return {"scene_id": scene_id, "from": here, "to": there}
+
+
+def replace_scene_clip(scene_id: int, org_id: int, asset_id: int, *,
+                       actor_id: int | None = None) -> dict:
+    """Point a scene at a video already in the media library instead of a generated one.
+
+    Two real needs, one function. The storyboard's `product_demo` beat is stored `blocked` on
+    purpose and can only ever be filled this way -- a model asked for a VyomQuant screen invents
+    one, and an invented screen in an advertisement misrepresents the product. And a generation
+    an operator simply does not like is replaced here rather than regenerated, which is the
+    difference between a free substitution and another charge.
+
+    The asset must be a `video` row in this organisation's library. It is not copied: the scene
+    points at the existing `media_assets` row and its `storage_key`, so there is still one file
+    and one library, and deleting the asset nulls the pointer through the existing foreign key
+    rather than leaving a scene referring to bytes that are gone.
+
+    `estimated_cost_usd` is left exactly as it was. If this scene previously failed after a real
+    submission, that money was spent and `veo_usage_events` records it; zeroing the column to
+    reflect "this clip was not generated" would quietly erase a charge from the pack's history.
+    What gets written is a new usage row saying a substitution happened and that it cost nothing.
+    """
+    scene = one("SELECT * FROM veo_scenes WHERE id = %s AND org_id = %s", (scene_id, org_id))
+    if scene is None:
+        raise HTTPException(404, "No such scene.")
+    if scene["status"] in IN_FLIGHT_SCENE:
+        raise HTTPException(
+            400, f"This scene is {scene['status']}. A generation is in flight and would "
+                 f"overwrite the replacement when it lands -- cancel it first.")
+
+    asset = one("""SELECT id, kind, filename, storage_key, duration_s, width, height
+                     FROM media_assets WHERE id = %s AND org_id = %s""", (asset_id, org_id))
+    if asset is None:
+        raise HTTPException(400, "That asset is not in this organisation's media library.")
+    if asset["kind"] != "video":
+        raise HTTPException(
+            400, f"Asset #{asset_id} is a {asset['kind']}. A scene in the cut has to be a "
+                 f"video clip.")
+    if not asset["storage_key"]:
+        raise HTTPException(400, f"Asset #{asset_id} has no stored file to use.")
+
+    previous = scene["status"]
+    # `clip_source` rather than a sentence in `last_error`. The scene is healthy, so the error
+    # column must stay empty -- and a reviewer approving a cut has to be able to tell which
+    # footage is synthetic, which makes this a fact about the row rather than a note on it.
+    q("""UPDATE veo_scenes
+            SET status = 'ready', clip_source = 'operator_supplied',
+                media_asset_id = %s, storage_key = %s,
+                duration_actual_s = %s, width = %s, height = %s,
+                completed_at = now(), last_error = NULL
+          WHERE id = %s""",
+      (asset["id"], asset["storage_key"], asset["duration_s"], asset["width"], asset["height"],
+       scene_id))
+    _usage(scene, scene["scene_pack_id"], org_id, "stored", actor_id=actor_id, estimate=None,
+           detail=f"operator substituted media asset #{asset['id']} ({asset['filename']}) "
+                  f"for a generated clip; no provider call, no charge")
+    _publish_clips_to_project(scene)
+    _roll_up(scene["scene_pack_id"])
+    audit("veo_scene_replaced", f"scene #{scene_id}",
+          f"asset #{asset['id']} replaces a {previous} scene")
+    return {"scene_id": scene_id, "asset_id": asset["id"], "previous_status": previous}
 
 
 def send_to_approval(pack_id: int, org_id: int, user) -> dict:
@@ -1003,6 +1285,8 @@ def veo_home(user=Depends(require_viewer), status: str = "", model: str = "",
     caps = veo.capabilities()
     spend = spend_summary(org_id)
     packs = list_packs(org_id, status=status, model=model, search=search)
+    snapshot = queue_snapshot(org_id)
+    clips = generated_clips(org_id)
     ok, _problems = veo.ready()
 
     cards = "".join(
@@ -1020,7 +1304,7 @@ readable text, logos, figures, disclaimers and calls to action are overlaid duri
 real recordings and real brand assets &mdash; never generated. Prompts asking for those are
 refused before anything is sent.</p>
 {_flash(msg, error)}
-{_provider_card(caps)}
+{_provider_card(caps, snapshot)}
 <div class=grid>{cards}</div>
 {_spend_card(spend)}
 <div class="card row">
@@ -1028,11 +1312,21 @@ refused before anything is sent.</p>
   <div class=muted style="align-self:center">{'' if ok else
     'Generation is unavailable until the provider status above is green.'}</div>
 </div>
+{_library_card(clips)}
 {_history_card(packs, status, model, search)}
 {_rendering_card()}""", "veo")
 
 
-def _provider_card(caps: dict[str, tuple[bool, str]]) -> str:
+def _provider_card(caps: dict[str, tuple[bool, str]],
+                   snapshot: dict | None = None) -> str:
+    """Configuration state, plus what the provider has actually done lately.
+
+    The configuration table alone answers "could this work". It does not answer "is it
+    working", and those come apart in the way that matters: every check can read green while
+    nothing has completed for two days. So the card also carries the last stored clip, the
+    live queue, and the last five failures with their reasons -- the three things an operator
+    looks for before deciding whether to press Generate again or go and read a log.
+    """
     rows = "".join(
         f"<tr><td>{esc(name.replace('_', ' ').title())}</td>"
         f"<td><span class=\"pill {'ok' if ok else 'bad'}\">"
@@ -1042,7 +1336,135 @@ def _provider_card(caps: dict[str, tuple[bool, str]]) -> str:
     return (f"<div class=card><h2>Provider status</h2>"
             f"<p class=muted>Configuration variable <em>names</em> only. No credential, project "
             f"identifier or key is shown on this page or written to a log.</p>"
-            f"<table><tr><th>Check</th><th>State</th><th>Detail</th></tr>{rows}</table></div>")
+            f"<table><tr><th>Check</th><th>State</th><th>Detail</th></tr>{rows}</table>"
+            f"{_activity_block(snapshot or {})}</div>")
+
+
+def _activity_block(snapshot: dict) -> str:
+    """Last success, live queue and recent failures. Empty-safe on a fresh deployment."""
+    if not snapshot:
+        return ""
+    last = snapshot.get("last_success")
+    if last and last.get("completed_at"):
+        last_line = (f"{last['completed_at']:%d %b %Y %H:%M} UTC &mdash; scene "
+                     f"{last['scene_index']} of "
+                     f'<a href="/admin/veo/{last["scene_pack_id"]}">'
+                     f"pack #{last['scene_pack_id']}</a>")
+    else:
+        last_line = ("<span class=muted>no clip has been generated and stored on this "
+                     "deployment yet</span>")
+
+    queue = snapshot.get("queue") or {}
+    if queue:
+        queue_line = ", ".join(f"{n} {name}" for name, n in sorted(queue.items()))
+    else:
+        queue_line = "<span class=muted>nothing in flight</span>"
+
+    failures = snapshot.get("failures") or []
+    if failures:
+        items = "".join(
+            f"<li><a href=\"/admin/veo/{f['scene_pack_id']}\">pack #{f['scene_pack_id']}</a> "
+            f"scene {f['scene_index']} "
+            f"<span class=\"pill {STATUS_PILL.get(f['status'], '')}\">{esc(f['status'])}</span>"
+            + (f" <span class=muted>after {f['retry_count']} retries</span>"
+               if f["retry_count"] else "")
+            + f"<div class=muted style=\"overflow-wrap:anywhere\">"
+              f"{esc((f['last_error'] or 'no reason recorded')[:300])}</div></li>"
+            for f in failures)
+        failure_block = (f"<p style=\"margin-bottom:4px\"><strong>Recent failures</strong></p>"
+                         f"<ul style=\"margin-top:0\">{items}</ul>")
+    else:
+        failure_block = ("<p class=muted><strong>Recent failures</strong> &mdash; none "
+                         "recorded.</p>")
+
+    return (f'<div style="margin-top:14px">'
+            f"<p style=\"margin-bottom:4px\"><strong>Last successful generation</strong> "
+            f"&mdash; {last_line}</p>"
+            f"<p style=\"margin-bottom:10px\"><strong>Current generation queue</strong> "
+            f"&mdash; {queue_line}</p>"
+            f"{failure_block}</div>")
+
+
+def _library_card(clips: list[dict]) -> str:
+    """Every stored clip this organisation owns, with where it came from and where it stands.
+
+    Not a second media library: each row links into `/admin/media`, which is the library. What
+    this adds is the Veo-shaped context `/admin/media` has no column for -- which campaign and
+    beat a clip belongs to, what it was estimated to cost, and whether it has been through the
+    approval workflow. The approval column reads from `social_content_items`, so a clip reads as
+    `not submitted` until someone actually sends its pack for review.
+    """
+    if not clips:
+        return ("<div class=card><h2>Generated media library</h2>"
+                "<p class=muted>No clip has been generated yet. Clips appear here once a "
+                "campaign's scenes are stored, and each one is also an ordinary asset in "
+                '<a href="/admin/media">the media library</a>.</p></div>')
+
+    rows = "".join(_library_row(c) for c in clips)
+    return f"""<div class=card><h2>Generated media library</h2>
+<p class=muted>{len(clips)} stored clip(s). Each is a <code>media_assets</code> row with
+<code>origin='generated'</code>, so it also appears in
+<a href="/admin/media">the media library</a> and can be converted for any destination. Stored on
+the <strong>{esc(storage.backend())}</strong> media backend.</p>
+<table><tr><th>Clip</th><th>Source</th><th>Campaign</th><th>Beat</th><th>Length</th>
+<th>Format</th><th>Model</th><th>Est. cost</th><th>Stored</th><th>Review</th></tr>
+{rows}</table></div>"""
+
+
+#: How a clip's review state reads when nothing has been submitted for it. Spelled out rather
+#: than left blank, because a blank cell and "nobody has reviewed this" look identical and only
+#: one of them is a finding.
+_REVIEW_PILL = {
+    None: ("", "not submitted"),
+    "preparing": ("", "preparing"),
+    "awaiting_review": ("warn", "awaiting review"),
+    "changes_requested": ("bad", "changes requested"),
+    "approved": ("ok", "approved"),
+    "scheduled": ("ok", "scheduled"),
+    "publishing": ("warn", "publishing"),
+    "complete": ("ok", "published"),
+    "cancelled": ("", "cancelled"),
+}
+
+
+def _library_row(clip: dict) -> str:
+    asset = clip["media_asset_id"]
+    preview = (f'<a href="/admin/media/{asset}">asset #{asset}</a>' if asset
+               else "<span class=muted>asset deleted</span>")
+    filename = (f'<div class=muted style="overflow-wrap:anywhere">'
+                f'{esc((clip["filename"] or "")[:44])}</div>' if clip["filename"] else "")
+    # The probed length, when ffprobe ran, and the requested length otherwise. Labelled so the
+    # two are not confused: one is what the file is, the other is what was asked for.
+    if clip["duration_actual_s"]:
+        length = f"{float(clip['duration_actual_s']):.1f}s"
+    else:
+        length = (f"{clip['duration_seconds']}s "
+                  f"<span class=muted title=\"not probed on this host\">requested</span>")
+    dimensions = (f' {clip["asset_width"]}&times;{clip["asset_height"]}'
+                  if clip["asset_width"] and clip["asset_height"] else "")
+    pill, label = _REVIEW_PILL.get(clip["review_status"], ("", clip["review_status"] or ""))
+    campaign = (f'<a href="/admin/veo/{clip["pack_id"]}">#{clip["pack_id"]}</a> '
+                f'{esc((clip["pack_title"] or clip["pack_topic"] or "untitled")[:38])}')
+    when = (f"{clip['completed_at']:%d %b %H:%M}" if clip["completed_at"]
+            else "<span class=muted>unknown</span>")
+    # Spelled out on every row. A real screen recording sitting unmarked in a card headed
+    # "Generated media library" is a misrepresentation in the opposite direction to the one the
+    # prompt rules guard against, and a reviewer approving a cut has to know which is which.
+    source = ("<span class=pill>AI generated</span>"
+              if clip["clip_source"] == "generated"
+              else '<span class="pill ok">real recording</span>')
+    return (
+        f"<tr><td>{preview}{filename}</td>"
+        f"<td>{source}</td>"
+        f"<td>{campaign}</td>"
+        f"<td class=muted>{clip['scene_index']}. {esc(clip['label'] or '')}</td>"
+        f"<td class=muted>{length}</td>"
+        f"<td class=muted>{esc(clip['aspect_ratio'])} {esc(clip['resolution'])}"
+        f"{dimensions}</td>"
+        f"<td class=muted>{esc(clip['model_tier'])}</td>"
+        f"<td class=muted>{_money_or_unknown(clip['estimated_cost_usd'])}</td>"
+        f"<td class=muted>{when}</td>"
+        f'<td><span class="pill {pill}">{esc(label)}</span></td></tr>')
 
 
 def _spend_card(spend: dict) -> str:
@@ -1167,6 +1589,28 @@ def new_pack_form(user=Depends(require_editor), error: str = "", project_id: int
         f'<label style="font-weight:400"><input type=checkbox name=platforms value="{key}"> '
         f'{esc(spec.label)}</label> '
         for key, spec in sorted(media.PLATFORM_SPECS.items()))
+    images = reference_image_options(org_id)
+    reference_options = "".join(
+        f'<option value="{img["id"]}">#{img["id"]} {esc(img["filename"][:50])}'
+        + (f' &mdash; {img["width"]}&times;{img["height"]}'
+           if img["width"] and img["height"] else "")
+        + "</option>"
+        for img in images)
+    reference_field = (
+        f'<label>Reference image for the opening shot (optional)</label>'
+        f'<select name=reference_asset_id>'
+        f'<option value="0">none &mdash; generate the first frame too</option>'
+        f'{reference_options}</select>'
+        f'<p class=muted>Veo 3.1 only accepts a reference image on an '
+        f'{veo.REFERENCE_IMAGE_DURATION}-second clip, so choosing one requires '
+        f'{veo.REFERENCE_IMAGE_DURATION} seconds per scene above. It is applied to the first '
+        f'generated scene only &mdash; a first frame on every scene would make every clip open '
+        f'the same way.</p>'
+        if images else
+        '<p class=muted>No image in the media library is small enough to use as a reference '
+        f'first frame (the provider ceiling is '
+        f'{veo.MAX_REFERENCE_IMAGE_BYTES // (1024 * 1024)} MB). Upload one at '
+        '<a href="/admin/media">the media library</a> to enable image-to-video.</p>')
     blocker = "" if ok else (
         "<div class=card><h2>Generation is unavailable</h2><ul>"
         + "".join(f"<li class=muted>{esc(p)}</li>" for p in problems)
@@ -1215,6 +1659,20 @@ def new_pack_form(user=Depends(require_editor), error: str = "", project_id: int
   <select name=scene_count>{"".join(
       f'<option value="{n}" {"selected" if n == min(5, veo.max_scenes()) else ""}>{n}</option>'
       for n in range(1, veo.max_scenes() + 1))}</select>
+  {reference_field}
+  <label>Scene direction (optional)</label>
+  <textarea name=scene_instructions rows=4 maxlength=1500
+    placeholder="e.g. shoot at dawn in Mumbai; one recurring character; handheld, no drone shots"
+    ></textarea>
+  <p class=muted>Passed to the prompt writer verbatim and followed where it does not conflict
+  with the generation rules. It cannot unlock a screen, readable text, a figure or a performance
+  claim: every drafted prompt is re-checked against those rules afterwards, and one that breaks
+  them is stored blocked rather than sent.</p>
+  <label>Negative prompt for every scene (optional)</label>
+  <input name=negative_prompt maxlength=500
+    placeholder="text, watermark, user interface, charts, numbers">
+  <p class=muted>What to keep out of frame. Leave empty and each scene gets the prompt writer's
+  own suggestion; fill it in and yours is used for every scene instead.</p>
   <label>Campaign budget in USD (optional)</label>
   <input name=budget_usd type=number step="0.01" min="0"
     placeholder="leave empty for no pack ceiling">
@@ -1232,18 +1690,20 @@ def create_pack_route(
     platforms: list[str] = Form(default=[]), model_tier: str = Form("fast"),
     aspect_ratio: str = Form("9:16"), resolution: str = Form("720p"),
     duration_seconds: int = Form(8), scene_count: int = Form(5),
-    budget_usd: str = Form(""),
+    budget_usd: str = Form(""), scene_instructions: str = Form(""),
+    negative_prompt: str = Form(""), reference_asset_id: int = Form(0),
 ):
     org_id = require_org()
     try:
         scenes = plan_storyboard(
             topic=topic, objective=objective, audience=audience, visual_style=visual_style,
-            scene_count=max(1, min(int(scene_count), veo.max_scenes())))
+            scene_count=max(1, min(int(scene_count), veo.max_scenes())),
+            instructions=scene_instructions, negative_prompt=negative_prompt)
     except Exception as exc:  # noqa: BLE001 - the model call is the only thing that fails here
         log.exception("veo storyboard planning failed")
         return RedirectResponse(
             f"/admin/veo/new?error=The+storyboard+could+not+be+drafted+"
-            f"({type(exc).__name__}).+Check+ANTHROPIC_API_KEY.", status_code=303)
+            f"({type(exc).__name__}).+Check+XAI_API_KEY.", status_code=303)
 
     budget = None
     if (budget_usd or "").strip():
@@ -1252,13 +1712,22 @@ def create_pack_route(
         except ValueError:
             budget = None
 
-    pack = create_pack(
-        org_id=org_id, requested_by=user["id"], title=title, topic=topic, objective=objective,
-        audience=audience, visual_style=visual_style,
-        platforms=[p for p in platforms if p], model_tier=model_tier,
-        aspect_ratio=aspect_ratio, resolution=resolution,
-        duration_seconds=int(duration_seconds), scenes=scenes,
-        project_id=project_id or None, budget_usd=budget)
+    # A rejected reference image comes back as a 400 from `create_pack`. Letting that bubble
+    # would render the framework's error page and lose everything the operator typed, for a
+    # mistake whose whole fix is picking a different option -- so it is turned back into the
+    # form it came from, with the reason on it.
+    try:
+        pack = create_pack(
+            org_id=org_id, requested_by=user["id"], title=title, topic=topic,
+            objective=objective, audience=audience, visual_style=visual_style,
+            platforms=[p for p in platforms if p], model_tier=model_tier,
+            aspect_ratio=aspect_ratio, resolution=resolution,
+            duration_seconds=int(duration_seconds), scenes=scenes,
+            project_id=project_id or None, budget_usd=budget,
+            reference_asset_id=reference_asset_id or None)
+    except HTTPException as exc:
+        return RedirectResponse(
+            f"/admin/veo/new?error={_qs(exc.detail)}", status_code=303)
     return RedirectResponse(f"/admin/veo/{pack['id']}", status_code=303)
 
 
@@ -1312,21 +1781,40 @@ def pack_page(pack_id: int, user=Depends(require_viewer), msg: str = "", error: 
 {'' if ok else '<p class=muted><strong>Generation unavailable:</strong> '
  + esc(' '.join(problems)) + '</p>'}</div>
 <div class="card row">{''.join(actions) or '<span class=muted>No actions available.</span>'}</div>
-{_scenes_card(pack, scenes)}
+{_scenes_card(pack, scenes, library_videos(org_id))}
 {_pack_history_card(pack_id, org_id)}""", "veo")
 
 
-def _scenes_card(pack: dict, scenes: list[dict]) -> str:
-    rows = "".join(_scene_row(pack, s) for s in scenes) or \
+def _scenes_card(pack: dict, scenes: list[dict], library: list[dict]) -> str:
+    """The storyboard, in the order it will be cut, with the controls that change that order.
+
+    `library` is the organisation's video assets, passed in rather than queried per row: five
+    scenes would otherwise mean five identical queries for one unchanging list.
+    """
+    options = "".join(
+        f'<option value="{a["id"]}">#{a["id"]} {esc(a["filename"][:44])}'
+        + (f' &mdash; {float(a["duration_s"]):.0f}s' if a["duration_s"] else "")
+        + "</option>"
+        for a in library)
+    total = len(scenes)
+    rows = "".join(_scene_row(pack, s, options, index, total)
+                   for index, s in enumerate(scenes)) or \
         '<tr><td colspan=7 class=muted>No scenes.</td></tr>'
+    note = ("" if library else
+            "<p class=muted>There is no video in the media library yet, so no scene can be "
+            'filled from a real recording. Upload one at <a href="/admin/media">the media '
+            "library</a>.</p>")
     return f"""<div class=card><h2>Scenes</h2>
 <p class=muted>Each scene is one independently billed Veo operation. Retrying one does not
-regenerate the others.</p>
+regenerate the others. The order below is the order the renderer composes, and moving a scene
+costs nothing &mdash; it swaps two slot numbers and re-publishes the sequence.</p>
+{note}
 <table><tr><th>#</th><th>Beat</th><th>Prompt</th><th>Status</th><th>Clip</th>
-<th>Est. cost</th><th></th></tr>{rows}</table></div>"""
+<th>Est. cost</th><th>Order &amp; source</th></tr>{rows}</table></div>"""
 
 
-def _scene_row(pack: dict, scene: dict) -> str:
+def _scene_row(pack: dict, scene: dict, library_options: str,
+               position: int, total: int) -> str:
     clip = ("<span class=muted>&mdash;</span>" if not scene["media_asset_id"]
             else f'<a href="/admin/media/{scene["media_asset_id"]}">asset '
                  f'#{scene["media_asset_id"]}</a>')
@@ -1334,6 +1822,12 @@ def _scene_row(pack: dict, scene: dict) -> str:
              f'{esc(scene["last_error"])}</div>' if scene["last_error"] else "")
     retries = (f"<div class=muted>{scene['retry_count']} retries</div>"
                if scene["retry_count"] else "")
+    reference = (f'<div class=muted>opens from asset '
+                 f'<a href="/admin/media/{scene["reference_asset_id"]}">'
+                 f'#{scene["reference_asset_id"]}</a></div>'
+                 if scene.get("reference_asset_id") else "")
+    supplied = ('<div><span class="pill ok">real recording</span></div>'
+                if scene.get("clip_source") == "operator_supplied" else "")
     buttons = []
     if scene["status"] in TERMINAL_SCENE and scene["status"] != "cancelled":
         buttons.append(
@@ -1343,6 +1837,37 @@ def _scene_row(pack: dict, scene: dict) -> str:
         buttons.append(
             f'<form method=post action="/admin/veo/scene/{scene["id"]}/cancel">'
             f'<button class=ghost style="padding:4px 10px">Cancel</button></form>')
+
+    # Up on the first row and down on the last are rendered disabled rather than hidden, so the
+    # control does not move between rows as the storyboard is reordered.
+    order = (
+        f'<form method=post action="/admin/veo/scene/{scene["id"]}/move" '
+        f'style="display:inline">'
+        f'<input type=hidden name=direction value="up">'
+        f'<button class=ghost style="padding:4px 9px" title="Move earlier in the cut"'
+        f'{" disabled" if position == 0 else ""}>&uarr;</button></form> '
+        f'<form method=post action="/admin/veo/scene/{scene["id"]}/move" '
+        f'style="display:inline">'
+        f'<input type=hidden name=direction value="down">'
+        f'<button class=ghost style="padding:4px 9px" title="Move later in the cut"'
+        f'{" disabled" if position == total - 1 else ""}>&darr;</button></form>')
+
+    # A scene whose generation is in flight cannot be replaced: the poll that lands would
+    # overwrite the substitution, so offering the control would be offering a silent revert.
+    if scene["status"] in IN_FLIGHT_SCENE:
+        replace = ('<div class=muted style="margin-top:6px">Generating &mdash; replace once '
+                   'it finishes.</div>')
+    elif not library_options:
+        replace = ""
+    else:
+        replace = (
+            f'<form method=post action="/admin/veo/scene/{scene["id"]}/replace" '
+            f'style="margin-top:6px">'
+            f'<select name=asset_id style="max-width:220px">'
+            f'<option value="0">use a real recording&hellip;</option>'
+            f'{library_options}</select> '
+            f'<button class=ghost style="padding:4px 10px">Replace</button></form>')
+
     return (
         f"<tr><td>{scene['scene_index']}</td>"
         f"<td>{esc(scene['label'])}</td>"
@@ -1350,10 +1875,13 @@ def _scene_row(pack: dict, scene: dict) -> str:
         f"{error}</td>"
         f"<td><span class=\"pill {STATUS_PILL.get(scene['status'], '')}\" "
         f"title=\"{esc(SCENE_STATUS_HELP.get(scene['status'], ''))}\">"
-        f"{esc(scene['status'])}</span>{retries}</td>"
+        f"{esc(scene['status'])}</span>{retries}{reference}{supplied}</td>"
         f"<td>{clip}</td>"
         f"<td class=muted>{_money_or_unknown(scene['estimated_cost_usd'])}</td>"
-        f"<td>{''.join(buttons)}</td></tr>")
+        f"<td>{order}{replace}{''.join(buttons)}</td></tr>")
+
+
+
 
 
 def _pack_history_card(pack_id: int, org_id: int) -> str:
@@ -1436,6 +1964,46 @@ def cancel_scene_route(scene_id: int, user=Depends(require_editor)):
             f"/admin/veo/{scene['scene_pack_id']}?error={_qs(exc.detail)}", status_code=303)
     return RedirectResponse(
         f"/admin/veo/{scene['scene_pack_id']}?msg={_qs('Scene cancelled.')}", status_code=303)
+
+
+@router.post("/admin/veo/scene/{scene_id}/move")
+def move_scene_route(scene_id: int, user=Depends(require_editor), direction: str = Form("up")):
+    """Reordering is `editor`, not `admin`: it changes the cut, not the spending."""
+    org_id = require_org()
+    scene = one("SELECT scene_pack_id FROM veo_scenes WHERE id = %s AND org_id = %s",
+                (scene_id, org_id))
+    if scene is None:
+        raise HTTPException(404, "No such scene.")
+    try:
+        moved = move_scene(scene_id, org_id, direction)
+    except HTTPException as exc:
+        return RedirectResponse(
+            f"/admin/veo/{scene['scene_pack_id']}?error={_qs(exc.detail)}", status_code=303)
+    note = f"Scene moved from slot {moved['from']} to slot {moved['to']}."
+    return RedirectResponse(
+        f"/admin/veo/{scene['scene_pack_id']}?msg={_qs(note)}", status_code=303)
+
+
+@router.post("/admin/veo/scene/{scene_id}/replace")
+def replace_scene_route(scene_id: int, user=Depends(require_editor), asset_id: int = Form(0)):
+    org_id = require_org()
+    scene = one("SELECT scene_pack_id FROM veo_scenes WHERE id = %s AND org_id = %s",
+                (scene_id, org_id))
+    if scene is None:
+        raise HTTPException(404, "No such scene.")
+    if not asset_id:
+        return RedirectResponse(
+            f"/admin/veo/{scene['scene_pack_id']}"
+            f"?error={_qs('Choose a video from the media library to use for this scene.')}",
+            status_code=303)
+    try:
+        replace_scene_clip(scene_id, org_id, asset_id, actor_id=user["id"])
+    except HTTPException as exc:
+        return RedirectResponse(
+            f"/admin/veo/{scene['scene_pack_id']}?error={_qs(exc.detail)}", status_code=303)
+    return RedirectResponse(
+        f"/admin/veo/{scene['scene_pack_id']}"
+        f"?msg={_qs(f'Scene now uses media asset #{asset_id}.')}", status_code=303)
 
 
 @router.post("/admin/veo/{pack_id}/budget")

@@ -114,6 +114,15 @@ PERSON_GENERATION_VALUES: tuple[str, ...] = ("allow_adult", "disallow")
 MAX_PROMPT_CHARS: int = 2000
 MIN_PROMPT_CHARS: int = 12
 
+#: The documented default request rate for Veo generation on Vertex AI, per project per region.
+#: Transcribed from the quota documentation, not measured, and said as such wherever it is
+#: reported: a project's actual quota can be lower after a region move or higher after an
+#: increase request, and this number is neither.
+DOCUMENTED_REQUESTS_PER_MINUTE: int = 50
+
+#: The Cloud Quotas service name Vertex AI quotas live under. Needed to read the real figure.
+QUOTA_SERVICE: str = "aiplatform.googleapis.com"
+
 
 # ---------------------------------------------------------------------------------------------
 # configuration
@@ -1158,6 +1167,63 @@ def _model_check(tier: str) -> tuple[bool, str]:
     return True, f"{name} is readable, so the API is enabled and the caller has permission."
 
 
+def _quota_check() -> tuple[bool, str, bool]:
+    """Report the project's real Veo request quota when it can be read, and say so when it cannot.
+
+    Returns `(ok, detail, skipped)`.
+
+    THIS STEP NEVER FAILS PREFLIGHT, AND THAT IS DELIBERATE. A quota is not provider access: a
+    project with the documented default quota and no way to read it generates video perfectly
+    well. Returning a failure here would gate `VEO_ENABLED` on an optional client library,
+    which would teach operators to ignore the exit code -- and an exit code nobody trusts is
+    worse than no check. So an unreadable quota is reported `skipped`, with the documented
+    default named as documentation rather than as a measurement.
+
+    The read itself needs `roles/cloudquotas.viewer`, which the generation service account has
+    no reason to hold. That is the common case, not an error, and it reads as "not verifiable
+    from here" rather than as a permission problem to go and fix.
+    """
+    documented = (f"Not verifiable from this host. Google documents a default of "
+                  f"{DOCUMENTED_REQUESTS_PER_MINUTE} generation requests per minute per "
+                  f"project per region; this deployment submits one scene per job tick, well "
+                  f"under it. Confirm the project's real figure in the Google Cloud console "
+                  f"under IAM & Admin > Quotas.")
+    try:
+        from google.cloud import cloudquotas_v1
+    except ImportError:
+        return True, ("google-cloud-quotas is not installed, so the live quota cannot be read. "
+                      + documented), True
+    if not project():
+        return True, "GOOGLE_CLOUD_PROJECT is not set, so there is no project to query.", True
+    try:
+        client = cloudquotas_v1.CloudQuotasClient()
+        parent = (f"projects/{project()}/locations/{location()}/services/{QUOTA_SERVICE}")
+        found: list[str] = []
+        for info in client.list_quota_infos(parent=parent):
+            name = (getattr(info, "metric_display_name", "") or "").lower()
+            if "veo" not in name and "video" not in name:
+                continue
+            dimensions = getattr(info, "dimensions_infos", None) or []
+            value = ""
+            for dimension in dimensions:
+                details = getattr(dimension, "details", None)
+                if details is not None and getattr(details, "value", None) is not None:
+                    value = str(details.value)
+                    break
+            found.append(f"{getattr(info, 'metric_display_name', '')}: {value or 'unspecified'}")
+        if found:
+            return True, "Live quota: " + "; ".join(found[:4]), False
+        return True, ("The Cloud Quotas API returned no Veo-specific quota for this project "
+                      "and region, which usually means the project is on the defaults. "
+                      + documented), True
+    except Exception as exc:  # noqa: BLE001 - classified, never echoed raw
+        # Most often a missing roles/cloudquotas.viewer on the generation service account,
+        # which is the correct state for it to be in.
+        return True, (f"The Cloud Quotas API could not be read ({type(exc).__name__}), most "
+                      f"likely because this identity has no roles/cloudquotas.viewer -- which "
+                      f"is not something generation needs. " + documented), True
+
+
 def preflight() -> list[PreflightStep]:
     """Verify provider access end to end without generating anything. Costs nothing.
 
@@ -1195,6 +1261,9 @@ def preflight() -> list[PreflightStep]:
     for tier in ("fast", "standard"):
         ok, why = _model_check(tier)
         steps.append(PreflightStep(f"model:{tier}", ok, why))
+
+    quota_ok, quota_why, quota_skipped = _quota_check()
+    steps.append(PreflightStep("quota", quota_ok, quota_why, skipped=quota_skipped))
     return steps
 
 
@@ -1213,16 +1282,23 @@ def _print_preflight() -> int:
     failed = [step for step in rows if not step.ok and not step.skipped]
     print()
     if failed:
+        # Every step skipped in a cascade is skipped because an earlier step FAILed, so the
+        # failure list already names the cause. Reporting the skips as a second problem would
+        # print one broken deployment as several.
         print(f"{len(failed)} check(s) failed. Leave VEO_ENABLED=false until they pass.")
         return 1
-    if any(step.skipped for step in rows):
-        print("Some checks were skipped. Resolve the failures above and run this again.")
-        return 1
-    ok, why = rate_status()
-    if not ok:
-        print("Provider access is working. " + why)
-    else:
-        print("Provider access is working and cost estimation is configured.")
+    # A step that is skipped with nothing failed above it was skipped for an acceptable reason
+    # -- the quota read is the only one, and provider access does not depend on it. Exiting
+    # non-zero here would gate VEO_ENABLED on an optional client library and teach everyone to
+    # ignore this exit code.
+    unverified = [step for step in rows if step.skipped]
+    rate_ok, rate_why = rate_status()
+    line = "Provider access is working"
+    line += (" and cost estimation is configured." if rate_ok else f". {rate_why}")
+    if unverified:
+        line += (" Not verified, and not required for generation: "
+                 + ", ".join(step.name for step in unverified) + ".")
+    print(line)
     return 0
 
 

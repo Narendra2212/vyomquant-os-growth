@@ -5,7 +5,7 @@ derivation and the type allow-list are pure functions and are tested as such -- 
 the parts an attacker reaches first, so they are the parts worth testing exhaustively rather
 than incidentally.
 
-The stage handlers are not exercised here: every one of them calls the Anthropic API, edge-tts,
+The stage handlers are not exercised here: every one of them calls the xAI Grok API, edge-tts,
 Pexels or FFmpeg. A test that mocked all four would assert that the mocks were called in order,
 which is a restatement of the code rather than evidence about it. What is asserted instead is
 the pipeline's *structure* -- that every stage has a registered handler, that the stage order is

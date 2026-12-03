@@ -58,7 +58,7 @@ log = logging.getLogger(__name__)
 
 #: Artificial delay before the next stage's job becomes due. 0 by default: the notebook's
 #: cool-down existed for a free-tier token limit, and a job queue with exponential backoff is
-#: the correct answer to a rate limit. Set it to 60 if running on a free Anthropic key.
+#: the correct answer to a rate limit. Set it to 60 if running against a rate-limited key.
 STAGE_PACING_SECONDS = int(os.getenv("VIDEO_STAGE_PACING_SECONDS", "0"))
 
 #: Target geometry. Landscape for the main cut, vertical for the short.
@@ -177,10 +177,13 @@ def capabilities() -> dict[str, tuple[bool, str]]:
         # reading "voice: unavailable" does not need to know which provider is selected to
         # understand what is broken, and the reason names it.
         "voice": tts_available(),
+        # Reported because a missing font is not cosmetic: with VIDEO_DISCLAIMER_IN_VIDEO on,
+        # the render blocks rather than shipping without the risk disclosure.
+        "overlay font": font_available(),
         "pexels": pexels_available(),
-        "anthropic": (bool(os.getenv("ANTHROPIC_API_KEY", "").strip()),
-                      "configured" if os.getenv("ANTHROPIC_API_KEY", "").strip()
-                      else "ANTHROPIC_API_KEY is empty; every model stage will fail."),
+        "grok": (bool(os.getenv("XAI_API_KEY", "").strip()),
+                 "configured" if os.getenv("XAI_API_KEY", "").strip()
+                 else "XAI_API_KEY is empty; every model stage will fail."),
         "storage": ((True, f"local backend at {storage.MEDIA_ROOT}")
                     if storage.backend() == "local" else (s3_ok, s3_why)),
     }
@@ -963,8 +966,227 @@ def probe_media(path: Path) -> dict:
     }
 
 
+# ---------------- branding, overlays and the music bed ----------------
+#
+# WHY THIS EXISTS, AND WHY IT IS A COMPLIANCE CONTROL RATHER THAN DECORATION.
+#
+# `veo.prompt_problems()` stops Veo being *asked* to invent product interfaces, readable text,
+# balances, win rates or testimonials. That is the negative half of the rule. The positive half
+# is this module: the things a VyomQuant advertisement must actually carry -- the logo, the call
+# to action, and above all the ASCI crypto-risk disclaimer -- have to be put on screen by
+# something, and generated footage cannot be trusted to carry them.
+#
+# Until this existed the disclaimer reached the published *caption* (compliance.check appends
+# it, publishing stores it) and never appeared in the video. A viewer who sees the frames
+# without the caption -- which is every autoplay surface -- saw a crypto advertisement with no
+# risk disclosure at all. That is the gap this closes.
+#
+# THE DISCLAIMER TEXT IS IMPORTED, NEVER RETYPED. `compliance.ASCI_FULL` and `ASCI_SHORT` are
+# the single source, so a change to the rule set reaches the video without anyone remembering
+# this file. Retyping it here would be a second copy of a legal sentence, which is exactly the
+# kind of drift that makes the gate meaningless.
+#
+# EVERY OVERLAY DEGRADES RATHER THAN FAILS. A missing font, a missing logo asset or a missing
+# music track costs that one overlay and is logged; it never fails a render that has already
+# paid for a script, a voiceover and generation. The one exception is the disclaimer: when
+# `VIDEO_DISCLAIMER_IN_VIDEO` is true and the font is missing, the render is *blocked*, because
+# silently shipping a crypto advertisement without its disclosure is worse than not shipping.
+#
+# TEXT IS PASSED BY FILE, NOT BY STRING. `drawtext=textfile=` avoids escaping entirely. The
+# alternative -- interpolating into `text=` -- means escaping colons, commas, backslashes,
+# percent signs and apostrophes, and a CTA containing an apostrophe would otherwise produce a
+# filter-graph syntax error at render time rather than a visible mistake at review time.
+
+#: Candidate font files, in preference order. DejaVu ships with `fonts-dejavu-core`, which
+#: `Dockerfile.worker` installs; the rest are fallbacks for a differently-built host.
+_FONT_CANDIDATES = (
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+    "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+    "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",
+    "/Library/Fonts/Arial.ttf",
+    "C:/Windows/Fonts/arialbd.ttf",
+)
+
+#: Where a logo sits. Expressions, not pixel pairs, so one choice works at both geometries.
+_LOGO_POSITIONS = {
+    "top-right": "W-w-{m}:{m}",
+    "top-left": "{m}:{m}",
+    "bottom-right": "W-w-{m}:H-h-{m}",
+    "bottom-left": "{m}:H-h-{m}",
+}
+
+#: xfade transition names this adapter offers. A closed set: an unknown name is a filter-graph
+#: error at render time, and the operator would read it as a broken renderer.
+_TRANSITIONS = frozenset({
+    "fade", "wipeleft", "wiperight", "wipeup", "wipedown", "slideleft", "slideright",
+    "dissolve", "smoothleft", "smoothright", "circleopen", "circleclose", "fadeblack",
+    "fadewhite", "radial", "pixelize",
+})
+
+
+def find_font() -> str:
+    """A usable font file for `drawtext`, or "" when the host has none.
+
+    Searched rather than configured-only, because the path differs per base image and an
+    operator should not have to know it. `VIDEO_BRAND_FONT` overrides when they do.
+    """
+    configured = os.getenv("VIDEO_BRAND_FONT", "").strip()
+    if configured:
+        return configured if Path(configured).is_file() else ""
+    for candidate in _FONT_CANDIDATES:
+        if Path(candidate).is_file():
+            return candidate
+    return ""
+
+
+def font_available() -> tuple[bool, str]:
+    path = find_font()
+    if path:
+        return True, path
+    return False, ("No TrueType font found, so text overlays (call to action, risk disclaimer) "
+                   "cannot be drawn. Install fonts-dejavu-core on the render host, or set "
+                   "VIDEO_BRAND_FONT to a .ttf path.")
+
+
+@dataclass(frozen=True, slots=True)
+class Brand:
+    """Everything the overlay stage needs. Read from the environment, never hardcoded.
+
+    Colours are FFmpeg colour strings (`0xRRGGBB`), which is also what `_visual_track` already
+    uses for the plain background, so the fallback background and the brand share one notion of
+    the house colour.
+    """
+
+    primary: str
+    accent: str
+    text_colour: str
+    font: str
+    logo_asset_id: int | None
+    logo_position: str
+    logo_height_pct: int
+    margin: int
+    cta_template: str
+    cta_url: str
+    music_asset_id: int | None
+    music_volume: float
+    subtitle_font_size: int
+    subtitle_outline: int
+    transition: str
+    transition_seconds: float
+    disclaimer_in_video: bool
+
+    @property
+    def cta(self) -> str:
+        """The call to action, with the public URL substituted. Empty disables the overlay."""
+        template = (self.cta_template or "").strip()
+        if not template:
+            return ""
+        return template.replace("{url}", self.cta_url).strip()
+
+    def logo_overlay_xy(self) -> str:
+        shape = _LOGO_POSITIONS.get(self.logo_position, _LOGO_POSITIONS["top-right"])
+        return shape.format(m=self.margin)
+
+
+def _int_env(name: str, default: int, *, low: int, high: int) -> int:
+    try:
+        return max(low, min(high, int(os.getenv(name, str(default)).strip() or default)))
+    except ValueError:
+        return default
+
+
+def _asset_id_env(name: str) -> int | None:
+    raw = os.getenv(name, "").strip()
+    try:
+        value = int(raw)
+    except ValueError:
+        return None
+    return value if value > 0 else None
+
+
+def brand() -> Brand:
+    """The configured brand kit. Every field has a working default, so an unconfigured
+    deployment still renders -- with the house colour, no logo and no music, but with the
+    disclaimer, which is the field that is not optional."""
+    transition = os.getenv("VIDEO_TRANSITION", "fade").strip().lower()
+    try:
+        volume = float(os.getenv("VIDEO_MUSIC_VOLUME", "0.18").strip() or 0.18)
+    except ValueError:
+        volume = 0.18
+    try:
+        seconds = float(os.getenv("VIDEO_TRANSITION_SECONDS", "0.5").strip() or 0.5)
+    except ValueError:
+        seconds = 0.5
+    return Brand(
+        primary=os.getenv("VIDEO_BRAND_PRIMARY", "0x0A1628").strip() or "0x0A1628",
+        accent=os.getenv("VIDEO_BRAND_ACCENT", "0x1E6FD9").strip() or "0x1E6FD9",
+        text_colour=os.getenv("VIDEO_BRAND_TEXT", "0xFFFFFF").strip() or "0xFFFFFF",
+        font=find_font(),
+        logo_asset_id=_asset_id_env("VIDEO_BRAND_LOGO_ASSET_ID"),
+        logo_position=os.getenv("VIDEO_BRAND_LOGO_POSITION", "top-right").strip().lower(),
+        logo_height_pct=_int_env("VIDEO_BRAND_LOGO_HEIGHT_PCT", 8, low=2, high=25),
+        margin=_int_env("VIDEO_BRAND_MARGIN", 24, low=0, high=200),
+        cta_template=os.getenv("VIDEO_CTA_TEMPLATE", "Start free at {url}"),
+        cta_url=os.getenv("APP_URL", "https://vyomquant.in").replace("https://", "")
+                   .replace("http://", "").rstrip("/"),
+        music_asset_id=_asset_id_env("VIDEO_MUSIC_ASSET_ID"),
+        # Clamped well below the narration. A music bed that competes with the voice is a
+        # worse video than no music, and 1.0 would bury it.
+        music_volume=max(0.0, min(0.6, volume)),
+        subtitle_font_size=_int_env("VIDEO_SUBTITLE_FONT_SIZE", 16, low=8, high=48),
+        subtitle_outline=_int_env("VIDEO_SUBTITLE_OUTLINE", 2, low=0, high=6),
+        transition=transition if transition in _TRANSITIONS else "fade",
+        transition_seconds=max(0.0, min(2.0, seconds)),
+        disclaimer_in_video=os.getenv("VIDEO_DISCLAIMER_IN_VIDEO", "true").strip().lower()
+                            not in ("0", "false", "no", "off"),
+    )
+
+
+def disclaimer_for(size: tuple[int, int]) -> str:
+    """The ASCI risk disclosure to burn in, imported from the compliance module.
+
+    The short form goes on the vertical cut. Not a style choice: the full sentence at a legible
+    size wraps to four lines on a 1080-wide frame and covers a third of it, and an unreadable
+    disclaimer is not a disclosure. `compliance.ASCI_SHORT` exists for exactly this and is the
+    same text the gate accepts in an X post.
+    """
+    width, height = size
+    return compliance.ASCI_SHORT if height > width else compliance.ASCI_FULL
+
+
+def _escape_filter_path(path: Path | str) -> str:
+    """Escape a path for FFmpeg's own filter parser.
+
+    A Windows drive colon or a comma in a temporary directory name is filter syntax, not text.
+    The existing subtitle burn-in does the same thing; this is that logic, named.
+    """
+    return str(path).replace("\\", "/").replace(":", r"\:").replace(",", r"\,")
+
+
+def _write_text(directory: Path, name: str, text: str) -> Path:
+    path = directory / name
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+def _drawtext(textfile: Path, *, font: str, size: int, colour: str, box: str,
+              y_expr: str, margin: int) -> str:
+    """One `drawtext` clause reading its text from a file.
+
+    `textfile` rather than `text` so no caller has to escape anything -- see the section
+    docstring. The box is not cosmetic either: white text on unknown generated footage is
+    sometimes invisible, and a disclaimer that cannot be read has not been shown.
+    """
+    return (f"drawtext=fontfile={_escape_filter_path(font)}"
+            f":textfile={_escape_filter_path(textfile)}"
+            f":fontcolor={colour}:fontsize={size}"
+            f":x=(w-text_w)/2:y={y_expr}"
+            f":box=1:boxcolor={box}:boxborderw={max(4, margin // 3)}")
+
+
 def _visual_track(clip_paths: list[Path], seconds: float, size: tuple[int, int],
-                  destination: Path) -> Path:
+                  destination: Path, brand_kit: "Brand | None" = None) -> Path:
     """Build a silent visual track of exactly `seconds` at `size`.
 
     Each source is scaled to cover the frame and centre-cropped, which is what makes a landscape
@@ -976,9 +1198,10 @@ def _visual_track(clip_paths: list[Path], seconds: float, size: tuple[int, int],
     render.
     """
     width, height = size
+    kit = brand_kit if brand_kit is not None else brand()
     if not clip_paths:
         _run_ffmpeg(["-f", "lavfi", "-i",
-                     f"color=c=0x0A1628:s={width}x{height}:r={FPS}:d={seconds:.3f}",
+                     f"color=c={kit.primary}:s={width}x{height}:r={FPS}:d={seconds:.3f}",
                      "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p",
                      str(destination)])
         return destination
@@ -991,6 +1214,20 @@ def _visual_track(clip_paths: list[Path], seconds: float, size: tuple[int, int],
     # acceptable; a video that stops before the narration does is not.
     ordered = [clip_paths[i % len(clip_paths)] for i in range(needed)]
 
+    # Transitions need every slot to be comfortably longer than the overlap, and need at least
+    # two slots to transition between. Below that the cross-fade is skipped rather than
+    # attempted: xfade with a duration close to the clip length produces a muddy dissolve with
+    # no clip visible in between, which looks like a bug rather than a style.
+    overlap = kit.transition_seconds
+    use_xfade = len(ordered) >= 2 and overlap > 0 and per_clip > overlap * 2.5
+    if use_xfade:
+        # Each overlap eats `overlap` seconds of total runtime, so the per-slot length has to
+        # grow to keep the track exactly as long as the narration:
+        #     total = n*L - (n-1)*overlap  =>  L = (total + (n-1)*overlap) / n
+        # Getting this wrong is not cosmetic -- `_mux` uses `-shortest`, so a track that came
+        # out short would silently truncate the voiceover.
+        per_clip = (seconds + (len(ordered) - 1) * overlap) / len(ordered)
+
     args: list[str] = []
     for path in ordered:
         args += ["-i", str(path)]
@@ -999,10 +1236,26 @@ def _visual_track(clip_paths: list[Path], seconds: float, size: tuple[int, int],
         chains.append(
             f"[{index}:v]trim=duration={per_clip:.3f},setpts=PTS-STARTPTS,"
             f"scale={width}:{height}:force_original_aspect_ratio=increase,"
-            f"crop={width}:{height},setsar=1,fps={FPS}[v{index}]")
-    concat_inputs = "".join(f"[v{i}]" for i in range(len(ordered)))
-    graph = (";".join(chains) + ";" + concat_inputs
-             + f"concat=n={len(ordered)}:v=1:a=0[out]")
+            f"crop={width}:{height},setsar=1,fps={FPS},format=yuv420p[v{index}]")
+
+    if use_xfade:
+        # Chained pairwise. The k-th overlap starts at (k+1)*(L - overlap) measured on the
+        # accumulated left-hand input, which is what keeps the offsets correct as the chain
+        # grows rather than drifting by one overlap per join.
+        stage = "[v0]"
+        for index in range(1, len(ordered)):
+            offset = index * (per_clip - overlap)
+            label = "[out]" if index == len(ordered) - 1 else f"[x{index}]"
+            chains.append(
+                f"{stage}[v{index}]xfade=transition={kit.transition}"
+                f":duration={overlap:.3f}:offset={offset:.3f}{label}")
+            stage = label
+        graph = ";".join(chains)
+    else:
+        concat_inputs = "".join(f"[v{i}]" for i in range(len(ordered)))
+        graph = (";".join(chains) + ";" + concat_inputs
+                 + f"concat=n={len(ordered)}:v=1:a=0[out]")
+
     _run_ffmpeg([*args, "-filter_complex", graph, "-map", "[out]",
                  "-t", f"{seconds:.3f}", "-c:v", "libx264", "-preset", "medium",
                  "-crf", "20", "-pix_fmt", "yuv420p", str(destination)])
@@ -1010,30 +1263,107 @@ def _visual_track(clip_paths: list[Path], seconds: float, size: tuple[int, int],
 
 
 def _mux(video: Path, audio: Path, destination: Path, *, subtitles: Path | None = None,
-         burn_in: bool = False) -> Path:
-    """Combine the visual track and the narration into a deliverable.
+         burn_in: bool = False, brand_kit: "Brand | None" = None,
+         logo: Path | None = None, music: Path | None = None,
+         cta: str = "", disclaimer: str = "",
+         size: tuple[int, int] | None = None) -> Path:
+    """Combine the visual track, the narration, the branding and the music into a deliverable.
 
     `-shortest` so the output ends with whichever track ends first, which after `_visual_track`
     built the video to the audio's length means both. Subtitles are burned in only for the
     vertical cut: a short is watched muted and a soft track would never be switched on, whereas
     the main cut should carry a selectable track so the viewer and the platform decide.
     """
+    kit = brand_kit if brand_kit is not None else brand()
+    workdir = destination.parent
+
     args = ["-i", str(video), "-i", str(audio)]
-    maps = ["-map", "0:v:0", "-map", "1:a:0"]
-    video_codec = ["-c:v", "copy"]
+    index = 2                      # 0 = visual track, 1 = narration
+    logo_index = music_index = sub_index = None
+
+    if logo is not None and Path(logo).is_file():
+        args += ["-i", str(logo)]
+        logo_index, index = index, index + 1
+    if music is not None and Path(music).is_file():
+        args += ["-i", str(music)]
+        music_index, index = index, index + 1
+
+    # ---- the video chain ----
+    vchain: list[str] = []
+    stage = "[0:v]"
+
+    if logo_index is not None:
+        height = (size or LANDSCAPE)[1]
+        logo_h = max(16, int(height * kit.logo_height_pct / 100))
+        # -2 keeps the width even, which H.264 requires; -1 can land on an odd number and the
+        # encoder then refuses the whole render.
+        vchain.append(f"[{logo_index}:v]scale=-2:{logo_h}[logo]")
+        vchain.append(f"{stage}[logo]overlay={kit.logo_overlay_xy()}[vlogo]")
+        stage = "[vlogo]"
+
+    text_clauses: list[str] = []
+    if kit.font:
+        if cta:
+            text_clauses.append(_drawtext(
+                _write_text(workdir, "cta.txt", cta),
+                font=kit.font, size=max(14, int((size or LANDSCAPE)[1] * 0.030)),
+                colour=kit.text_colour, box=f"{kit.primary}@0.75",
+                y_expr=f"h-th-{kit.margin * 2 + 28}", margin=kit.margin))
+        if disclaimer:
+            text_clauses.append(_drawtext(
+                _write_text(workdir, "disclaimer.txt", disclaimer),
+                font=kit.font, size=max(11, int((size or LANDSCAPE)[1] * 0.018)),
+                colour="0xDDDDDD", box="black@0.55",
+                y_expr=f"h-th-{kit.margin}", margin=kit.margin))
+    elif disclaimer and kit.disclaimer_in_video:
+        # The one overlay that is not allowed to degrade quietly.
+        raise StageBlocked(font_available()[1])
+
     if burn_in and subtitles is not None:
-        # The filter needs the path escaped for its own parser: a Windows drive colon or a comma
-        # in a temporary directory name would otherwise be read as filter syntax.
-        escaped = str(subtitles).replace("\\", "/").replace(":", r"\:").replace(",", r"\,")
-        args += ["-vf", (f"subtitles='{escaped}':force_style="
-                         f"'FontName=DejaVu Sans,Fontsize=16,Outline=2,Alignment=2'")]
+        text_clauses.append(
+            f"subtitles={_escape_filter_path(subtitles)}"
+            f":force_style='FontName=DejaVu Sans,Fontsize={kit.subtitle_font_size}"
+            f",Outline={kit.subtitle_outline},Alignment=2'")
+
+    if text_clauses:
+        vchain.append(f"{stage}" + ",".join(text_clauses) + "[vout]")
+        stage = "[vout]"
+
+    # ---- the audio chain ----
+    achain: list[str] = []
+    audio_label = "1:a:0"
+    if music_index is not None and kit.music_volume > 0:
+        # `duration=first` ties the mix to the narration, and apad covers a music bed shorter
+        # than the voiceover -- without it amix ends early and the tail of the narration plays
+        # against silence, which is audible.
+        achain.append(f"[{music_index}:a]volume={kit.music_volume},"
+                      f"apad,atrim=0:{_probe_duration(audio) or 0:.3f}[bed]")
+        achain.append("[1:a][bed]amix=inputs=2:duration=first:dropout_transition=2[aout]")
+        audio_label = "[aout]"
+
+    graph = ";".join(vchain + achain)
+    maps: list[str] = []
+    video_codec: list[str] = []
+
+    if vchain:
+        maps += ["-map", stage]
+        # Any video filter forces a re-encode; `copy` is kept for the untouched case so a
+        # project with no branding pays nothing for the feature existing.
         video_codec = ["-c:v", "libx264", "-preset", "medium", "-crf", "20",
                        "-pix_fmt", "yuv420p"]
-    elif subtitles is not None:
+    else:
+        maps += ["-map", "0:v:0"]
+        video_codec = ["-c:v", "copy"]
+
+    maps += ["-map", audio_label if audio_label.startswith("[") else audio_label]
+
+    if subtitles is not None and not burn_in:
         args += ["-i", str(subtitles)]
-        maps += ["-map", "2:s:0"]
+        maps += ["-map", f"{index}:s:0"]
         video_codec += ["-c:s", "mov_text"]
-    _run_ffmpeg([*args, *maps, *video_codec, "-c:a", "aac", "-b:a", "160k",
+
+    filter_args = ["-filter_complex", graph] if graph else []
+    _run_ffmpeg([*args, *filter_args, *maps, *video_codec, "-c:a", "aac", "-b:a", "160k",
                  "-movflags", "+faststart", "-shortest", str(destination)])
     return destination
 
@@ -1099,9 +1429,26 @@ def _render(project: Project) -> tuple[dict, dict]:
                                            filename=f"project-{project.id}.srt")
             out["captions"] = {"key": stored_srt.key, "cues": srt_text.count("-->")}
 
-        visual = _visual_track(local_clips, duration, LANDSCAPE, tmpdir / "visual.mp4")
+        # Branding, fetched once and reused by both cuts. Each piece is optional and each
+        # failure costs that piece alone -- except the disclaimer, which `_mux` blocks on.
+        kit = brand()
+        logo_path = _fetch_brand_asset(kit.logo_asset_id, project.org_id,
+                                       tmpdir / "logo", ("image",))
+        music_path = _fetch_brand_asset(kit.music_asset_id, project.org_id,
+                                        tmpdir / "music", ("audio",))
+        out["branding"] = {
+            "logo": bool(logo_path), "music": bool(music_path),
+            "cta": kit.cta, "transition": kit.transition if kit.transition_seconds else "none",
+            "font": bool(kit.font),
+        }
+
+        visual = _visual_track(local_clips, duration, LANDSCAPE, tmpdir / "visual.mp4",
+                               brand_kit=kit)
         main = _mux(visual, audio, tmpdir / "main.mp4",
-                    subtitles=srt_path if srt_text else None, burn_in=False)
+                    subtitles=srt_path if srt_text else None, burn_in=False,
+                    brand_kit=kit, logo=logo_path, music=music_path, cta=kit.cta,
+                    disclaimer=disclaimer_for(LANDSCAPE) if kit.disclaimer_in_video else "",
+                    size=LANDSCAPE)
         main_asset = _store_asset(project, main, kind="video", filename=f"{_slug(project)}-main.mp4")
         q("UPDATE video_projects SET main_asset_id = %s WHERE id = %s",
           (main_asset["id"], project.id))
@@ -1124,9 +1471,12 @@ def _render(project: Project) -> tuple[dict, dict]:
             if short_srt:
                 short_srt_path.write_text(short_srt, encoding="utf-8")
             short_visual = _visual_track(local_clips, short_seconds, VERTICAL,
-                                         tmpdir / "short_visual.mp4")
+                                         tmpdir / "short_visual.mp4", brand_kit=kit)
             short = _mux(short_visual, short_audio, tmpdir / "short.mp4",
-                         subtitles=short_srt_path if short_srt else None, burn_in=True)
+                         subtitles=short_srt_path if short_srt else None, burn_in=True,
+                         brand_kit=kit, logo=logo_path, music=music_path, cta=kit.cta,
+                         disclaimer=disclaimer_for(VERTICAL) if kit.disclaimer_in_video
+                         else "", size=VERTICAL)
             short_asset = _store_asset(project, short, kind="video",
                                        filename=f"{_slug(project)}-short.mp4")
             q("UPDATE video_projects SET short_asset_ids = array_append(short_asset_ids, %s) "
@@ -1135,6 +1485,38 @@ def _render(project: Project) -> tuple[dict, dict]:
             out["short"] = {"asset_id": short_asset["id"],
                             "duration_s": float(short_asset["duration_s"] or 0)}
     return {"render": out}, {}
+
+
+def _fetch_brand_asset(asset_id: int | None, org_id: int, stem: Path,
+                       kinds: tuple[str, ...]) -> Path | None:
+    """Pull a brand asset (logo, music bed) out of the existing media library.
+
+    Referenced by `media_assets.id` rather than by a path, so a logo is uploaded through
+    `/admin/media` like anything else, is organisation-scoped, and is fetched through
+    `storage.fetch_to` -- no second asset store, and no file the operator has to SCP onto the
+    render host.
+
+    Returns None rather than raising on every failure mode: a wrong id, a cross-organisation
+    id, a deleted object or the wrong kind all cost this one overlay. A render that has already
+    paid for a script, a voiceover and generation must not be lost to a missing logo.
+    """
+    if not asset_id:
+        return None
+    row = one("""SELECT storage_key, kind, mime FROM media_assets
+                  WHERE id = %s AND org_id = %s""", (asset_id, org_id))
+    if row is None:
+        log.warning("brand asset %s is not in organisation %s's media library",
+                    asset_id, org_id)
+        return None
+    if row["kind"] not in kinds:
+        log.warning("brand asset %s is a %s; expected one of %s", asset_id, row["kind"], kinds)
+        return None
+    try:
+        suffix = storage.guess_extension(row["mime"])
+        return storage.fetch_to(row["storage_key"], stem.with_suffix(suffix))
+    except Exception:  # noqa: BLE001 - see docstring
+        log.exception("could not fetch brand asset %s", asset_id)
+        return None
 
 
 def _slug(project: Project) -> str:

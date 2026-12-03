@@ -748,6 +748,53 @@ def fake_provider(monkeypatch, ready):
     monkeypatch.setattr(veo, "_CLIENT_FACTORY", None)
 
 
+# ---------------------------------------------------------------------------------------------
+# a stand-in for the Cloud Quotas client
+# ---------------------------------------------------------------------------------------------
+#
+# `google-cloud-quotas` is not a dependency of this application and is not installed in the test
+# environment, so `_quota_check` normally takes its ImportError branch. These shapes mimic only
+# the three attributes the function reads, and they are injected into `sys.modules` so the
+# `from google.cloud import cloudquotas_v1` inside the function resolves to them.
+
+class _QuotaDetails:
+    def __init__(self, value):
+        self.value = value
+
+
+class _QuotaDimension:
+    def __init__(self, value):
+        self.details = _QuotaDetails(value)
+
+
+class _QuotaInfo:
+    def __init__(self, display_name, value):
+        self.metric_display_name = display_name
+        self.dimensions_infos = [_QuotaDimension(value)]
+
+
+def _install_fake_quotas(monkeypatch, *, infos=None, error=None):
+    """Make `from google.cloud import cloudquotas_v1` resolve to a scripted stand-in."""
+    import sys
+    import types
+
+    class FakeClient:
+        def list_quota_infos(self, parent):
+            if error is not None:
+                raise error
+            return list(infos or [])
+
+    module = types.ModuleType("google.cloud.cloudquotas_v1")
+    module.CloudQuotasClient = FakeClient
+
+    google = sys.modules.get("google") or types.ModuleType("google")
+    cloud = sys.modules.get("google.cloud") or types.ModuleType("google.cloud")
+    monkeypatch.setitem(sys.modules, "google", google)
+    monkeypatch.setitem(sys.modules, "google.cloud", cloud)
+    monkeypatch.setitem(sys.modules, "google.cloud.cloudquotas_v1", module)
+    monkeypatch.setattr(cloud, "cloudquotas_v1", module, raising=False)
+
+
 class TestSubmission:
     def test_submit_returns_the_operation_without_waiting_for_it(self, env, fake_provider):
         """The property the whole job design rests on: `jobs.LEASE_MINUTES` is 15 and a
@@ -910,6 +957,130 @@ class TestPreflight:
         for step in veo.preflight():
             assert step.name
             assert step.detail, step.name
+
+
+class TestQuotaReporting:
+    """R3.9. The quota is reported, and reporting it never gates provider access.
+
+    The live read needs `roles/cloudquotas.viewer`, which the generation service account has no
+    reason to hold, and `google-cloud-quotas`, which is not a dependency. Both absences are the
+    normal case -- so the question these tests answer is whether an unreadable quota degrades
+    honestly or blocks a working deployment.
+    """
+
+    def test_an_unreadable_quota_never_fails_the_check(self, env):
+        env(VEO_ENABLED="true", GOOGLE_CLOUD_PROJECT="p",
+            GOOGLE_CLOUD_LOCATION="us-central1")
+        ok, detail, skipped = veo._quota_check()
+        assert ok is True, "a quota that cannot be read is not a provider failure"
+        assert skipped is True
+        assert detail
+
+    def test_the_documented_figure_is_presented_as_documentation(self, env):
+        """A transcribed default rendered as a measurement is worse than no number: a project
+        whose quota was lowered would read as compliant."""
+        env(VEO_ENABLED="true", GOOGLE_CLOUD_PROJECT="p")
+        _ok, detail, _skipped = veo._quota_check()
+        assert str(veo.DOCUMENTED_REQUESTS_PER_MINUTE) in detail
+        assert "Google documents a default" in detail
+        assert "Not verifiable from this host" in detail or "cannot be read" in detail
+
+    def test_the_detail_says_where_to_confirm_the_real_figure(self, env):
+        env(VEO_ENABLED="true", GOOGLE_CLOUD_PROJECT="p")
+        _ok, detail, _skipped = veo._quota_check()
+        assert "Quotas" in detail
+
+    def test_no_project_is_reported_as_nothing_to_query(self, env, monkeypatch):
+        """Needs the stand-in installed to be reachable at all: the missing-library branch
+        comes first, because a host without the library cannot query any project."""
+        env(VEO_ENABLED="true")
+        monkeypatch.delenv("GOOGLE_CLOUD_PROJECT", raising=False)
+        _install_fake_quotas(monkeypatch, infos=[])
+        ok, detail, skipped = veo._quota_check()
+        assert (ok, skipped) == (True, True)
+        assert "no project to query" in detail
+
+    def test_the_quota_step_appears_in_preflight(self, env, fake_provider, monkeypatch):
+        monkeypatch.setattr(veo, "_token_check", lambda: (True, "ok"))
+
+        class WithGet(_FakeClient):
+            def __init__(self):
+                super().__init__()
+                self.models.get = lambda model: None
+
+        fake_provider(WithGet())
+        names = [s.name for s in veo.preflight()]
+        assert "quota" in names
+
+    def test_an_unverified_quota_still_exits_zero(self, env, fake_provider, monkeypatch,
+                                                  capsys):
+        """The gate in front of flipping VEO_ENABLED. Exiting non-zero because an optional
+        client library is absent would teach everyone to ignore the exit code, and an exit code
+        nobody trusts is worse than no check at all."""
+        monkeypatch.setattr(veo, "_token_check", lambda: (True, "ok"))
+        monkeypatch.setattr(veo, "_quota_check",
+                            lambda: (True, "cannot be read from here", True))
+
+        class WithGet(_FakeClient):
+            def __init__(self):
+                super().__init__()
+                self.models.get = lambda model: None
+
+        fake_provider(WithGet())
+        assert veo._print_preflight() == 0
+        printed = capsys.readouterr().out
+        assert "SKIP quota" in printed
+        assert "Not verified, and not required for generation" in printed
+
+    def test_a_real_failure_still_exits_non_zero(self, env, monkeypatch, capsys):
+        monkeypatch.setattr(veo, "sdk_available", lambda: (False, "no sdk"))
+        env(VEO_ENABLED="true", GOOGLE_CLOUD_PROJECT="p",
+            GOOGLE_CLOUD_LOCATION="us-central1")
+        assert veo._print_preflight() == 1
+        assert "Leave VEO_ENABLED=false" in capsys.readouterr().out
+
+    def test_a_cascade_is_not_also_reported_as_unverified(self, env, monkeypatch, capsys):
+        """Every step skipped in a cascade is skipped because an earlier one FAILED, so the
+        failure list already names the cause. Printing both shows one broken deployment as
+        several problems."""
+        monkeypatch.setattr(veo, "sdk_available", lambda: (False, "no sdk"))
+        env(VEO_ENABLED="true", GOOGLE_CLOUD_PROJECT="p",
+            GOOGLE_CLOUD_LOCATION="us-central1")
+        veo._print_preflight()
+        assert "Not verified" not in capsys.readouterr().out
+
+    def test_a_readable_quota_reports_the_live_figure(self, env, monkeypatch):
+        """The only branch that is not a graceful degradation, exercised with a stand-in for
+        the Cloud Quotas client because the real one needs a project and an IAM grant."""
+        env(VEO_ENABLED="true", GOOGLE_CLOUD_PROJECT="p",
+            GOOGLE_CLOUD_LOCATION="us-central1")
+        _install_fake_quotas(monkeypatch, infos=[
+            _QuotaInfo("Veo video generation requests per minute", 37),
+            _QuotaInfo("Online prediction requests per minute", 600),
+        ])
+        ok, detail, skipped = veo._quota_check()
+        assert (ok, skipped) == (True, False)
+        assert "37" in detail
+        assert "Live quota" in detail
+        assert "600" not in detail, "only the video quotas are relevant here"
+
+    def test_a_permission_error_on_the_quota_read_degrades_honestly(self, env, monkeypatch):
+        """The expected state: the generation identity has no roles/cloudquotas.viewer, and it
+        does not need one."""
+        env(VEO_ENABLED="true", GOOGLE_CLOUD_PROJECT="p")
+        _install_fake_quotas(monkeypatch, error=RuntimeError("403 PERMISSION_DENIED"))
+        ok, detail, skipped = veo._quota_check()
+        assert (ok, skipped) == (True, True)
+        assert "cloudquotas.viewer" in detail
+        assert str(veo.DOCUMENTED_REQUESTS_PER_MINUTE) in detail
+
+    def test_no_veo_quota_in_the_response_reads_as_defaults(self, env, monkeypatch):
+        env(VEO_ENABLED="true", GOOGLE_CLOUD_PROJECT="p")
+        _install_fake_quotas(monkeypatch, infos=[
+            _QuotaInfo("Online prediction requests per minute", 600)])
+        ok, detail, skipped = veo._quota_check()
+        assert (ok, skipped) == (True, True)
+        assert "no Veo-specific quota" in detail
 
 
 class TestTheSuiteCannotReachTheProvider:
