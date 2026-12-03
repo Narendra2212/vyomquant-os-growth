@@ -85,8 +85,8 @@ from pathlib import Path
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, StreamingResponse
 
-from . import (adobe_express, jobs, localclip, media, obsdevice, publishing, storage, veo,
-               video, videostudio, vizard)
+from . import (adobe_express, jobs, localclip, media, notify, obsdevice, publishing, storage,
+               veo, video, videostudio, vizard)
 from .auth import audit, current_user
 from .common import require_admin, require_editor, require_key, require_viewer
 from .db import one, q
@@ -1468,6 +1468,100 @@ def brand_kit(org_id: int) -> dict:
 # usage rollup
 # ---------------------------------------------------------------------------------------------
 
+def budget_alerts(org_id: int) -> list[dict]:
+    """Budgets at or over their alert threshold, with the numbers behind each one.
+
+    Extracted from the usage page because the page was the only caller and a warning nobody is
+    sent is a warning nobody sees. An operator who does not open `/admin/creative/usage` today
+    learns about an overrun when the refusals start, which is the wrong order: the whole point
+    of a threshold below the ceiling is to arrive before the work stops.
+
+    Returns dicts rather than strings so `usage_sweep_job` can build a dedupe key from the parts
+    and the page can render the message.
+    """
+    out: list[dict] = []
+    for b in q("""SELECT b.*, c.title AS campaign_title FROM creative_budgets b
+                    LEFT JOIN video_projects c ON c.id = b.campaign_id
+                   WHERE b.org_id = %s ORDER BY b.provider, b.campaign_id NULLS FIRST""",
+               (org_id,)):
+        if b["monthly_usd"] is None or not b["enabled"]:
+            continue
+        ceiling = float(b["monthly_usd"])
+        if ceiling <= 0:
+            continue
+        spent = month_to_date_estimate(org_id, b["provider"], b["campaign_id"])
+        if spent < ceiling * float(b["alert_at"]):
+            continue
+        where = b["campaign_title"] or "organisation-wide"
+        out.append({
+            "provider": b["provider"],
+            "campaign_id": b["campaign_id"],
+            "where": where,
+            "spent": spent,
+            "ceiling": ceiling,
+            "exceeded": spent >= ceiling,
+            "message": (f"{b['provider']} ({where}) is at ${spent:.2f} of ${ceiling:.2f}."),
+        })
+    return out
+
+
+def _budget_audience(org_id: int) -> set[int]:
+    """Who hears about a budget. Admins and owners only.
+
+    A cost ceiling is an administrative concern: an editor cannot change a budget, so telling
+    them it is nearly spent is a notification they can do nothing with. The usage page stays
+    readable by `viewer` -- seeing spend and being paged about it are different things.
+    """
+    return {r["id"] for r in q("""SELECT id FROM users
+                                   WHERE org_id = %s AND active
+                                     AND role IN ('admin', 'owner')""", (org_id,))}
+
+
+@jobs.handler("creative_usage_alert")
+def usage_alert_job(_job: dict) -> dict:
+    """Notify administrators about budgets at their alert threshold.
+
+    DEDUPED PER ORG, PROVIDER, CAMPAIGN, MONTH AND SIDE OF THE CEILING, which is what makes this
+    bearable to receive. A sweep that ran daily and notified unconditionally would send the same
+    sentence every morning until the month ended, and the fourth one is noise that teaches
+    people to ignore the first.
+
+    Crossing the ceiling sends a second notification even though the threshold already sent one,
+    because "approaching" and "refusing new work" are different facts and the second is the one
+    that explains why a job stopped.
+    """
+    sent = 0
+    for org in q("SELECT id FROM organisations ORDER BY id"):
+        alerts = budget_alerts(org["id"])
+        if not alerts:
+            continue
+        audience = _budget_audience(org["id"])
+        if not audience:
+            continue
+        for alert in alerts:
+            stage = "exceeded" if alert["exceeded"] else "approaching"
+            rows = notify.notify(
+                sorted(audience),
+                # `system` rather than `content`: this is an operational condition that only an
+                # administrator can act on, not a piece of content to review. The audience is
+                # already restricted to admins and owners for the same reason.
+                category="system", kind="creative_budget",
+                title=(f"{alert['provider']} budget {stage}: "
+                       f"${alert['spent']:.2f} of ${alert['ceiling']:.2f}"),
+                body=(f"{alert['message']} "
+                      + ("New billable work for this provider is being refused."
+                         if alert["exceeded"]
+                         else "This is the alert threshold, not the ceiling; work continues.")),
+                link="/admin/creative/usage",
+                entity_type="creative_budget",
+                entity_id=f"{alert['provider']}:{alert['campaign_id'] or 'org'}",
+                dedupe_key=(f"creative_budget:{org['id']}:{alert['provider']}:"
+                            f"{alert['campaign_id'] or 'org'}:{_now():%Y-%m}:{stage}"),
+                org_id=org["id"])
+            sent += len(rows)
+    return {"notifications_sent": sent}
+
+
 @jobs.handler("creative_usage_rollup")
 def usage_rollup_job(_job: dict) -> dict:
     """Emit storage usage for the current month, which nothing else measures.
@@ -1509,11 +1603,16 @@ def sweep_route():
     HTTP request, and the upload-staging cleanup touches the filesystem of whichever host
     answered rather than the worker that owns it.
     """
-    for kind in ("obs_sweep", "vizard_sweep", "creative_usage_rollup"):
+    # `creative_usage_alert` runs after the rollup rather than beside it, and the order is the
+    # point: the rollup writes this month's storage figure into the ledger, and the alert reads
+    # the ledger to decide whether a budget has been reached. Alerting first would compare
+    # against yesterday's total. Both are cheap indexed reads, so neither is a heavy kind.
+    kinds = ("obs_sweep", "vizard_sweep", "creative_usage_rollup", "creative_usage_alert")
+    for kind in kinds:
         jobs.enqueue(kind, {}, org_id=1,
                      idempotency_key=f"creative:sweep:{kind}:{_now():%Y%m%d%H%M}",
                      max_attempts=1)
-    return {"queued": 3}
+    return {"queued": len(kinds)}
 
 
 # ---------------------------------------------------------------------------------------------
@@ -1883,7 +1982,8 @@ def creative_overview(user=Depends(require_viewer), msg: str = "", error: str = 
     recording_rows = "".join(
         f'<tr><td>#{r["id"]}</td><td>{esc(r["title"] or r["template_key"] or "untitled")}</td>'
         f'<td class=muted>{esc(r["device_name"] or "")}</td>'
-        f'<td>{_pill(r["recording_status"])}</td>'
+        f'<td>{_pill(r["recording_status"])}'
+        f'{" <span class=muted>" + esc(obsdevice.upload_progress(r)) + "</span>" if obsdevice.upload_progress(r) else ""}</td>'
         f'<td class=muted>{esc(str(r["duration_seconds"] or ""))}</td>'
         f'<td>{("<a href=/admin/media/" + str(r["media_asset_id"]) + ">asset</a>") if r["media_asset_id"] else "<span class=muted>-</span>"}</td></tr>'
         for r in recordings) or '<tr><td colspan=6 class=muted>No recordings yet.</td></tr>'
@@ -2531,7 +2631,8 @@ its digest is stored.</p>
         f'<tr><td>#{r["id"]}</td><td>{esc(r["title"] or "untitled")}</td>'
         f'<td class=muted>{esc(r["template_key"] or "")}</td>'
         f'<td class=muted>{esc(r["device_name"] or "")}</td>'
-        f'<td>{_pill(r["recording_status"])}</td>'
+        f'<td>{_pill(r["recording_status"])}'
+        f'{" <span class=muted>" + esc(obsdevice.upload_progress(r)) + "</span>" if obsdevice.upload_progress(r) else ""}</td>'
         f'<td class=muted>{esc(str(r["duration_seconds"] or ""))}</td>'
         f'<td class=muted>{esc(r["campaign_title"] or "")}</td>'
         f'<td>{("<a href=/admin/media/" + str(r["media_asset_id"]) + ">asset</a>") if r["media_asset_id"] else "<span class=muted>-</span>"}</td>'
@@ -3070,15 +3171,7 @@ def usage_page(user=Depends(require_viewer), msg: str = "", error: str = ""):
                     WHERE b.org_id = %s ORDER BY b.provider, b.campaign_id NULLS FIRST""",
                 (org_id,))
 
-    alerts = []
-    for b in budgets:
-        if b["monthly_usd"] is None or not b["enabled"]:
-            continue
-        spent = month_to_date_estimate(org_id, b["provider"], b["campaign_id"])
-        ceiling = float(b["monthly_usd"])
-        if ceiling > 0 and spent >= ceiling * float(b["alert_at"]):
-            where = b["campaign_title"] or "organisation-wide"
-            alerts.append(f"{b['provider']} ({where}) is at ${spent:.2f} of ${ceiling:.2f}.")
+    alerts = [a["message"] for a in budget_alerts(org_id)]
 
     provider_rows = "".join(
         f'<tr><td>{esc(p["provider"])}</td><td>{_money(p["est"])}</td>'

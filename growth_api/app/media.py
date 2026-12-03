@@ -625,6 +625,21 @@ PROVIDER_LABELS: dict[str, str] = {
 }
 
 
+#: Item statuses that mean an asset has been cleared for publication. `publishing` and
+#: `complete` count because both are downstream of an approval that happened: an asset whose
+#: post has already gone out is certainly approved.
+APPROVED_ITEM_STATUSES: tuple[str, ...] = ("approved", "scheduled", "publishing", "complete")
+
+#: The approval subquery, built once from the tuple above and used by both the filter and the
+#: SELECT. One definition because the alternative is two copies of a status list: the filter
+#: would then be able to disagree with the column it filters on, and the row would say
+#: "approved" while the filter excluded it.
+_APPROVED_ITEM = (
+    "(SELECT 1 FROM social_content_items i WHERE i.asset_id = a.id AND i.status IN ("
+    + ", ".join(f"'{s}'" for s in APPROVED_ITEM_STATUSES) + "))"
+)
+
+
 def list_assets(org_id: int, *, kind: str = "", origin: str = "", search: str = "",
                 provider: str = "", approval: str = "", limit: int = 40,
                 offset: int = 0) -> list[dict]:
@@ -648,24 +663,25 @@ def list_assets(org_id: int, *, kind: str = "", origin: str = "", search: str = 
     # second copy of that fact would be a second source of truth for the thing the compliance
     # and approval modules own. So the filter is a subquery against the existing table.
     if approval == "approved":
-        where.append("""EXISTS (SELECT 1 FROM social_content_items i
-                                 WHERE i.asset_id = a.id
-                                   AND i.status IN ('approved','scheduled','publishing',
-                                                    'complete'))""")
+        where.append(f"EXISTS {_APPROVED_ITEM}")
     elif approval == "unapproved":
-        where.append("""NOT EXISTS (SELECT 1 FROM social_content_items i
-                                     WHERE i.asset_id = a.id
-                                       AND i.status IN ('approved','scheduled','publishing',
-                                                        'complete'))""")
+        where.append(f"NOT EXISTS {_APPROVED_ITEM}")
     if search.strip():
         where.append(r"a.filename ILIKE %s ESCAPE '\'")
         params.append(f"%{_like_escape(search.strip()[:100])}%")
     params += [max(1, min(int(limit), 200)), max(0, int(offset))]
+    # `approved` is selected as well as filtered on, from the same fragment, so the listing can
+    # show the state it lets you filter by. Before this the filter existed and no row said which
+    # side of it it was on, which meant an operator could narrow to "not approved" and still not
+    # be able to tell, looking at any single row, why it was there.
     return q(f"""SELECT a.*, (a.probe IS NOT NULL) AS probed,
                         to_char(a.created_at AT TIME ZONE '{TZ}', 'DD Mon HH24:MI') AS at,
                         (SELECT count(*) FROM media_variants v WHERE v.asset_id = a.id) AS variants,
                         (SELECT count(*) FROM media_variants v
-                          WHERE v.asset_id = a.id AND v.status = 'ready') AS ready
+                          WHERE v.asset_id = a.id AND v.status = 'ready') AS ready,
+                        EXISTS {_APPROVED_ITEM} AS approved,
+                        (SELECT count(*) FROM social_content_items i
+                          WHERE i.asset_id = a.id) AS items
                    FROM media_assets a WHERE {' AND '.join(where)}
                   ORDER BY a.created_at DESC, a.id DESC LIMIT %s OFFSET %s""", tuple(params))
 
@@ -704,7 +720,7 @@ def media_library(user=Depends(require_viewer), kind: str = "", origin: str = ""
                 f'rest.</div>')
 
     body_rows = "".join(_asset_row(a) for a in rows) or \
-        '<tr><td colspan=5 class=muted>Nothing uploaded yet.</td></tr>'
+        '<tr><td colspan=7 class=muted>Nothing uploaded yet.</td></tr>'
     kind_opts = "".join(
         f'<option value="{k}" {"selected" if k == kind else ""}>{k}</option>'
         for k in ("image", "video", "audio", "document", "subtitle"))
@@ -737,9 +753,87 @@ def media_library(user=Depends(require_viewer), kind: str = "", origin: str = ""
     <option value="">any</option>{approval_opts}</select></div>
   <button class=ghost>Filter</button>
 </form>
-<div class=card><table><tr><th>File</th><th>Kind</th><th>Size</th><th>Destinations</th>
-<th>Uploaded</th></tr>{body_rows}</table></div>""",
+<div class=card><table><tr><th></th><th>File</th><th>Kind</th><th>Size</th><th>Approval</th>
+<th>Destinations</th><th>Uploaded</th></tr>{body_rows}</table></div>""",
                       "media", notify.unread_count(user["id"]))
+
+
+def _preview(asset) -> str:
+    """An inline player or image for one asset, on its own page.
+
+    WHY THIS IS THE PAGE THAT GETS A REAL PLAYER. Reviewing a clip meant downloading it, opening
+    it in something else, and coming back -- for footage that is often fifteen seconds long. The
+    detail page is reached deliberately, one asset at a time, so the cost of streaming it is
+    exactly what the person asked for.
+
+    `preload="metadata"` rather than `auto`: the player shows its duration and first frame
+    without pulling the whole file, which matters when the file is a 400 MB screen recording and
+    the operator only wanted to check it is the right one.
+
+    Everything is served through `/admin/media/{id}/download`, the existing authenticated route.
+    No public URL is minted and nothing is proxied through a new path, so an asset is exactly as
+    private as it was before it could be previewed.
+    """
+    source = f'/admin/media/{asset["id"]}/download'
+    kind = asset["kind"]
+    frame = ("background:#0a1628;border-radius:6px;max-width:100%;"
+             "max-height:420px;display:block")
+    if kind == "image":
+        inner = f'<img src="{source}" alt="" style="{frame}">'
+    elif kind == "video":
+        inner = (f'<video src="{source}" controls preload="metadata" '
+                 f'style="{frame};width:100%"></video>')
+    elif kind == "audio":
+        inner = f'<audio src="{source}" controls preload="metadata" style="width:100%"></audio>'
+    elif kind == "subtitle":
+        # Subtitles are text, and the useful preview is the text. Not fetched and inlined here:
+        # that would mean reading the file on the web host to render a page, and the file may be
+        # on S3. The link is the preview.
+        inner = (f'<p class=muted>A subtitle track. '
+                 f'<a href="{source}">Open it</a> to read the cues.</p>')
+    else:
+        inner = f'<p class=muted><a href="{source}">Download</a> to open this file.</p>'
+    return f'<div class=card><b>Preview</b><div style="margin-top:8px">{inner}</div></div>'
+
+
+def _thumb(asset) -> str:
+    """A small preview for the listing, or a glyph when a real one would cost too much.
+
+    IMAGES ONLY GET A REAL THUMBNAIL, and that is a bandwidth decision rather than an oversight.
+    A listing is forty rows; forty `<video>` elements would each open a range request against
+    whichever storage backend is configured, and on S3 that is forty signed reads to draw a
+    table. An image is one request that was going to be small anyway.
+
+    Video and audio get a glyph here and a real player on the detail page, which is where
+    somebody who wants to watch something actually goes. `loading=lazy` so the images below the
+    fold cost nothing until they are scrolled to.
+    """
+    kind = asset["kind"]
+    if kind == "image":
+        return (f'<a href="/admin/media/{asset["id"]}">'
+                f'<img src="/admin/media/{asset["id"]}/download" alt="" loading="lazy" '
+                f'style="width:64px;height:40px;object-fit:cover;border-radius:4px;'
+                f'background:#0a1628"></a>')
+    glyph = {"video": "&#9654;", "audio": "&#9834;", "subtitle": "&#8801;",
+             "document": "&#9647;"}.get(kind, "&#9647;")
+    return (f'<a href="/admin/media/{asset["id"]}" class=muted '
+            f'style="display:inline-flex;align-items:center;justify-content:center;'
+            f'width:64px;height:40px;border-radius:4px;background:#0a1628;'
+            f'font-size:18px;text-decoration:none">{glyph}</a>')
+
+
+def _approval_pill(asset) -> str:
+    """Whether this asset is cleared for publication, in three states rather than two.
+
+    "No draft exists" and "a draft exists and was not approved" are different situations for the
+    person reading the row: the first needs somebody to write copy, the second needs a reviewer.
+    Collapsing them into "not approved" would hide which.
+    """
+    if asset.get("approved"):
+        return '<span class="pill ok">approved</span>'
+    if int(asset.get("items") or 0):
+        return '<span class="pill warn">in review</span>'
+    return '<span class=muted>no draft</span>'
 
 
 def _asset_row(asset) -> str:
@@ -752,13 +846,15 @@ def _asset_row(asset) -> str:
         dims += f' · {_mmss(float(asset["duration_s"]))}'
     variants = "—" if not asset["variants"] else \
         f'{asset["ready"]} of {asset["variants"]} ready'
-    return (f'<tr><td><a href="{detail}">{esc(asset["filename"])}</a>{probed}'
+    return (f'<tr><td>{_thumb(asset)}</td>'
+            f'<td><a href="{detail}">{esc(asset["filename"])}</a>{probed}'
             f'<div class=muted>{esc(dims)}</div></td>'
             f'<td><span class=pill>{esc(asset["kind"])}</span>'
             f'<div class=muted>{esc(asset["origin"])}'
             f'{" &middot; " + esc(PROVIDER_LABELS.get(asset.get("provider"), asset.get("provider") or "")) if asset.get("provider") else ""}'
             f'</div></td>'
             f'<td class=muted>{_bytes(asset["bytes"])}</td>'
+            f'<td>{_approval_pill(asset)}</td>'
             f'<td class=muted>{esc(variants)}</td>'
             f'<td class=muted style="white-space:nowrap">{esc(asset["at"])}</td></tr>')
 
@@ -902,6 +998,7 @@ def asset_detail(asset_id: int, user=Depends(require_viewer), msg: str = "", err
 <div class=muted>{esc(asset["mime"])} · {_bytes(asset["bytes"])}
   {(" · " + esc(" · ".join(technical))) if technical else ""} · from {esc(asset["origin"])}</div>
 {_flash(msg, error)}{dup}{not_probed}
+{_preview(asset)}
 <div class=two>
   <div class=card><b>Platform versions</b>
     <table style="margin-top:8px"><tr><th>Destination</th><th>Version</th><th>State</th></tr>

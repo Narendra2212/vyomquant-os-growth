@@ -1225,15 +1225,54 @@ def list_devices(org_id: int) -> list[dict]:
 
 
 def list_recordings(org_id: int, limit: int = 40) -> list[dict]:
+    """Recordings newest first, with the progress of an upload still in flight.
+
+    The upload columns come from a lateral join rather than a plain one, because a recording can
+    have several upload sessions over its life -- a resumed transfer is a new session -- and a
+    plain join would return the recording once per session. The newest session is the one whose
+    progress is worth showing.
+
+    `received_bytes` and `declared_bytes` were being written on every chunk and read by nobody.
+    A 2 GB screen recording over a domestic uplink is twenty minutes of apparent silence, and
+    "stored" arriving twenty minutes later is indistinguishable from a stuck agent unless the
+    page can say how far it has got.
+    """
     return q("""SELECT r.*, d.device_name, a.filename, a.bytes, a.storage_key,
-                       p.title AS campaign_title
+                       p.title AS campaign_title,
+                       u.status AS upload_status, u.received_bytes, u.declared_bytes,
+                       u.updated_at AS upload_at
                   FROM obs_recordings r
                   LEFT JOIN obs_devices d ON d.id = r.device_id
                   LEFT JOIN media_assets a ON a.id = r.media_asset_id
                   LEFT JOIN video_projects p ON p.id = r.campaign_id
+                  LEFT JOIN LATERAL (
+                       SELECT s.status, s.received_bytes, s.declared_bytes, s.updated_at
+                         FROM obs_upload_sessions s
+                        WHERE s.recording_id = r.id
+                        -- `id` as the tiebreaker, because two sessions created inside one
+                        -- transaction share a `created_at` to the microsecond and the ordering
+                        -- would otherwise be whichever the planner happened to return.
+                        ORDER BY s.created_at DESC, s.id DESC LIMIT 1) u ON true
                  WHERE r.org_id = %s
                  ORDER BY r.created_at DESC LIMIT %s""",
              (org_id, max(1, min(int(limit), 200))))
+
+
+def upload_progress(recording: dict) -> str:
+    """How far an upload has got, as text, or "" when there is nothing in flight.
+
+    Returns a plain string rather than markup so the two pages that show recordings can present
+    it however they like, and so this is testable without parsing HTML.
+    """
+    declared = int(recording.get("declared_bytes") or 0)
+    received = int(recording.get("received_bytes") or 0)
+    status = recording.get("upload_status") or ""
+    if not declared or status in ("", "completed"):
+        return ""
+    if status in ("failed", "expired"):
+        return f"upload {status}"
+    percent = min(100, int(received * 100 / declared))
+    return f"{percent}% ({received // 1048576} of {declared // 1048576} MB)"
 
 
 def recent_commands(org_id: int, limit: int = 25) -> list[dict]:
