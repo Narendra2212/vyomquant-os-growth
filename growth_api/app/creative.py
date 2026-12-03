@@ -86,7 +86,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, StreamingResponse
 
 from . import (adobe_express, jobs, media, obsdevice, publishing, storage, veo, video,
-               vizard)
+               videostudio, vizard)
 from .auth import audit, current_user
 from .common import require_admin, require_editor, require_key, require_viewer
 from .db import one, q
@@ -1673,13 +1673,16 @@ asset goes to <a href="/admin/publishing">publishing approvals</a> like any othe
 <a class="btn ghost" href="/admin/veo">Veo video generation</a>
 <a class=btn href="/admin/creative/vizard">Vizard AI clipping</a>
 <a class="btn ghost" href="/admin/creative/adobe">Adobe Express design</a>
-<a class="btn ghost" href="/admin/studio">Content studio</a>
+<a class=btn href="/admin/creative/composer">FFmpeg composer</a>
+<a class="btn ghost" href="/admin/video">Video pipeline</a>
 <a class="btn ghost" href="/admin/media?provider=obs">Creative asset library</a>
 <a class="btn ghost" href="/admin/creative/usage">Cost and usage</a>
 </div>
 <p class=muted>FFmpeg composition is a stage of the existing video pipeline rather than a
-separate tool: a stored recording, Veo scene or Vizard clip becomes part of a campaign's cut
-through <a href="/admin/studio">the content studio</a>, on the media worker that has FFmpeg.</p>
+separate tool, and <a href="/admin/creative/composer">the composer</a> is where you see what
+that stage would do: which recordings, scenes and clips are attached to a campaign, the order
+they would be cut in, and what is missing. The cut itself runs on the media worker, which is the
+host that has FFmpeg. Campaigns are started in <a href="/admin/video">the video pipeline</a>.</p>
 </div>
 
 <h2>Vizard clipping projects</h2>
@@ -2454,6 +2457,215 @@ async def adobe_kit_route(request: Request):
 # ---------------------------------------------------------------------------------------------
 # usage and budgets
 # ---------------------------------------------------------------------------------------------
+
+@router.get("/admin/creative/composer", response_class=HTMLResponse)
+def composer_page(user=Depends(require_viewer), campaign: int = 0, msg: str = "",
+                  error: str = ""):
+    """The FFmpeg composer: what footage a campaign would cut together, and what stops it.
+
+    WHY THIS PAGE EXISTS. Everything upstream of it was reachable -- an operator could record
+    with OBS, generate Veo scenes, clip with Vizard and see all three in the media library --
+    and nothing said what would happen when those clips met the renderer. `ready_clips_for_project`
+    decided the cut order and no surface displayed it, so the composition step was something you
+    could only inspect by reading Python.
+
+    It shows rather than does. The ordering rule is editorial and is stated here because it is a
+    decision somebody should be able to disagree with: real product footage leads, generated
+    atmosphere follows, and derived cut-downs come last because they are the most expendable
+    when the narration is shorter than the footage.
+
+    `viewer`, like the rest of the studio. Both actions are `editor` on their own paths.
+    """
+    org_id = require_org()
+    campaigns = q("""SELECT id, coalesce(nullif(title, ''), topic, 'project #' || id) AS label,
+                            stage, status, artefacts, main_asset_id
+                       FROM video_projects WHERE org_id = %s
+                      ORDER BY created_at DESC LIMIT 100""", (org_id,))
+
+    chosen = next((c for c in campaigns if c["id"] == campaign), None)
+    if chosen is None and campaigns:
+        chosen = campaigns[0]
+
+    clips: list[dict] = []
+    blockers: list[str] = []
+    source = "mixed"
+    if chosen is not None:
+        clips = ready_clips_for_project(chosen["id"])
+        blockers = videostudio.composition_blockers(chosen, len(clips))
+        source = str((chosen["artefacts"] or {}).get("visual_source") or "mixed")
+
+    options = "".join(
+        f'<option value="{c["id"]}"'
+        f'{" selected" if chosen is not None and c["id"] == chosen["id"] else ""}>'
+        f'{esc(c["label"])} ({esc(c["status"])})</option>' for c in campaigns)
+
+    source_options = "".join(
+        f'<option value="{esc(key)}"{" selected" if key == source else ""}>{esc(key)}</option>'
+        for key in videostudio.VISUAL_SOURCES)
+    source_help = "".join(
+        f'<tr><td class=muted>{esc(key)}</td><td class=muted>{esc(why)}</td></tr>'
+        for key, why in videostudio.VISUAL_SOURCES.items())
+
+    clip_rows = "".join(
+        f'<tr><td class=muted>{index + 1}</td>'
+        f'<td>{esc(str(c.get("query") or ""))}</td>'
+        f'<td class=muted>{esc(str(c.get("source") or "veo"))}</td>'
+        f'<td class=muted style="overflow-wrap:anywhere">{esc(str(c.get("key") or ""))}</td>'
+        f'</tr>' for index, c in enumerate(clips))
+    if not clip_rows:
+        clip_rows = ('<tr><td colspan=4 class=muted>No clips are attached to this campaign. '
+                     'A recording, a Veo scene or a Vizard clip counts once its campaign is '
+                     'set.</td></tr>')
+
+    blocker_box = ""
+    if blockers:
+        items = "".join(f"<li>{esc(b)}</li>" for b in blockers)
+        blocker_box = (f'<div class=badbox><b>This campaign will not render yet.</b>'
+                       f'<ul>{items}</ul></div>')
+
+    ffmpeg_ok, ffmpeg_why = video.ffmpeg_available()
+    font_ok, font_why = (video.font_available() if hasattr(video, "font_available")
+                         else (True, "not reported by this build"))
+    heavy = one("""SELECT count(*) AS n,
+                          max(extract(epoch FROM (now() - created_at)))::bigint AS oldest
+                     FROM jobs
+                    WHERE org_id = %s AND status = 'queued' AND kind = 'video_render'""",
+                (org_id,)) or {}
+    worker_note = ""
+    if int(heavy.get("n") or 0) and int(heavy.get("oldest") or 0) > 600:
+        worker_note = ('<div class=warnbox>A render job has been queued for over ten minutes. '
+                       '<code>video_render</code> runs on the media worker, not on the web host, '
+                       'so either no worker is running or it is not ticking this kind.</div>')
+
+    flash = (f'<div class=flash>{esc(msg)}</div>' if msg else "") + \
+            (f'<div class=badbox>{esc(error)}</div>' if error else "")
+
+    if chosen is None:
+        body = f"""<h1>FFmpeg composer</h1>{flash}
+<div class=card><p>There are no campaigns yet. A campaign is a video project, and
+<a href="/admin/video">the video pipeline</a> is where one is started. Until one exists there is
+nothing to compose: recordings, scenes and clips all attach to a campaign.</p></div>"""
+        return admin_page("FFmpeg composer", body, "creative")
+
+    body = f"""<h1>FFmpeg composer</h1>{flash}{blocker_box}{worker_note}
+<div class=card>
+<form method=get action="/admin/creative/composer" class=row>
+  <label>Campaign <select name=campaign onchange="this.form.submit()">{options}</select></label>
+  <noscript><button type=submit>Show</button></noscript>
+</form>
+<p class=muted>Stage <b>{esc(chosen["stage"])}</b> &middot; status
+   <b>{esc(chosen["status"])}</b> &middot;
+   {"rendered" if chosen["main_asset_id"] else "not yet rendered"} &middot;
+   <a href="/admin/video/{chosen["id"]}">open in the video pipeline</a></p>
+</div>
+
+<h2>Visual source</h2>
+<div class=card>
+<form method=post action="/admin/creative/composer/source" class=row>
+  <input type=hidden name=campaign_id value="{chosen["id"]}">
+  <select name=source>{source_options}</select>
+  <button type=submit>Save source</button>
+</form>
+<p class=muted>Saving the source does not re-render. It takes effect the next time the b-roll
+and render stages run, which is deliberate: changing a dropdown should not start an expensive
+job.</p>
+<table><tr><th>Source</th><th>What it means</th></tr>{source_help}</table>
+</div>
+
+<h2>Cut order</h2>
+<div class=card>
+<table><tr><th>#</th><th>Label</th><th>Source</th><th>Storage key</th></tr>{clip_rows}</table>
+<p class=muted><b>Why this order.</b> Real product footage from OBS leads, because an explainer
+should open on the actual product. Generated Veo scenes follow as atmosphere. Vizard cut-downs
+come last, because they are derived from material already in the cut and are the most expendable
+if the narration turns out shorter than the footage. The renderer scales and crops each clip to
+the target geometry, so mixed shapes are not a problem.</p>
+<p class=muted>This list is what the b-roll stage would collect right now. It is not a stored
+plan: attach another clip to this campaign and the order changes.</p>
+</div>
+
+<h2>Render</h2>
+<div class=card>
+<form method=post action="/admin/creative/composer/render" class=row>
+  <input type=hidden name=campaign_id value="{chosen["id"]}">
+  <button type=submit{" disabled" if blockers else ""}>Queue the render stage</button>
+</form>
+<p class=muted>Queues <code>video_render</code> for this campaign, which composes the landscape
+cut, the vertical cut and the thumbnail, and registers each as a media asset. It runs on the
+media worker because it needs FFmpeg.</p>
+<table>
+<tr><td class=muted>FFmpeg</td><td>{"ok" if ffmpeg_ok else "<b>missing</b>"}</td>
+    <td class=muted style="overflow-wrap:anywhere">{esc(ffmpeg_why)}</td></tr>
+<tr><td class=muted>Overlay font</td><td>{"ok" if font_ok else "<b>missing</b>"}</td>
+    <td class=muted style="overflow-wrap:anywhere">{esc(font_why)}</td></tr>
+</table>
+</div>"""
+    return admin_page("FFmpeg composer", body, "creative")
+
+
+@router.post("/admin/creative/composer/source", dependencies=[Depends(require_editor)])
+async def composer_source_route(request: Request):
+    """Point a campaign at a source of footage. `editor`: it changes what the next render cuts.
+
+    The state change is `videostudio.set_visual_source` rather than an UPDATE here, because
+    `video_projects.artefacts` belongs to the pipeline and a second writer of that bag is a
+    second thing that can drop another stage's output.
+    """
+    org_id = require_org()
+    form = await request.form()
+    try:
+        campaign_id = int(form.get("campaign_id") or 0)
+    except (TypeError, ValueError):
+        return RedirectResponse("/admin/creative/composer?error=Choose+a+campaign.",
+                                status_code=303)
+    try:
+        videostudio.set_visual_source(campaign_id, org_id,
+                                      str(form.get("source") or ""),
+                                      actor_id=current_user()["id"])
+    except ValueError as exc:
+        return RedirectResponse(
+            f"/admin/creative/composer?campaign={campaign_id}"
+            f"&error={urllib.parse.quote(str(exc)[:300])}", status_code=303)
+    audit("creative.composer.source", str(campaign_id), str(form.get("source") or ""))
+    return RedirectResponse(
+        f"/admin/creative/composer?campaign={campaign_id}"
+        f"&msg={urllib.parse.quote('Visual source saved. It applies the next time the b-roll and render stages run.')}",
+        status_code=303)
+
+
+@router.post("/admin/creative/composer/render", dependencies=[Depends(require_editor)])
+async def composer_render_route(request: Request):
+    """Queue the render stage for a campaign. `editor`: it spends worker CPU, not provider money.
+
+    The blockers are re-checked here and not only rendered on the page, because the button is a
+    form post and a stale page is the normal way this is reached: an operator leaves the tab
+    open, the voiceover gets deleted, and the disabled button is still disabled only in their
+    browser.
+    """
+    org_id = require_org()
+    form = await request.form()
+    try:
+        campaign_id = int(form.get("campaign_id") or 0)
+    except (TypeError, ValueError):
+        return RedirectResponse("/admin/creative/composer?error=Choose+a+campaign.",
+                                status_code=303)
+    project = one("SELECT * FROM video_projects WHERE id = %s AND org_id = %s",
+                  (campaign_id, org_id))
+    if project is None:
+        raise HTTPException(404, "No such campaign.")
+    blockers = videostudio.composition_blockers(project,
+                                                len(ready_clips_for_project(campaign_id)))
+    if blockers:
+        return RedirectResponse(
+            f"/admin/creative/composer?campaign={campaign_id}"
+            f"&error={urllib.parse.quote(' '.join(blockers)[:400])}", status_code=303)
+    video.retry_stage(campaign_id, "render", actor_id=current_user()["id"])
+    audit("creative.composer.render", str(campaign_id), "render stage queued")
+    return RedirectResponse(
+        f"/admin/creative/composer?campaign={campaign_id}"
+        f"&msg={urllib.parse.quote('Render queued. It runs on the media worker.')}",
+        status_code=303)
+
 
 @router.get("/admin/creative/usage", response_class=HTMLResponse)
 def usage_page(user=Depends(require_viewer), msg: str = "", error: str = ""):

@@ -302,6 +302,84 @@ def _back(path: str, *, msg: str = "", error: str = "") -> RedirectResponse:
     return RedirectResponse(path + query, status_code=303)
 
 
+# ---------------- composition ----------------
+#
+# The render stage builds a visual track from whichever footage a campaign is pointed at. The
+# choice lives in `video_projects.artefacts -> visual_source` and falls back to the
+# `VIDEO_VISUAL_SOURCE` environment variable, which `video._visual_source` reads. Changing it is
+# a pipeline state change, so it lives here next to the other operator actions rather than in
+# whichever page happens to render the control: the FFmpeg composer section under
+# `/admin/creative` calls this, and so could anything else.
+
+#: What each source means, in terms of what it needs and how it fails. The help text matters
+#: more than the label: three of the four can produce an empty visual track, and the one that
+#: cannot is the default for exactly that reason.
+VISUAL_SOURCES: dict[str, str] = {
+    "mixed": "Veo scenes lead and Pexels stock fills the rest. The default, and the only choice "
+             "that cannot fail for want of material.",
+    "creative": "Footage this organisation actually produced: OBS recordings first, then Veo "
+                "scenes, then Vizard clips. Needs clips attached to this campaign.",
+    "veo": "Generated scenes only. Needs a Veo scene pack for this campaign.",
+    "pexels": "Stock footage only. Needs PEXELS_API_KEY; without it the render falls back to a "
+              "plain background.",
+}
+
+
+def set_visual_source(project_id: int, org_id: int, source: str, *,
+                      actor_id: int | None = None) -> dict:
+    """Point a campaign's visual track at a source of footage.
+
+    Written into the project's own artefacts rather than a column, because that is where
+    `video._visual_source` already looks and adding a column would mean two places to read. The
+    merge is `||` on the jsonb, so this cannot drop another stage's output.
+
+    Does not re-run anything. Changing the source on a project that has already rendered has no
+    effect until the render stage runs again, and saying so on the page is better than silently
+    queueing an expensive job because somebody changed a dropdown.
+    """
+    if source not in VISUAL_SOURCES:
+        raise ValueError(f"{source!r} is not a visual source this pipeline understands")
+    row = one("""UPDATE video_projects
+                    SET artefacts = artefacts || %s::jsonb, updated_at = now()
+                  WHERE id = %s AND org_id = %s
+                  RETURNING id, stage, status""",
+              (json.dumps({"visual_source": source}), project_id, org_id))
+    if row is None:
+        raise ValueError(f"no such video project: {project_id}")
+    video._event(project_id, org_id, "broll", "started",
+                 f"Visual source set to {source}" +
+                 (f" by user {actor_id}." if actor_id else "."))
+    return {"project_id": project_id, "visual_source": source}
+
+
+def composition_blockers(project: dict, clip_count: int) -> list[str]:
+    """What would stop this campaign rendering now, in the order an operator should fix it.
+
+    Separate from the render action because the page needs to *show* this before anybody clicks.
+    A render that fails after thirty seconds of FFmpeg is a worse way to learn the voiceover is
+    missing than a sentence on the page.
+    """
+    problems: list[str] = []
+    artefacts = project.get("artefacts") or {}
+    if not (artefacts.get("script") or {}).get("narration"):
+        problems.append("There is no script yet, so there is nothing to narrate or subtitle. "
+                        "Run the script stage first.")
+    if not (artefacts.get("voiceover") or {}).get("key"):
+        problems.append("There is no voiceover, and the render needs its duration to time the "
+                        "visual track. Run the voiceover stage first.")
+    source = str(artefacts.get("visual_source") or "mixed")
+    if source == "creative" and clip_count == 0:
+        problems.append("The source is set to this organisation's own footage and no clips are "
+                        "attached to this campaign. Record with OBS, generate Veo scenes, or "
+                        "clip a recording with Vizard, then attach them to this campaign.")
+    ffmpeg_ok, ffmpeg_why = video.ffmpeg_available()
+    if not ffmpeg_ok:
+        problems.append(f"FFmpeg is not available on this host: {ffmpeg_why}")
+    if project.get("status") == "cancelled":
+        problems.append("This campaign is cancelled. Nothing will run for it.")
+    return problems
+
+
 # ---------------- the overview ----------------
 
 @router.get("/admin/video", response_class=HTMLResponse)
