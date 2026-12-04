@@ -3,6 +3,7 @@
 Example-based by design: these assert facts about the repository, which do not vary with
 generated input. Requirements 10.1-10.5, 11.1, 11.3, 11.4, 8.6, 8.7, 13.4.
 """
+import ast
 import hashlib
 import re
 import subprocess
@@ -203,3 +204,164 @@ class TestPendingDeletions:
     )
     def test_no_nested_duplicate_tree(self):
         assert not (ROOT / "vq-growth").exists()
+
+
+class TestEveryImportedModuleIsCommitted:
+    """A committed module must not import one that was never committed.
+
+    THE SHAPE OF THE BUG THIS CATCHES. `main.py`'s lifespan does `from . import connectors,
+    social` and calls `register()` on each. Both modules were written in a working tree where
+    they existed on disk. If one of them is not `git add`ed, every local run passes -- the file
+    is right there -- and a fresh clone or a deploy fails at startup with `ImportError`, after
+    the health check has already said the container is up.
+
+    It is invisible to the rest of the suite for a specific reason: importing `main` does not
+    execute a function body, so a deferred `from . import x` inside `register()` is never
+    reached by an import check. The suite can be entirely green against a tree that cannot be
+    deployed.
+
+    This nearly happened: `social/__init__.py` grew `from . import discord, x` while `social/x.py`
+    was untracked. It turned out the import was uncommitted too, so the two were consistent and
+    `main` was fine -- but the only reason anybody knows that is that somebody checked out
+    `origin/main` into a clean worktree and ran the startup path by hand. This test is that check,
+    automated.
+
+    WHY IT ONLY LOOKS AT `from . import NAME`. That form is unambiguous: with no module after the
+    dot, `NAME` is a submodule. `from .pkg import NAME` cannot be judged statically, because
+    `NAME` may be a class or a function rather than a module, and guessing would make this test
+    cry wolf on ordinary code.
+
+    AND WHY IT ONLY FAILS WHEN THE FILE EXISTS LOCALLY. If the module is missing from disk
+    altogether, that is an ordinary `ImportError` the rest of the suite already finds. The gap
+    this closes is narrower and nastier: present locally, absent from the repository.
+    """
+
+    def _git(self, *args):
+        """Run git against this repository, or skip when that is not possible.
+
+        `-c safe.directory` is not optional here. This repository lives on an NTFS mount that
+        WSL exposes with a different owner, and git refuses to operate on a tree it considers
+        "dubiously owned" -- so the plain invocation exits 128 and the test fails for a reason
+        that has nothing to do with the code. Setting it per call is narrower than asking every
+        developer to add a global exception.
+
+        A skip rather than a failure when git is unusable: without a repository there is no
+        notion of "committed", so the claim is unverifiable rather than false. That is the right
+        outcome for a source tarball and the wrong one to dress up as a pass.
+        """
+        try:
+            out = subprocess.run(
+                ["git", "-c", f"safe.directory={ROOT.as_posix()}", *args],
+                cwd=ROOT, capture_output=True, text=True, check=True)
+        except (OSError, subprocess.CalledProcessError) as exc:
+            pytest.skip(f"git is not usable here, so committed state cannot be read: {exc}")
+        return out.stdout
+
+    def _package_names(self, prefix, names):
+        """Top-level names a package's `__init__.py` defines, read from HEAD.
+
+        Cached per package because a package with twenty modules would otherwise re-read and
+        re-parse its `__init__.py` twenty times.
+        """
+        cache = getattr(self, "_name_cache", None)
+        if cache is None:
+            cache = self._name_cache = {}
+        if prefix in cache:
+            return cache[prefix]
+        init = f"{prefix}__init__.py"
+        found: set[str] = set()
+        if init in names:
+            try:
+                tree = ast.parse(self._git("show", f"HEAD:{init}"))
+            except SyntaxError:                                  # pragma: no cover - defensive
+                tree = None
+            for node in (tree.body if tree else []):
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                    found.add(node.name)
+                elif isinstance(node, ast.Assign):
+                    found.update(t.id for t in node.targets if isinstance(t, ast.Name))
+                elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+                    found.add(node.target.id)
+                elif isinstance(node, (ast.Import, ast.ImportFrom)):
+                    found.update(a.asname or a.name.split(".")[0] for a in node.names)
+        cache[prefix] = found
+        return found
+
+    def test_no_committed_module_imports_an_untracked_sibling(self):
+        """Read HEAD, not the working tree. That distinction is the whole test.
+
+        Comparing working-tree *source* against committed *files* flags every work in progress:
+        a module written five minutes ago and not yet added is exactly that shape, and a test
+        that fails during normal development is a test people learn to ignore. The question
+        worth asking is narrower and permanent -- is the committed tree internally consistent,
+        or would a fresh clone fail? -- so both halves come from HEAD.
+
+        The first version of this test did compare the working tree, and immediately reported
+        three in-progress modules as faults. They were not faults; the comparison was.
+        """
+        names = {line.strip() for line in
+                 self._git("ls-tree", "-r", "HEAD", "--name-only").splitlines()
+                 if line.strip()}
+        relevant = sorted(n for n in names
+                          if n.endswith(".py")
+                          and (n.startswith("growth_api/") or n.startswith("desktop_agent/")))
+        offenders = []
+        for relative in relevant:
+            try:
+                source = self._git("show", f"HEAD:{relative}")
+                tree = ast.parse(source)
+            except SyntaxError:                                  # pragma: no cover - defensive
+                continue
+            package = relative.rsplit("/", 1)[0] if "/" in relative else ""
+            for node in ast.walk(tree):
+                if not isinstance(node, ast.ImportFrom):
+                    continue
+                # `from . import a, b` only: level 1 with no module means every name is a
+                # submodule of this package. `from .pkg import NAME` cannot be judged
+                # statically, because NAME may be a class rather than a module, and guessing
+                # would make this test cry wolf on ordinary code.
+                if node.level != 1 or node.module is not None:
+                    continue
+                for alias in node.names:
+                    prefix = f"{package}/" if package else ""
+                    candidates = (f"{prefix}{alias.name}.py",
+                                  f"{prefix}{alias.name}/__init__.py")
+                    if any(c in names for c in candidates):
+                        continue
+                    # No submodule by that name. `from . import NAME` is *not* unambiguous after
+                    # all: NAME may equally be a class or a function defined in the package's
+                    # own `__init__.py`, which is how `social/discord.py` imports `Provider`.
+                    # So the import is only broken when neither a submodule nor a top-level
+                    # name in the package exists. The first version of this check reported six
+                    # perfectly legal imports because it skipped this half.
+                    if alias.name in self._package_names(prefix, names):
+                        continue
+                    offenders.append(f"{relative} does `from . import {alias.name}` and HEAD "
+                                     f"has neither {candidates[0]} nor a top-level "
+                                     f"`{alias.name}` in {prefix}__init__.py")
+        assert offenders == [], (
+            "a committed module imports a module that is not in the repository, so a fresh "
+            "clone would fail on that import:\n  " + "\n  ".join(offenders))
+
+    def test_the_startup_registration_path_runs(self):
+        """Call what the lifespan calls, because importing `main` does not reach it.
+
+        `connectors.register()` and `social.register()` are invoked from `main.py`'s lifespan
+        handler. A missing module, a typo in a provider name or an exception at registration
+        time all surface here and nowhere else in the suite -- an import of `main` executes
+        neither function body.
+
+        Asserted as "does not raise" and "returns a list", not as a specific set of platforms:
+        every connector is off by default, so the right answer in a test environment is an empty
+        list, and pinning the contents would make this fail the moment somebody enables one.
+        """
+        from growth_api.app import connectors, social
+
+        live_connectors = connectors.register()
+        live_providers = social.register()
+        assert isinstance(live_connectors, list)
+        assert isinstance(live_providers, list)
+        # Idempotent, because the suite imports and registers many times over and a registry
+        # that doubled its entries would make a second call change behaviour.
+        assert connectors.register() == live_connectors
+        assert social.register() == live_providers
