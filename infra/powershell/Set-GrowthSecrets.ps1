@@ -21,7 +21,10 @@ $keys = @(
     @{ Name = 'SMTP_FROM'; Secret = $false; Hint = 'e.g. narendra@yourdomain' },
     @{ Name = 'YOUTUBE_API_KEY'; Secret = $true; Hint = 'Google Cloud -> YouTube Data API v3' },
     @{ Name = 'TELEGRAM_BOT_TOKEN'; Secret = $true; Hint = '@BotFather' },
-    @{ Name = 'TELEGRAM_CHANNEL_ID'; Secret = $false; Hint = 'e.g. @vyomquant' },
+    @{ Name = 'TELEGRAM_CHANNEL_ID'; Secret = $false; Hint = 'e.g. @vyomquant (n8n path only)' },
+    # Not a secret, but the deployed .env is seeded from .env.example where this is false, so
+    # SSM is the only place that can switch the in-app Telegram connector on for a deployment.
+    @{ Name = 'TELEGRAM_PUBLISH_ENABLED'; Secret = $false; Hint = 'true to enable in-app Telegram publishing' },
     @{ Name = 'TELEGRAM_FOUNDER_CHAT_ID'; Secret = $false; Hint = 'your numeric chat id' },
     @{ Name = 'FB_PAGE_ID'; Secret = $false; Hint = 'optional' },
     @{ Name = 'FB_PAGE_TOKEN'; Secret = $true; Hint = 'optional' },
