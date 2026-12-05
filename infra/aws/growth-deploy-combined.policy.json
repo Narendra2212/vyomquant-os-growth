@@ -1,0 +1,85 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "RunOnlyTheDeployDocumentOnTheGrowthInstance",
+      "Effect": "Allow",
+      "Action": "ssm:SendCommand",
+      "Resource": [
+        "arn:aws:ec2:ap-south-1:273709947018:instance/i-0e56f710bca007605",
+        "arn:aws:ssm:ap-south-1:273709947018:document/VyomQuantGrowthDeploy"
+      ]
+    },
+    {
+      "Sid": "ReadBackTheResult",
+      "Effect": "Allow",
+      "Action": [
+        "ssm:GetCommandInvocation",
+        "ssm:ListCommandInvocations",
+        "ssm:ListCommands"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "ReadTheDocumentBeforeSendingIt",
+      "Effect": "Allow",
+      "Action": [
+        "ssm:DescribeDocument",
+        "ssm:GetDocument"
+      ],
+      "Resource": "arn:aws:ssm:ap-south-1:273709947018:document/VyomQuantGrowthDeploy"
+    },
+    {
+      "Sid": "ManageGrowthSecrets",
+      "Effect": "Allow",
+      "Action": [
+        "ssm:PutParameter",
+        "ssm:GetParameter",
+        "ssm:GetParameters",
+        "ssm:GetParametersByPath",
+        "ssm:AddTagsToResource"
+      ],
+      "Resource": "arn:aws:ssm:ap-south-1:273709947018:parameter/vyomquant-growth*"
+    },
+    {
+      "Sid": "ListParameterNamesForAudit",
+      "Effect": "Allow",
+      "Action": "ssm:DescribeParameters",
+      "Resource": "*"
+    },
+    {
+      "Sid": "UploadAReleaseButNeverTouchABackup",
+      "Effect": "Allow",
+      "Action": [
+        "s3:PutObject",
+        "s3:GetObject"
+      ],
+      "Resource": "arn:aws:s3:::vyomquant-growth-947018-19b6un/releases/*"
+    },
+    {
+      "Sid": "ReadBackupsForVerificationOnly",
+      "Effect": "Allow",
+      "Action": "s3:GetObject",
+      "Resource": "arn:aws:s3:::vyomquant-growth-947018-19b6un/backups/*"
+    },
+    {
+      "Sid": "ListTheReleaseAndBackupBucket",
+      "Effect": "Allow",
+      "Action": "s3:ListBucket",
+      "Resource": "arn:aws:s3:::vyomquant-growth-947018-19b6un"
+    },
+    {
+      "Sid": "InspectTheFleet",
+      "Effect": "Allow",
+      "Action": [
+        "lightsail:GetInstances",
+        "lightsail:GetInstance",
+        "lightsail:GetStaticIps",
+        "ec2:DescribeInstances",
+        "ssm:DescribeInstanceInformation",
+        "sts:GetCallerIdentity"
+      ],
+      "Resource": "*"
+    }
+  ]
+}
