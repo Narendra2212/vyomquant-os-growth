@@ -38,9 +38,23 @@ os.environ.setdefault("ADMIN_USER", "admin")
 os.environ.setdefault("PRODUCT_WEBHOOK_SECRET", "s")
 os.environ.setdefault("SMTP_FROM", "n@vyomquant.in")
 
-from growth_api.app import auth, connectors, crypto, publishing, social  # noqa: E402
+import secrets  # noqa: E402
+
+from fastapi.testclient import TestClient  # noqa: E402
+
+from growth_api.app import auth, connectors, crypto, main, publishing, social  # noqa: E402
 from growth_api.app.db import one, q  # noqa: E402
 from growth_api.app.social import discord  # noqa: E402
+
+
+def client_for(user):
+    """A signed-in client for this user, through a real session row."""
+    token = secrets.token_urlsafe(32)
+    q("""INSERT INTO sessions (token_hash, user_id, expires_at)
+         VALUES (%s,%s, now() + interval '1 day')""", (auth._h(token), user["id"]))
+    client = TestClient(main.app)
+    client.cookies.set(auth.SESSION_COOKIE, token)
+    return client
 
 #: A Fernet key generated for these tests only. Not a credential: it protects nothing and
 #: decrypts nothing outside this file.
@@ -681,11 +695,22 @@ class TestDiscordVerify:
         assert discord.verify(make_destination(manager)).status == "disabled"
 
     def test_a_platform_without_a_verifier_is_not_claimed_as_verified(self, manager):
-        """An honest no-op: status stays as recorded rather than becoming 'active'."""
-        acct = account(platform="telegram", external_id="tg")
-        dest = social.create_destination(org_id=1, account_id=acct["id"], platform="telegram",
-                                         external_destination_id="@chan")
+        """An honest no-op: status stays as recorded rather than becoming 'active'.
+
+        YouTube is the example, and it is a durable one: it is in `media.PLATFORM_SPECS` but has
+        no provider in `social/` and is not going to get one here, because it needs an
+        interactive OAuth consent screen and a redirect URI, which `connectors.py` records as
+        separate work.
+
+        This test used Telegram, then Reddit, and both started failing as those platforms gained
+        verifiers -- failing for the right reason each time, but needing an edit. A platform
+        that is deliberately out of scope does not have that problem.
+        """
+        acct = account(platform="youtube", external_id="UC_vyomquant")
+        dest = social.create_destination(org_id=1, account_id=acct["id"], platform="youtube",
+                                         external_destination_id="UC_vyomquant")
         social.register()
+        assert social.provider_for("youtube") is None
         verdict = social.verify_destination(dest["id"], 1)
         assert verdict.status == "unverified"
         assert "cannot check" in verdict.detail
@@ -1049,3 +1074,210 @@ class TestTheGateStillHolds:
                    (good["id"],))["status"] == "published"
         assert one("SELECT status FROM social_platform_targets WHERE id = %s",
                    (bad["id"],))["status"] == "failed"
+
+
+# =============================================================================================
+# the operator surface
+# =============================================================================================
+
+class TestSurfaceRenders:
+    def test_the_overview_lists_every_managed_platform(self, manager):
+        page = client_for(manager).get("/admin/social").text
+        for label in ("Discord", "Telegram", "Reddit", "X"):
+            assert label in page
+
+    def test_the_overview_names_the_live_route(self, manager, monkeypatch):
+        monkeypatch.setenv("DISCORD_BOT_TOKEN", "t")
+        assert "bot+webhook" in client_for(manager).get("/admin/social").text
+
+    def test_a_missing_encryption_key_is_reported_on_the_overview(self, manager, monkeypatch):
+        monkeypatch.delenv("SOCIAL_SECRET_KEY", raising=False)
+        page = client_for(manager).get("/admin/social").text
+        assert "SOCIAL_SECRET_KEY" in page
+        assert "never stored unencrypted" in page or "unencrypted" in page
+
+    def test_the_accounts_page_renders_with_nothing_connected(self, manager):
+        assert "No account is connected" in client_for(manager).get(
+            "/admin/social/accounts").text
+
+    def test_the_destinations_page_sends_you_to_accounts_first(self, manager):
+        assert "connect one first" in client_for(manager).get(
+            "/admin/social/destinations").text
+
+    def test_a_destination_renders_its_governance_state(self, manager):
+        make_destination(manager, name="#announcements")
+        page = client_for(manager).get("/admin/social/destinations").text
+        assert "#announcements" in page
+        assert "Ready to publish to" in page
+
+    def test_an_unconfirmed_destination_explains_itself_on_the_page(self, manager):
+        acct = account()
+        dest = social.create_destination(org_id=1, account_id=acct["id"], platform="discord",
+                                         external_destination_id="3",
+                                         connection_mode="webhook", secret=WEBHOOK_URL)
+        q("UPDATE social_destinations SET status = 'active' WHERE id = %s", (dest["id"],))
+        page = client_for(manager).get("/admin/social/destinations").text
+        assert "Membership of a community is not permission" in page
+
+    def test_the_nav_offers_social_publishing(self, manager):
+        assert "Social publishing" in client_for(manager).get("/admin/social").text
+
+
+class TestSurfaceNeverLeaksASecret:
+    """Part 6.1: a stored webhook URL is never rendered in full after configuration."""
+
+    @pytest.mark.parametrize("path", ["/admin/social", "/admin/social/accounts",
+                                      "/admin/social/destinations"])
+    def test_no_page_renders_the_stored_webhook(self, manager, path):
+        make_destination(manager)
+        page = client_for(manager).get(path).text
+        assert WEBHOOK_URL not in page
+        assert "abcdefghijklmnopqrstuvwxyz" not in page
+
+    def test_a_fingerprint_is_shown_instead(self, manager):
+        dest = make_destination(manager)
+        stored = one("SELECT secret_ciphertext FROM social_destinations WHERE id = %s",
+                     (dest["id"],))["secret_ciphertext"]
+        page = client_for(manager).get("/admin/social/destinations").text
+        assert crypto.fingerprint(stored) in page
+
+    def test_the_fingerprint_survives_a_missing_key(self, manager, monkeypatch):
+        """The page must render on a host that cannot decrypt."""
+        make_destination(manager)
+        monkeypatch.setenv("SOCIAL_SECRET_KEY", TEST_KEY_2)
+        assert client_for(manager).get("/admin/social/destinations").status_code == 200
+
+
+class TestSurfaceRoles:
+    def test_storing_a_credential_needs_admin(self, manager):
+        """`manager` is enough to approve a post and not enough to hold a credential."""
+        acct = account()
+        response = client_for(manager).post(
+            "/admin/social/destinations/create",
+            data={"account_id": acct["id"], "external_destination_id": "9",
+                  "connection_mode": "webhook", "secret": WEBHOOK_URL},
+            follow_redirects=False)
+        assert response.status_code == 403
+        assert q("SELECT id FROM social_destinations") == []
+
+    def test_connecting_an_account_needs_admin(self, manager):
+        response = client_for(manager).post(
+            "/admin/social/accounts/connect",
+            data={"platform": "discord", "external_id": "bot-9"}, follow_redirects=False)
+        assert response.status_code == 403
+        assert q("SELECT id FROM social_accounts") == []
+
+    def test_an_admin_can_connect_an_account(self):
+        admin = acting(user("adm@vyomquant.in", "admin"))
+        response = client_for(admin).post(
+            "/admin/social/accounts/connect",
+            data={"platform": "discord", "external_id": "bot-9",
+                  "display_name": "VyomQuant Algo", "identity_key": "vyomquant_algo"},
+            follow_redirects=False)
+        assert response.status_code == 303
+        row = one("SELECT * FROM social_accounts WHERE external_id = 'bot-9'")
+        assert row["identity_key"] == "vyomquant_algo"
+        assert row["org_id"] == 1
+
+    def test_recording_community_rules_needs_manager(self, manager):
+        dest = make_destination(manager)
+        editor = acting(user("ed@vyomquant.in", "editor"))
+        response = client_for(editor).post(
+            f"/admin/social/destinations/{dest['id']}/rules",
+            data={"promotional_allowed": "1"}, follow_redirects=False)
+        assert response.status_code == 403
+        assert "manager role" in response.text
+
+    def test_a_viewer_cannot_verify(self, manager):
+        dest = make_destination(manager)
+        viewer = acting(user("vw@vyomquant.in", "viewer"))
+        assert client_for(viewer).post(
+            f"/admin/social/destinations/{dest['id']}/verify",
+            follow_redirects=False).status_code == 403
+
+    def test_a_viewer_can_still_read_the_pages(self, manager):
+        make_destination(manager)
+        viewer = acting(user("vw@vyomquant.in", "viewer"))
+        client = client_for(viewer)
+        for path in ("/admin/social", "/admin/social/accounts", "/admin/social/destinations"):
+            assert client.get(path).status_code == 200
+
+
+class TestSurfaceWrites:
+    def test_an_admin_creates_a_destination(self):
+        admin = acting(user("adm@vyomquant.in", "admin"))
+        acct = account()
+        response = client_for(admin).post(
+            "/admin/social/destinations/create",
+            data={"account_id": acct["id"], "external_destination_id": "555",
+                  "destination_name": "#news", "destination_type": "channel",
+                  "connection_mode": "webhook", "secret": WEBHOOK_URL},
+            follow_redirects=False)
+        assert response.status_code == 303
+        row = one("SELECT * FROM social_destinations WHERE external_destination_id = '555'")
+        assert row["status"] == "unverified"
+        assert WEBHOOK_URL not in (row["secret_ciphertext"] or "")
+
+    def test_without_a_key_the_form_reports_it_and_stores_nothing(self, monkeypatch):
+        admin = acting(user("adm@vyomquant.in", "admin"))
+        acct = account()
+        monkeypatch.delenv("SOCIAL_SECRET_KEY", raising=False)
+        response = client_for(admin).post(
+            "/admin/social/destinations/create",
+            data={"account_id": acct["id"], "external_destination_id": "555",
+                  "connection_mode": "webhook", "secret": WEBHOOK_URL},
+            follow_redirects=False)
+        assert response.status_code == 303
+        assert "SOCIAL_SECRET_KEY" in response.headers["location"]
+        assert q("SELECT id FROM social_destinations") == []
+
+    def test_another_organisations_account_is_refused_by_the_form(self):
+        admin = acting(user("adm@vyomquant.in", "admin"))
+        other = org()
+        foreign = account(org_id=other, external_id="other-bot")
+        response = client_for(admin).post(
+            "/admin/social/destinations/create",
+            data={"account_id": foreign["id"], "external_destination_id": "9"},
+            follow_redirects=False)
+        assert response.status_code == 303
+        assert "does+not+belong" in response.headers["location"]
+        assert q("SELECT id FROM social_destinations") == []
+
+    def test_saving_rules_and_confirming_in_one_submission(self, manager):
+        dest = make_destination(manager, active=False)
+        response = client_for(manager).post(
+            f"/admin/social/destinations/{dest['id']}/rules",
+            data={"promotional_allowed": "1", "min_hours_between_posts": "48",
+                  "rules_url": "https://reddit.com/r/x/about/rules",
+                  "guidelines": "No referral links.", "content_types": ["text", "link"],
+                  "confirm_posting": "1"},
+            follow_redirects=False)
+        assert response.status_code == 303
+        row = social.destination(dest["id"], 1)
+        assert row["promotional_allowed"] is True
+        assert row["min_hours_between_posts"] == 48
+        assert row["posting_confirmed_by"] == manager["id"]
+        assert set(row["allowed_content_types"]) == {"text", "link"}
+
+    def test_a_malformed_frequency_falls_back_to_unthrottled(self, manager):
+        dest = make_destination(manager)
+        client_for(manager).post(
+            f"/admin/social/destinations/{dest['id']}/rules",
+            data={"min_hours_between_posts": "soon"}, follow_redirects=False)
+        assert social.destination(dest["id"], 1)["min_hours_between_posts"] == 0
+
+    def test_verification_records_the_verdict_through_the_route(self, manager, capture):
+        dest = make_destination(manager, active=False)
+        capture({"id": "1", "name": "news", "channel_id": "555", "guild_id": "999"})
+        response = client_for(manager).post(
+            f"/admin/social/destinations/{dest['id']}/verify", follow_redirects=False)
+        assert response.status_code == 303
+        assert social.destination(dest["id"], 1)["status"] == "active"
+
+    def test_writes_are_audited(self, manager):
+        dest = make_destination(manager)
+        client_for(manager).post(
+            f"/admin/social/destinations/{dest['id']}/rules",
+            data={"promotional_allowed": "1"}, follow_redirects=False)
+        assert one("""SELECT 1 FROM audit_log WHERE action = 'social_destination_rules'""") \
+            is not None

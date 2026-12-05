@@ -132,8 +132,7 @@ def handler(kind: str):
 #: than by a package scan: a scan would import whatever happened to be in the directory, and the
 #: failure mode of a typo here is a missing handler, which `run_one` reports loudly.
 _HANDLER_MODULES = ("notify", "tasks", "media", "publishing", "video", "crmsync", "veostudio",
-                    "creative", "obsdevice")
-
+                    "creative", "obsdevice", "social.sweeps")
 
 #: Recurring work that has no other producer: (module, function) called at the start of every
 #: tick. Named rather than scanned, for the same reason as `_HANDLER_MODULES`.
@@ -145,7 +144,14 @@ _HANDLER_MODULES = ("notify", "tasks", "media", "publishing", "video", "crmsync"
 #:
 #: `publishing.sweep_due` is here because `publish_due` had a handler and no producer, so
 #: scheduled destinations were never swept and scheduling silently did nothing.
-_SWEEPS: tuple[tuple[str, str], ...] = (("publishing", "sweep_due"),)
+#:
+#: The two social sweeps are producers for `social_account_health_check` and
+#: `social_analytics_sync`. Both are interval-gated in SQL rather than running their work on
+#: every tick: verifying a destination costs authenticated API calls, and on X those come out of
+#: the same rate limit publishing needs.
+_SWEEPS: tuple[tuple[str, str], ...] = (("publishing", "sweep_due"),
+                                        ("social.sweeps", "sweep_health"),
+                                        ("social.sweeps", "sweep_analytics"))
 
 
 def run_sweeps() -> list[str]:

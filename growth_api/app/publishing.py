@@ -121,7 +121,8 @@ def policy(org_id: int) -> Policy:
 
 def create_item(*, org_id: int, creator, title: str, body: str, platforms,
                 asset_id: int | None = None, video_project_id: int | None = None,
-                draft_id: int | None = None, note: str = "") -> dict:
+                draft_id: int | None = None, note: str = "",
+                destinations: list[dict] | None = None) -> dict:
     """Create a reviewable item with one target per destination.
 
     `note` lets the calling feature add provenance to the system approval row -- for example
@@ -142,10 +143,40 @@ def create_item(*, org_id: int, creator, title: str, body: str, platforms,
     `media.PLATFORM_SPECS`. Trimming the *starting point* is not the same as truncating what gets
     published: the reviewer sees and edits the result, and `validate_target` refuses to approve
     anything still over the limit.
+
+    `destinations` IS THE MULTI-DESTINATION PATH, AND WHY IT LIVES HERE.
+
+    Passing it creates one target per *place* rather than one per platform, so a campaign going
+    to three Telegram channels and two subreddits is five targets under one item -- one body, one
+    compliance result, one approval trail. Each entry is a dict:
+
+        {"destination_id": int, "platform": str, "title": str, "body": str, "options": dict}
+
+    with `title`, `body` and `options` optional and falling back to the shared values.
+
+    It is a parameter on this function rather than a new function in `social/` because this
+    module is the only writer of `social_platform_targets` and `social_approvals`.
+    `test_no_creative_module_writes_a_publishing_target` enforces that, and a composer that
+    inserted its own targets could insert one that says `approved`. The composer therefore
+    supplies content and this function decides what a target is.
+
+    `platforms` is ignored when `destinations` is given, because the platform of a target is a
+    property of the place it goes to and accepting both would allow them to disagree.
     """
     if not (title or "").strip():
         raise HTTPException(400, "Give this item a title so it can be found later.")
-    wanted = [p for p in dict.fromkeys(platforms) if p in media.PLATFORM_SPECS]
+
+    if destinations:
+        wanted = [d["platform"] for d in destinations]
+        unknown = sorted({p for p in wanted if p not in media.PLATFORM_SPECS})
+        if unknown:
+            raise HTTPException(400, f"No platform limits are recorded for: {', '.join(unknown)}."
+                                     f" A destination cannot be validated without them.")
+        seen = {(d["destination_id"], d["platform"]) for d in destinations}
+        if len(seen) != len(destinations):
+            raise HTTPException(400, "The same destination was chosen twice.")
+    else:
+        wanted = [p for p in dict.fromkeys(platforms) if p in media.PLATFORM_SPECS]
     if not wanted:
         raise HTTPException(400, "Choose at least one destination.")
 
@@ -160,11 +191,26 @@ def create_item(*, org_id: int, creator, title: str, body: str, platforms,
                           VALUES (%s,%s,%s,%s,%s,%s,%s,%s,'preparing') RETURNING *""",
                     (org_id, title.strip()[:300], checked.fixed_text or body or "", asset_id,
                      video_project_id, draft_id, json.dumps(checked.as_dict()), creator["id"]))
-        for platform in wanted:
+        for entry in (destinations or [{"platform": p} for p in wanted]):
+            platform = entry["platform"]
             spec = media.PLATFORM_SPECS[platform]
-            text = item["body"]
+            text = entry.get("body") or item["body"]
             if spec.text_limit and len(text) > spec.text_limit:
                 text = text[:spec.text_limit]
+            if destinations:
+                # One row per place. The same ON CONFLICT expression applies: with a destination
+                # supplied, COALESCE yields its id, so two different channels on one platform are
+                # two permitted rows and the same channel twice is still refused.
+                tq(c, """INSERT INTO social_platform_targets
+                           (org_id, item_id, platform, destination_id, status, title, body,
+                            options, draft_kind)
+                         VALUES (%s,%s,%s,%s,'processing',%s,%s,%s,'internal')
+                         ON CONFLICT (item_id, platform, COALESCE(destination_id, 0))
+                           DO NOTHING""",
+                   (org_id, item["id"], platform, entry["destination_id"],
+                    (entry.get("title") or item["title"])[:300], text,
+                    json.dumps(entry.get("options") or {})))
+                continue
             # The conflict target names the expression, not just the two columns, because 023
             # replaced the plain UNIQUE (item_id, platform) with
             # UNIQUE (item_id, platform, COALESCE(destination_id, 0)) so that one item can reach
@@ -450,8 +496,8 @@ def _auto_publish(org_id: int, item_id: int, target_ids: list[int], user) -> lis
     and is audited on change. Before this existed the flag changed nothing but a banner, and the
     policy page said "With it on, an approval also publishes" -- a promise the code did not keep.
 
-    The idempotency key is `publish:<target_id>`, the same key `sweep_due`, the publish-now route
-    and the retry route all use, so a destination cannot be queued twice by two paths.
+    The idempotency key is `publish:<target_id>`, the same key `publish_due_job`, the publish-now
+    route and the retry route all use, so a destination cannot be queued twice by two paths.
     """
     if not target_ids or not policy(org_id).auto_publish:
         return []
@@ -580,6 +626,89 @@ def schedule(item_id: int, user, *, when, target_ids=None) -> dict:
     audit("publish_scheduled", f"item #{item_id}", f"{', '.join(scheduled)} at {when}")
     _sync_item_status(item_id, org_id)
     return {"scheduled": scheduled}
+
+
+def reschedule(target_id: int, user, *, when) -> dict:
+    """Move one already-scheduled destination to a new time, leaving no job behind.
+
+    WHY THIS IS NOT `schedule` WITH A NEW TIME.
+
+    `schedule` moves a target from `approved` to `scheduled` and its WHERE clause says
+    `status = 'approved'`, which is the gate that stops scheduling being used to skip review. A
+    target that is already `scheduled` therefore does not move, so calling it again silently
+    does nothing -- the calendar would appear to reschedule and change no time at all.
+
+    THE DUPLICATE-JOB HAZARD THIS EXISTS TO CLOSE.
+
+    `sweep_due` enqueues `publish_target` once `scheduled_at <= now()`. So a destination whose
+    time has already passed may have a *queued* job waiting for the next tick. Moving its time
+    later without touching that job publishes it at the old time anyway, which is the exact
+    failure requirement 13 names: "never leave old duplicate jobs scheduled after a reschedule".
+
+    So a queued job for this target is cancelled first, and only then is the key released and the
+    time moved. Cancel-and-re-enqueue rather than mutating the job row in place, because both
+    actions then appear on /admin/jobs and in the audit trail; a mutated row loses the fact that
+    a publication was once imminent.
+
+    A RUNNING JOB IS REFUSED RATHER THAN CANCELLED.
+
+    `running` means a publish is in flight against the platform. Cancelling the row would not
+    recall the request, and moving the time would invite a second publication of the same
+    destination once the key was released. There is no safe reschedule of a publish that is
+    already happening, so this says so instead of guessing.
+    """
+    org_id = require_org_of(user)
+    if when is None:
+        raise HTTPException(400, "Pick a date and time.")
+    if not is_reviewer(user):
+        raise HTTPException(403, f"Your role ({user['role']}) cannot reschedule a publication.")
+
+    target = one("""SELECT t.*, i.title FROM social_platform_targets t
+                      JOIN social_content_items i ON i.id = t.item_id
+                     WHERE t.id = %s AND t.org_id = %s""", (target_id, org_id))
+    if target is None:
+        raise HTTPException(404, "That destination does not belong to this organisation.")
+    if target["status"] not in PUBLISHABLE:
+        raise HTTPException(
+            400, f"{target['platform']} is {STATUS_LABEL[target['status']].lower()}, so there is "
+                 f"nothing to reschedule. Only an approved or scheduled destination has a time.")
+
+    running = one("""SELECT id FROM jobs
+                      WHERE idempotency_key = %s AND status = 'running' LIMIT 1""",
+                  (f"publish:{target_id}",))
+    if running is not None:
+        raise HTTPException(
+            409, f"A publish to {target['platform']} is already running, so its time cannot be "
+                 f"moved. Wait for it to finish; if it fails, the destination can be rescheduled "
+                 f"then.")
+
+    previous = target["scheduled_at"]
+    cancelled = q("""UPDATE jobs SET status = 'cancelled', locked_at = NULL, locked_by = NULL,
+                                     updated_at = now()
+                      WHERE idempotency_key = %s AND status = 'queued'
+                  RETURNING id""", (f"publish:{target_id}",))
+    # Only after the old job is cancelled: releasing first would let a concurrent sweep enqueue a
+    # second job while the first was still queued.
+    release_publish_key(target_id)
+
+    with tx() as c:
+        tone(c, """UPDATE social_platform_targets
+                      SET status = 'scheduled', scheduled_at = %s, updated_at = now()
+                    WHERE id = %s AND status = ANY(%s) RETURNING id""",
+             (when, target_id, sorted(PUBLISHABLE)))
+        tq(c, """INSERT INTO social_approvals (org_id, item_id, target_id, decision, mode,
+                                               actor_id, note)
+                 VALUES (%s,%s,%s,'scheduled','individual',%s,%s)""",
+           (org_id, target["item_id"], target_id, user["id"],
+            (f"Rescheduled from {previous} to {when}." if previous
+             else f"Scheduled for {when}.")
+            + (f" {len(cancelled)} queued job(s) cancelled." if cancelled else "")))
+
+    audit("publish_rescheduled", f"target #{target_id}",
+          f"{target['platform']} {previous} -> {when}")
+    _sync_item_status(target["item_id"], org_id)
+    return {"platform": target["platform"], "from": previous, "to": when,
+            "jobs_cancelled": len(cancelled)}
 
 
 def cancel(item_id: int, user, *, target_ids=None, note: str = "") -> dict:

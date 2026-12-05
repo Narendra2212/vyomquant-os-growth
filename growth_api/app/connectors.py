@@ -449,133 +449,17 @@ def publish_telegram(target: dict) -> dict:
 # Reddit
 # ---------------------------------------------------------------------------------------------
 
-def _reddit_token() -> str:
-    """A fresh access token from the stored refresh token.
-
-    Fetched per publish rather than cached: a publish is rare, an access token lives an hour,
-    and a cache would need invalidation logic whose only purpose is to save one HTTP call on an
-    operation that is already uploading a video.
-    """
-    body = urllib.parse.urlencode({"grant_type": "refresh_token",
-                                   "refresh_token": _env("REDDIT_REFRESH_TOKEN")}).encode()
-    import base64
-    pair = f"{_env('REDDIT_CLIENT_ID')}:{_env('REDDIT_CLIENT_SECRET')}".encode()
-    parsed = _json_request(
-        "https://www.reddit.com/api/v1/access_token", method="POST", data=body,
-        platform="Reddit", timeout=_timeout("REDDIT_REQUEST_TIMEOUT_SECONDS", 60),
-        headers={"Content-Type": "application/x-www-form-urlencoded",
-                 "Authorization": "Basic " + base64.b64encode(pair).decode()})
-    token = parsed.get("access_token")
-    if not token:
-        raise ConnectorError(
-            "Reddit did not return an access token. The refresh token may have been revoked; "
-            "re-authorise the app for the posting account.")
-    return str(token)
-
-
-def publish_reddit(target: dict) -> dict:
-    """Submit to a subreddit.
-
-    A video is uploaded first through Reddit's own media lease (`/api/media/asset.json` returns
-    presigned S3 fields, the bytes go straight to S3, and the returned asset URL is submitted
-    with `kind=video`). Without an asset it is a self post.
-
-    SUBREDDIT RULES ARE NOT KNOWABLE IN ADVANCE, which `media.PLATFORM_SPECS` already says of
-    this platform: "Each subreddit's own rules apply and the API will not tell you in advance."
-    A removal for a missing flair, a karma threshold or a posting-frequency rule arrives as a
-    successful submit followed by a removal, so a confirmed post id here is not a promise the
-    post survived. That is a property of Reddit and is recorded here so nobody reads a green
-    status as more than it is.
-    """
-    ok, why = readiness("reddit")
-    if not ok:
-        return {"error": why}
-    account = _account_for_target(target)
-    if account is None:
-        return {"error": "No subreddit is connected."}
-    subreddit = account["external_id"].lstrip("/").removeprefix("r/")
-    title = (target.get("title") or "").strip()[:300]
-    if not title:
-        return {"error": "Reddit requires a title and this destination has none."}
-    text = _text_of(target, "reddit")
-    asset = _asset_of(target)
-    timeout = _timeout("REDDIT_REQUEST_TIMEOUT_SECONDS", 120)
-
-    try:
-        token = _reddit_token()
-        headers = {"Authorization": f"Bearer {token}"}
-        fields = {"sr": subreddit, "title": title, "api_type": "json",
-                  "resubmit": "false", "sendreplies": "true"}
-        if asset is not None and asset.get("kind") == "video":
-            video_url = _reddit_upload(asset, headers, timeout)
-            fields.update({"kind": "video", "url": video_url,
-                           "video_poster_url": video_url})
-        elif asset is not None and asset.get("kind") == "image":
-            fields.update({"kind": "image", "url": _reddit_upload(asset, headers, timeout)})
-        else:
-            fields.update({"kind": "self", "text": text})
-        parsed = _json_request(
-            "https://oauth.reddit.com/api/submit", method="POST",
-            data=urllib.parse.urlencode(fields).encode(), platform="Reddit", timeout=timeout,
-            headers={**headers, "Content-Type": "application/x-www-form-urlencoded"})
-    except ConnectorError as exc:
-        return {"error": str(exc)}
-
-    payload = ((parsed.get("json") or {}).get("data") or {})
-    errors = (parsed.get("json") or {}).get("errors") or []
-    if errors:
-        return {"error": f"Reddit refused the submission: {_short(str(errors))}. Subreddit "
-                         f"rules are enforced at submit time and are not visible to the API "
-                         f"in advance."}
-    post_id = payload.get("id") or payload.get("name")
-    if not post_id:
-        return {"error": "Reddit accepted the request but reported no post id, so this cannot "
-                         "be confirmed as published."}
-    return {"external_post_id": str(post_id),
-            "external_url": payload.get("url") or f"https://reddit.com/r/{subreddit}",
-            "draft_kind": "internal"}
-
-
-def _reddit_upload(asset: dict, headers: dict, timeout: int) -> str:
-    """Upload bytes through Reddit's media lease and return the resulting asset URL.
-
-    Two steps by Reddit's design: this application asks for a lease, and the bytes then go to
-    S3 directly rather than through Reddit. That is also why the upload cannot be collapsed
-    into the submit call.
-    """
-    payload, filename, mime = _fetch_bytes(
-        asset, max_bytes=1024 * 1024 * 1024, platform="Reddit")
-    lease = _json_request(
-        "https://oauth.reddit.com/api/media/asset.json", method="POST",
-        data=urllib.parse.urlencode({"filepath": filename, "mimetype": mime}).encode(),
-        platform="Reddit", timeout=timeout,
-        headers={**headers, "Content-Type": "application/x-www-form-urlencoded"})
-    args = (lease.get("args") or {})
-    action = args.get("action") or ""
-    if not action:
-        raise ConnectorError("Reddit did not return an upload lease for this file.")
-    upload_url = action if action.startswith("http") else "https:" + action
-    form = {item["name"]: item["value"] for item in (args.get("fields") or [])
-            if isinstance(item, dict) and "name" in item}
-    body, content_type = _multipart(form, {"file": (filename, payload, mime)})
-    request = urllib.request.Request(upload_url, data=body, method="POST")
-    request.add_header("Content-Type", content_type)
-    request.add_header("User-Agent", _env("SOCIAL_USER_AGENT") or DEFAULT_USER_AGENT)
-    try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            if response.status not in (200, 201, 204):
-                raise ConnectorError(
-                    f"Reddit's media store refused the upload (HTTP {response.status}).")
-    except urllib.error.HTTPError as exc:
-        raise ConnectorError(
-            f"Reddit's media store refused the upload (HTTP {exc.code}).") from None
-    except (urllib.error.URLError, TimeoutError, OSError) as exc:
-        raise ConnectorError(
-            f"Reddit's media store could not be reached ({type(exc).__name__}).") from None
-    key = form.get("key")
-    if not key:
-        raise ConnectorError("Reddit's upload lease carried no object key.")
-    return f"{upload_url.rstrip('/')}/{key}"
+# Reddit's publisher, token exchange and media lease moved to `growth_api/app/social/reddit.py`,
+# so that platform is one module rather than a provider here wrapping a publisher there.
+#
+# They are deliberately not re-exported. Reddit is the one platform whose automated route may
+# have to be withheld -- its API access and commercial-use position are a recorded human
+# decision, not something this code can infer -- and that is enforced by `social.register()`
+# leaving it out of `publishing.CONNECTORS` when no authorisation is recorded. A thin delegate
+# here would be a second way in, which is precisely what that gate must not have.
+#
+# `_reddit_ready` and its `_CHECKS` entry above stay, because `readiness()` is still the single
+# function the dashboard calls for every platform this module knows about.
 
 
 # ---------------------------------------------------------------------------------------------
@@ -636,7 +520,7 @@ def publish_x(target: dict) -> dict:
 
     timeout = _timeout("X_REQUEST_TIMEOUT_SECONDS", 120)
     try:
-        token = _x_token()
+        token = _x_token(target.get('org_id'))
         payload: dict = {"text": text}
         community = (account.get("scopes") or [])
         community_id = _env("X_COMMUNITY_ID") or next(
@@ -673,16 +557,29 @@ def publish_x(target: dict) -> dict:
             "draft_kind": "internal"}
 
 
-def _x_token() -> str:
-    """A fresh access token from the stored refresh token.
+def _x_token(org_id: int | None = None) -> str:
+    """A fresh access token: the account's stored credential first, the environment second.
 
-    X rotates the refresh token on every use when `offline.access` is granted, which this
-    application cannot persist without the credential store that deliberately does not exist
-    here. So the token is used but the rotation is *reported* rather than silently dropped: a
-    deployment that hits it must move the credential into a secret store, and saying so is
-    better than appearing to work until the token expires.
+    THE ORDER IS THE MIGRATION PATH, AND IT FIXES A REAL FAILURE.
+
+    X rotates the refresh token on every use when `offline.access` is granted. This function used
+    to only *warn* about that, because a process cannot persist to its own environment -- so a
+    deployment worked until the token rotated and then stopped. `social.oauth` now stores the
+    token per account, encrypted, and writes the rotated value back, which is why the stored
+    credential is tried first.
+
+    `X_REFRESH_TOKEN` stays as a deployment-wide fallback so an existing install keeps working
+    after this lands and migrates when somebody clicks Connect. The warning below therefore only
+    fires on the fallback path, where it is still the right thing to say.
     """
     import base64
+
+    if org_id:
+        from .social import oauth
+        stored = oauth.token_for(org_id, "x")
+        if stored:
+            return stored
+
     pair = f"{_env('X_CLIENT_ID')}:{_env('X_CLIENT_SECRET')}".encode()
     body = urllib.parse.urlencode({"grant_type": "refresh_token",
                                    "refresh_token": _env("X_REFRESH_TOKEN")}).encode()
@@ -709,7 +606,11 @@ def _x_token() -> str:
 
 #: platform -> connector. Separate from `publishing.CONNECTORS` so `register()` is idempotent
 #: and so a test can see what *would* be registered without registering it.
-IMPLEMENTED = {"telegram": publish_telegram, "reddit": publish_reddit, "x": publish_x}
+#
+# Reddit is absent on purpose. See the note where its publisher used to be: `social.register()`
+# is its only registration path, which is what lets the authorisation gate withhold an automated
+# route entirely.
+IMPLEMENTED = {"telegram": publish_telegram, "x": publish_x}
 
 
 def register() -> list[str]:

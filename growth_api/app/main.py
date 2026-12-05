@@ -21,7 +21,8 @@ from pydantic import BaseModel
 
 from . import (affiliates, compliance, creative, dashboard, ingest, integrations, jobs, launch,
                llm, linking, mailer, media, notify, obsdevice, portal, products, publishing,
-               readiness, referrals, saaslink, studio, tasks, team, veostudio, videostudio)
+               readiness, referrals, saaslink, socialui, studio, tasks, team, veostudio,
+               videostudio)
 from .auth import audit, bootstrap_owner, current_user
 from .ui import admin_page
 from .common import (APP_URL, AUTO_APPROVE_ACTIVATION, DAILY_SEND_CAP, EVENT_SECRET,
@@ -143,6 +144,11 @@ app.include_router(jobs.router)
 app.include_router(tasks.router)
 app.include_router(media.router)
 app.include_router(publishing.router)
+# The destination-governance surface for Reddit, X, Discord and Telegram. Separate from
+# `publishing.router` on purpose: that one owns the approval queue and keeps owning it, and this
+# one owns accounts, destinations and community rules. One approval queue, two screens that do
+# different jobs.
+app.include_router(socialui.router)
 app.include_router(linking.router)
 app.include_router(saaslink.router)
 app.include_router(veostudio.router)

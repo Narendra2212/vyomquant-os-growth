@@ -53,6 +53,8 @@ from __future__ import annotations
 
 import json
 import logging
+import os
+import secrets
 from dataclasses import dataclass, field
 from typing import Callable
 
@@ -102,6 +104,25 @@ class Verdict:
 
 
 @dataclass(frozen=True, slots=True)
+class Metrics:
+    """What one published post did, or why the platform will not say.
+
+    `available` is the field that matters. Requirement 12.2 forbids an unavailable metric reading
+    as a zero, so a provider that cannot collect returns `available=False` with a reason rather
+    than an empty `values` dict that a caller would render as zeroes.
+
+    `values` is each platform's own vocabulary, not a shared schema. Reddit's `score` is upvotes
+    minus downvotes and can be negative; X's `impression_count` is a view count; a Discord
+    reaction total is neither. Flattening them into one column named `likes` would produce a
+    cross-platform sum that means nothing.
+    """
+
+    available: bool
+    reason: str = ""
+    values: dict = field(default_factory=dict)
+
+
+@dataclass(frozen=True, slots=True)
 class Provider:
     """One platform's integration."""
 
@@ -110,6 +131,9 @@ class Provider:
     publish: Callable[[dict, dict | None], dict]
     verify: Callable[[dict], Verdict] | None = None
     readiness: Callable[[], Readiness] | None = None
+    #: Collect engagement for one published target. None means this platform has no metrics
+    #: route at all, which is reported as unavailable rather than as zeroes.
+    metrics: Callable[[dict, dict | None], Metrics] | None = None
     #: Connection modes this provider supports, for the connect form.
     modes: tuple[str, ...] = ("api",)
     #: Whether one account on this platform can hold several destinations. False for X, where an
@@ -136,11 +160,30 @@ def register() -> list[str]:
     `connectors.register()` already follows: `publishing._dispatch_publish` renders a missing key
     as "no connector is configured" with the platform's own setup note, and that is a better
     message for an unconfigured platform than a refusal from inside the provider.
+
+    Registration order matters for X and is deliberate. `main.py` calls
+    `connectors.register()` first, which puts `connectors.publish_x` in `CONNECTORS`, and then
+    this function replaces it with `social.x.publish`. The replacement is a superset: it handles a
+    single post as a one-part thread, it is destination-aware, and it refuses a target carrying
+    media instead of publishing the text and dropping the image silently. That last difference is
+    the reason the override is wanted rather than tolerated -- the old path would have published
+    something the reviewer did not approve, minus its picture.
+
+    Telegram is overridden for the same reason, with one addition: its `publish` hands a target
+    that names no destination straight back to `connectors.publish_telegram`, so the
+    pre-destination single-chat path keeps its exact behaviour rather than being reimplemented
+    and risking a difference.
+
+    Reddit is the case the two-registry split was built for. Its provider is always in
+    `PROVIDERS`, so the dashboard can report that it is in manual mode and why; its `readiness`
+    is false in that mode, so it stays out of `CONNECTORS` and no automated publish is possible.
+    That is Part 4.2's "mark Reddit publishing as unavailable" enforced by the registry rather
+    than by a comment.
     """
     from .. import publishing
-    from . import discord
+    from . import discord, reddit, telegram, x
 
-    for provider in (discord.PROVIDER,):
+    for provider in (discord.PROVIDER, reddit.PROVIDER, telegram.PROVIDER, x.PROVIDER):
         PROVIDERS[provider.key] = provider
         ready = provider.readiness() if provider.readiness else Readiness(ok=True, detail="")
         if ready.ok:
@@ -427,6 +470,51 @@ def destination_block(dest: dict, *, promotional: bool = True) -> str:
     return ""
 
 
+#: Platforms where a destination is somebody else's community, so posting promotional content
+#: there needs a recorded answer on whether promotion is permitted (Part 4.4).
+#:
+#: One definition rather than a `promotional=True` literal at each call site. It was a literal in
+#: `reddit.publish` and absent from the composer, which previewed a weaker gate than the one that
+#: would actually apply -- the destination showed "ready" and then refused at publish.
+#:
+#: Discord and Telegram destinations are the company's own channels. The meaningful gate there is
+#: that a named person confirmed the destination, which `destination_block` checks regardless.
+PROMOTIONAL_CLEARANCE_PLATFORMS: frozenset[str] = frozenset({"reddit"})
+
+
+def needs_promotional_clearance(platform: str) -> bool:
+    """Whether this platform's destinations require `promotional_allowed` before publishing."""
+    return platform in PROMOTIONAL_CLEARANCE_PLATFORMS
+
+
+def pre_publish_block(target: dict, dest: dict | None, *, promotional: bool | None = None) -> str:
+    """Why this target must not reach this destination right now, or an empty string.
+
+    The single call every provider makes before touching a platform. It exists because the two
+    gates below were written, tested and then not wired in: `destination_block` and
+    `duplicate_block` were reachable only from the dashboard, so a publish could proceed to a
+    destination nobody had confirmed. One helper called from one place in each provider is what
+    makes the rule enforced rather than available.
+
+    `dest` is None for every target created before destinations existed. Those publish through
+    the account's single configured channel, which has no community record to check, so the
+    guard is a no-op rather than a refusal -- refusing would break the path this feature promised
+    not to disturb.
+
+    `promotional` defaults to the platform's own answer from
+    `needs_promotional_clearance`, so a caller that does not care gets the same gate the publish
+    path will apply. Passing it explicitly is for the rare caller that genuinely knows better.
+    """
+    if dest is None:
+        return ""
+    if promotional is None:
+        promotional = needs_promotional_clearance(dest["platform"])
+    blocked = destination_block(dest, promotional=promotional)
+    if blocked:
+        return blocked
+    return duplicate_block(target["org_id"], dest, target.get("body") or "")
+
+
 def duplicate_block(org_id: int, dest: dict, body: str) -> str:
     """Why this text must not go to this destination, or an empty string.
 
@@ -517,6 +605,364 @@ def mark_posted(destination_id: int | None) -> None:
         return
     q("UPDATE social_destinations SET last_posted_at = now(), updated_at = now() WHERE id = %s",
       (destination_id,))
+
+
+# ---------------------------------------------------------------------------------------------
+# attribution
+# ---------------------------------------------------------------------------------------------
+
+#: `utm_medium` for everything this module publishes. Fixed, because these are organic posts to
+#: the company's own channels and communities: calling them anything else would misreport the
+#: channel in every downstream report.
+UTM_MEDIUM = "organic_social"
+
+
+def utm_url(base_url: str, target: dict, dest: dict | None = None,
+            account: dict | None = None) -> str:
+    """A tracked URL carrying the platform, the account identity and the destination.
+
+    Requirement 12.4: attribution has to preserve *which* platform and *which* account produced
+    a click, because the three marketing identities exist precisely so their performance can be
+    compared. So `utm_source` is the platform, `utm_content` is the destination, and the identity
+    rides in `utm_term` when one is recorded.
+
+    **This is never applied to a body automatically.** Rewriting approved text to inject a link
+    would publish something the reviewer did not see, which is the one thing the gate exists to
+    prevent. The composer and the export page offer this for an operator to paste in *before*
+    approval, and `social_platform_targets.tracked_url` records what was offered so the click
+    data can be joined back to the destination.
+
+    Existing query parameters on `base_url` are preserved; existing `utm_*` parameters are
+    replaced, so calling this twice is safe and does not accumulate duplicates.
+    """
+    import urllib.parse
+
+    if not base_url:
+        return ""
+    parsed = urllib.parse.urlsplit(base_url)
+    existing = [(k, v) for k, v in urllib.parse.parse_qsl(parsed.query, keep_blank_values=True)
+                if not k.startswith("utm_")]
+
+    platform = target.get("platform") or ""
+    campaign = _campaign_slug(target)
+    params = [("utm_source", platform), ("utm_medium", UTM_MEDIUM)]
+    if campaign:
+        params.append(("utm_campaign", campaign))
+    if dest:
+        params.append(("utm_content", _slug(dest.get("destination_name")
+                                            or dest.get("external_destination_id") or "")))
+    identity = (account or {}).get("identity_key") or (dest or {}).get("identity_key") or ""
+    if identity:
+        params.append(("utm_term", _slug(identity)))
+
+    query = urllib.parse.urlencode(existing + [(k, v) for k, v in params if v])
+    return urllib.parse.urlunsplit(
+        (parsed.scheme, parsed.netloc, parsed.path, query, parsed.fragment))
+
+
+def _campaign_slug(target: dict) -> str:
+    """A stable campaign name for the parent item.
+
+    The item id is included rather than only the title, because two campaigns are routinely
+    titled the same thing a month apart and a report that merges them is worse than one with an
+    ugly slug.
+    """
+    row = one("SELECT id, title FROM social_content_items WHERE id = %s",
+              (target.get("item_id"),))
+    if row is None:
+        return ""
+    slug = _slug(row["title"])
+    return f"{slug}-{row['id']}" if slug else f"item-{row['id']}"
+
+
+def _slug(text: str) -> str:
+    import re
+    return re.sub(r"-+", "-", re.sub(r"[^a-z0-9]+", "-", (text or "").lower())).strip("-")[:60]
+
+
+def set_tracked_url(target_id: int, org_id: int, url: str) -> None:
+    """Record the tracked link offered for this destination."""
+    q("""UPDATE social_platform_targets SET tracked_url = %s, updated_at = now()
+          WHERE id = %s AND org_id = %s""", (url[:1000], target_id, org_id))
+
+
+def redirect_url(target_id: int, org_id: int, base_url: str) -> str:
+    """A `/s/<target>` link that records the click and then forwards to `base_url`.
+
+    The alternative is handing out the UTM-tagged destination URL directly and reading clicks
+    out of whatever web analytics the site has. That works, and it is why `tracked_url` exists --
+    but it cannot answer "which of the three identities produced this click" without the
+    analytics tool being configured to keep `utm_term`, which is outside this application.
+
+    A redirect through here records the click against the destination row, so the answer is in
+    the same database as the post.
+    """
+    from ..common import APP_URL
+
+    base = (os.getenv("GROWTH_PUBLIC_URL") or APP_URL or "").rstrip("/")
+    if not base:
+        return base_url
+    return f"{base}/s/{target_id}"
+
+
+def record_click(target_id: int, *, params: dict, ip_hash: str = "",
+                 ua_hash: str = "") -> dict | None:
+    """Record one click from a social destination. Returns the row, or None when unknown.
+
+    The UTM values stored are the ones that *arrived*, not the ones `utm_url` would have built.
+    An operator who edited the link by hand is the interesting case, and storing the generated
+    values would hide exactly that.
+    """
+    target = one("""SELECT t.id, t.org_id, t.platform, t.item_id, t.tracked_url,
+                           d.destination_name, a.identity_key
+                      FROM social_platform_targets t
+                 LEFT JOIN social_destinations d ON d.id = t.destination_id
+                 LEFT JOIN social_accounts a ON a.id = t.account_id
+                     WHERE t.id = %s""", (target_id,))
+    if target is None:
+        return None
+    click_id = secrets.token_urlsafe(12)
+    return one("""INSERT INTO social_clicks
+                    (id, org_id, target_id, platform, item_id, destination_name, identity_key,
+                     utm_source, utm_medium, utm_campaign, utm_content, utm_term,
+                     ip_hash, ua_hash)
+                  VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *""",
+               (click_id, target["org_id"], target["id"], target["platform"],
+                target["item_id"], (target["destination_name"] or "")[:200],
+                (target["identity_key"] or "")[:80],
+                str(params.get("utm_source") or "")[:120],
+                str(params.get("utm_medium") or "")[:120],
+                str(params.get("utm_campaign") or "")[:200],
+                str(params.get("utm_content") or "")[:200],
+                str(params.get("utm_term") or "")[:120],
+                ip_hash or None, ua_hash or None))
+
+
+def click_counts(org_id: int, *, days: int = 30) -> dict[int, int]:
+    """Clicks per target in the window. `target_id -> count`.
+
+    One query for the whole analytics page rather than a count per row, for the same reason
+    `published_with_metrics` uses a LATERAL join: a per-row count is a hundred round trips on a
+    busy month.
+    """
+    rows = q("""SELECT target_id, count(*) AS n FROM social_clicks
+                 WHERE org_id = %s AND target_id IS NOT NULL
+                   AND created_at > now() - make_interval(days => %s)
+              GROUP BY target_id""", (org_id, max(1, days)))
+    return {row["target_id"]: int(row["n"]) for row in rows}
+
+
+# ---------------------------------------------------------------------------------------------
+# media on a campaign
+# ---------------------------------------------------------------------------------------------
+
+#: Telegram's `sendMediaGroup` accepts 2 to 10 items. Ten is therefore the ceiling for the whole
+#: application rather than a Telegram detail, because an item is one body of text published to
+#: several platforms: allowing twelve here would mean a campaign that can be posted to one
+#: destination and not another, decided by a limit nobody saw at compose time.
+MAX_GROUP_ASSETS = 10
+
+
+def assets_of(item_id: int) -> list[dict]:
+    """Every media asset on a campaign, in album order. Empty when it has none.
+
+    THE FALLBACK IS THE COMPATIBILITY STORY.
+
+    `social_content_item_assets` is the ordered list, and it is empty for every item composed
+    before migration 29. For those, the single `social_content_items.asset_id` is the answer, so
+    an item published a month ago returns exactly what it returned then and no backfill was
+    needed. `connectors._asset_of` still reads that column directly, which is why the column is
+    kept in step with the first element rather than being abandoned.
+    """
+    rows = q("""SELECT a.* FROM social_content_item_assets ia
+                  JOIN media_assets a ON a.id = ia.asset_id
+                 WHERE ia.item_id = %s
+              ORDER BY ia.ordinal, ia.id""", (item_id,))
+    if rows:
+        return rows
+    single = one("""SELECT a.* FROM social_content_items i
+                      JOIN media_assets a ON a.id = i.asset_id
+                     WHERE i.id = %s""", (item_id,))
+    return [single] if single else []
+
+
+def set_assets(item_id: int, org_id: int, asset_ids: list[int]) -> list[dict]:
+    """Replace a campaign's media list. Returns the assets in the order they will be posted.
+
+    Writes the join table *and* `social_content_items.asset_id`, in one transaction. Both,
+    because a connector that knows nothing about albums reads the column: leaving it stale would
+    publish the old picture to X while Telegram got the new three, which is the kind of divergence
+    nobody would think to look for.
+
+    Refuses rather than trims. An operator who selected twelve charts chose twelve, and dropping
+    two silently would publish an album missing the conclusion. The same goes for an id that is
+    not this organisation's: that is either a bug or an attempt to read another tenant's library
+    through a parameter, and both deserve an error.
+    """
+    wanted, seen = [], set()
+    for raw in asset_ids or []:
+        asset_id = int(raw)
+        if asset_id not in seen:
+            seen.add(asset_id)
+            wanted.append(asset_id)
+    if len(wanted) > MAX_GROUP_ASSETS:
+        raise ValueError(
+            f"{len(wanted)} files were chosen and a campaign accepts {MAX_GROUP_ASSETS}. "
+            f"Telegram posts at most {MAX_GROUP_ASSETS} in one album, so the rest would have "
+            f"nowhere to go. Split this into more than one campaign.")
+
+    item = one("""SELECT id, org_id, video_project_id, draft_id FROM social_content_items
+                   WHERE id = %s AND org_id = %s""", (item_id, org_id))
+    if item is None:
+        raise ValueError("That campaign does not belong to this organisation.")
+    if wanted and (item["video_project_id"] or item["draft_id"]):
+        # `social_content_items_one_source` enforces this at the column, but the database's
+        # message names a constraint rather than explaining the conflict.
+        raise ValueError("This campaign already draws its media from a video project or a "
+                         "draft, so a file list cannot also be attached to it.")
+
+    found = q("""SELECT id FROM media_assets WHERE id = ANY(%s) AND org_id = %s""",
+              (wanted, org_id)) if wanted else []
+    if len(found) != len(wanted):
+        missing = sorted(set(wanted) - {row["id"] for row in found})
+        raise ValueError(f"No such media in this organisation's library: "
+                         f"{', '.join(str(m) for m in missing)}.")
+
+    from ..db import tone, tq, tx
+    with tx() as c:
+        # Delete first, so a reorder does not collide with `uq_social_item_ordinal` partway
+        # through. Inside the transaction nothing else observes the gap.
+        tq(c, "DELETE FROM social_content_item_assets WHERE item_id = %s", (item_id,))
+        for ordinal, asset_id in enumerate(wanted):
+            tq(c, """INSERT INTO social_content_item_assets (org_id, item_id, asset_id, ordinal)
+                     VALUES (%s,%s,%s,%s)""", (org_id, item_id, asset_id, ordinal))
+        tone(c, """UPDATE social_content_items SET asset_id = %s, updated_at = now()
+                    WHERE id = %s""", (wanted[0] if wanted else None, item_id))
+    return assets_of(item_id)
+
+
+# ---------------------------------------------------------------------------------------------
+# metrics
+# ---------------------------------------------------------------------------------------------
+
+def record_metrics(target: dict, result: Metrics) -> dict | None:
+    """Store one collection for one target, available or not.
+
+    An unavailable result is stored rather than skipped. That is the point: a row saying "X does
+    not expose this on the current access tier" is the answer to "why is this column empty", and
+    without it the dashboard has to choose between inventing a zero and showing nothing with no
+    explanation.
+    """
+    return one("""INSERT INTO social_post_metrics
+                    (org_id, target_id, platform, available, unavailable_reason, metrics)
+                  VALUES (%s,%s,%s,%s,%s,%s) RETURNING *""",
+               (target["org_id"], target["id"], target["platform"], bool(result.available),
+                (result.reason or "")[:1000], json.dumps(_clean_metrics(result.values))))
+
+
+def _clean_metrics(values: dict) -> dict:
+    """Integers only, so a provider cannot store a string where a number is read."""
+    out = {}
+    for key, value in (values or {}).items():
+        if isinstance(value, bool):
+            continue
+        if isinstance(value, (int, float)):
+            out[str(key)[:60]] = int(value)
+    return out
+
+
+def latest_metrics(target_id: int) -> dict | None:
+    """The most recent collection for a target, or None when nobody has looked."""
+    return one("""SELECT * FROM social_post_metrics WHERE target_id = %s
+                   ORDER BY collected_at DESC LIMIT 1""", (target_id,))
+
+
+def published_with_metrics(org_id: int, *, platform: str = "", days: int = 30,
+                           limit: int = 200) -> list[dict]:
+    """Published destinations with their latest collection attached, newest first.
+
+    One query with a LATERAL join rather than N queries from the page, because the analytics
+    screen lists every published destination and a per-row lookup would be a hundred round trips
+    on a busy month.
+
+    `collected_at IS NULL` is kept in the result rather than filtered out. That is the third
+    state requirement 12.2 needs: not an available zero, not an unavailable metric, but *nobody
+    has looked yet*. A page that dropped those rows would silently under-report what has been
+    published.
+    """
+    sql = ["""SELECT t.id, t.platform, t.status, t.published_at, t.external_url, t.tracked_url,
+                     i.id AS item_id, i.title AS item_title,
+                     d.destination_name, a.identity_key,
+                     m.available, m.unavailable_reason, m.metrics, m.collected_at
+                FROM social_platform_targets t
+                JOIN social_content_items i ON i.id = t.item_id
+           LEFT JOIN social_destinations d ON d.id = t.destination_id
+           LEFT JOIN social_accounts a ON a.id = t.account_id
+           LEFT JOIN LATERAL (
+                  SELECT available, unavailable_reason, metrics, collected_at
+                    FROM social_post_metrics mm
+                   WHERE mm.target_id = t.id
+                ORDER BY mm.collected_at DESC LIMIT 1
+                ) m ON true
+               WHERE t.org_id = %s AND t.status = 'published'
+                 AND t.published_at > now() - make_interval(days => %s)"""]
+    params: list = [org_id, max(1, days)]
+    if platform:
+        sql.append("AND t.platform = %s")
+        params.append(platform)
+    sql.append("ORDER BY t.published_at DESC LIMIT %s")
+    params.append(max(1, limit))
+    return q(" ".join(sql), tuple(params))
+
+
+def metric_totals(rows: list[dict]) -> dict[str, dict]:
+    """Per-platform totals, counting what was measurable separately from what was not.
+
+    Returns `platform -> {"measured": n, "unavailable": n, "unlooked": n, "values": {...}}`.
+
+    The three counts are the point. A platform showing `{"likes": 40}` across two measured posts
+    and eight unavailable ones is a very different fact from forty likes across ten, and a total
+    that hid the denominator would be the fabricated analytic requirement 12.2 forbids. Values
+    are summed only across rows that actually reported them.
+    """
+    out: dict[str, dict] = {}
+    for row in rows:
+        bucket = out.setdefault(row["platform"],
+                               {"measured": 0, "unavailable": 0, "unlooked": 0, "values": {}})
+        if row["collected_at"] is None:
+            bucket["unlooked"] += 1
+            continue
+        if not row["available"]:
+            bucket["unavailable"] += 1
+            continue
+        bucket["measured"] += 1
+        for key, value in (row["metrics"] or {}).items():
+            if isinstance(value, int):
+                bucket["values"][key] = bucket["values"].get(key, 0) + value
+    return out
+
+
+def collect_metrics(target: dict) -> Metrics:
+    """Ask the platform what this post did, through its provider.
+
+    A platform with no provider, no metrics callable, or a provider that is not ready all produce
+    an *unavailable* result with the reason, never an empty success. Each of those is a different
+    sentence an operator may need to read.
+    """
+    provider = PROVIDERS.get(target["platform"])
+    if provider is None:
+        return Metrics(False, f"No {target['platform']} provider is registered.")
+    if provider.metrics is None:
+        return Metrics(False, (f"{provider.label} exposes no engagement metrics this application "
+                               f"can read."))
+    if provider.readiness is not None:
+        ready = provider.readiness()
+        if not ready.ok:
+            return Metrics(False, f"{provider.label} is not configured: {ready.detail}")
+    try:
+        return provider.metrics(target, destination_of(target))
+    except Exception as exc:
+        return Metrics(False, f"The collection failed: {type(exc).__name__}: {exc}")
 
 
 def _trim(payload: dict, limit: int = 4000) -> dict:

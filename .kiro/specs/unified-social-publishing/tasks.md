@@ -104,61 +104,277 @@ Status vocabulary, used strictly:
   images and documents; Discord genuinely accepts both. One test was renamed because its name
   described the platform list of the day rather than the rule.
 
-## Stage 5 — X threads — `not started`
+## Stage 5 — X threads
 
-- [ ] **5.1** OAuth 2.0 + PKCE connect flow with state verification and CSRF protection.
-- [ ] **5.2** Token storage through `crypto.py`, replacing the single global `X_REFRESH_TOKEN`.
-- [ ] **5.3** Thread splitting that respects the current documented character limit.
-- [ ] **5.4** Sequential publish writing one `social_platform_post_data` row per post.
-- [ ] **5.5** Resume that publishes only missing sequence numbers.
-- [ ] **5.6** Partial-thread failure surfaced per post rather than per target.
+`social/x.py`. `connectors.publish_x` is unchanged and stays as the single-post path for
+pre-destination targets; this module is the threading path, and `social.register()` deliberately
+replaces `x` in `publishing.CONNECTORS` because the thread path is a superset.
 
-The schema for 5.4 and 5.5 is already in place and tested (`uq_social_post_data_sequence`,
-`social.record_post` returning `None` on conflict); only the X-specific publishing loop is absent.
+- [x] **5.3 Thread splitting.** `done`. Explicit `---` markers are respected exactly and never
+  re-split; otherwise the text is cut only at paragraph, sentence or word boundaries and packed
+  greedily. No numbering is added and nothing is truncated — approved text is never edited.
+  A word longer than one post is hard-cut rather than failing the whole thread. A thread over
+  `X_MAX_THREAD_POSTS` is refused.
+- [x] **5.4 Sequential publish.** `done, unverified against the live platform`. One
+  `social_platform_post_data` row per post; each reply carries
+  `reply.in_reply_to_tweet_id` of the previous id. A community id is set on the head only,
+  because a reply inherits its parent's placement.
+- [x] **5.5 Resume.** `done`. The loop walks sequence numbers, carries an already-recorded id
+  forward as the reply target, and sends only what is missing. A fully published thread whose
+  response was lost settles on the recorded head id without sending anything.
+- [x] **5.6 Partial failure.** `done`. Returned as an error, so the target is marked `failed`
+  with the earlier posts still recorded. Deliberately **not** reported as published even though
+  the head post is publicly visible: a target marked `published` is one nobody will retry.
+- [x] **5.7 Cost over the whole thread.** `done`. The estimate is the sum over every post still
+  to send, and `creative.budget_refusal` sees that total before anything leaves the process.
+  Spend is recorded per post after each is confirmed and keyed `:seq:N`, so a resumed thread
+  pays for the two that are new and not for all five again.
+- [x] **5.8 Verification.** `done, unverified against the live platform`. `GET /2/users/me`
+  reports the handle, and a mismatch against the destination's recorded handle is refused — a
+  mislabelled account is how a technical thread lands on the brand-news handle.
+- [x] **5.9 Media honesty.** `done`. X media upload is a separate chunked endpoint that neither
+  this nor `connectors.publish_x` implements, so a target carrying an asset is refused with that
+  stated rather than published as text with the image silently missing.
+- [x] **5.1 OAuth 2.0 + PKCE with `state`.** `done`. `social/oauth.py`, migration 027. Four refusals close the CSRF: a state never issued, one already used, one expired, one belonging to another organisation. Single use is atomic (`UPDATE ... WHERE used_at IS NULL`), because a callback URL survives in history, referrers and proxy logs. PKCE for X, deliberately omitted for Reddit which does not document it.
+- [x] **5.2 Per-account encrypted tokens.** `done`. Stored in `social_accounts.token_ciphertext` through `crypto.py`, one per account per organisation, and the rotated refresh token is written back � which fixes a real failure, not a tidiness one: X rotates on every use and the old pasted-token arrangement worked until it rotated and then stopped. `X_REFRESH_TOKEN` and `REDDIT_REFRESH_TOKEN` remain deployment-wide fallbacks so an existing install keeps working.
+  `connectors._x_token` currently warns when X rotates the refresh token because this process
+  cannot persist it; `crypto.py` now exists, so the store it needs does too.
+- [x] **5.10 X media upload.** `done, unverified against the live platform`. Chunked INIT/APPEND/FINALIZE with STATUS polling that honours X's own `check_after_secs`. Attached to the head post only, because X shows media against the post carrying it. A failed upload refuses the whole post rather than publishing the text � the reviewer approved a post *with* the chart in it. A resumed thread does not upload again.
 
-## Stage 6 — Telegram and Reddit upgrades — `not started`
+## Stage 6 — Telegram and Reddit upgrades
 
-- [ ] **6.1** Move Telegram from the single global bot token to per-organisation encrypted tokens.
-- [ ] **6.2** Multi-destination Telegram publishing through `social_destinations`.
-- [ ] **6.3** `getMe` verification and channel administrator-permission checks as a `verify`.
-- [ ] **6.4** Media groups and MarkdownV2 escaping tests.
-- [ ] **6.5** Reddit integration-mode reporting surfaced on the dashboard.
-- [ ] **6.6** Reddit manual-export fallback.
-- [ ] **6.7** Move `connectors.py`'s three adapters into `social/` as providers, preserving
-  behaviour. Deliberately deferred: those adapters are untracked, in-flight work, and rewriting
-  them in the same change as adding Discord would make a regression impossible to attribute.
+`social/telegram.py`. `connectors.publish_telegram` is unchanged, and `publish` hands a target
+that names no destination straight back to it, so the pre-destination single-chat path keeps its
+exact behaviour rather than being reimplemented.
 
-## Stage 7 — Operator surface — `not started`
+- [x] **6.1 Per-organisation encrypted tokens.** `done`. Three sources, most specific first: the
+  destination's own `secret_ciphertext`, the account's `token_ciphertext`, then
+  `TELEGRAM_BOT_TOKEN`. A decryption failure is **reported, not skipped** — falling through to
+  the next source would publish from the wrong bot. The env fallback is kept so an existing
+  deployment keeps working after this lands and migrates when convenient.
+- [x] **6.2 Multi-destination publishing.** `done, unverified against the live platform`. The
+  chat id comes from the destination, so one bot serves an announcements channel, a community
+  group and a founders group as one credential.
+- [x] **6.3 Real permission checks.** `done, unverified against the live platform`. `getMe`,
+  `getChat` and `getChatMember` — three calls because they fail for three different reasons. For
+  a channel, `administrator` is not enough: `can_post_messages` is required and its absence is
+  reported as a separate right to grant, which is the commonest cause of a failed channel post.
+- [x] **6.4 MarkdownV2 and HTML escaping.** `done`. `escape_markdown_v2` covers all eighteen
+  reserved characters plus backslash; `escape_html` covers the three Telegram's subset needs and
+  deliberately leaves quotes alone. With a parse mode set and escaping off, an unescaped reserved
+  character is a refusal naming the character and its position rather than a Telegram 400.
+  Escaping runs before the length check, because escaping makes text longer.
+- [x] **6.8 Rate limits.** `done`. `parameters.retry_after` from Telegram's own response, floored
+  at 1s and capped at 900s, on a `ConnectorError` subclass.
+- [x] **6.4b Media groups.** `done`. The schema limitation that blocked this was lifted by
+  migration `029_social_content_item_assets.sql`, an ordered join table rather than extra columns
+  on `social_content_items`. `social.set_assets` writes that list **and** keeps
+  `social_content_items.asset_id` pointing at the first asset, which is the property that made
+  this safe to add: Discord, Reddit and X read that one column through `connectors._asset_of` and
+  were not taught anything, so they go on publishing the leading file rather than nothing or a
+  random one. No backfill — `social.assets_of` treats an empty join table as "the single asset",
+  so every item composed before the migration answers exactly as it did.
+  `telegram._send_group` then implements the four Bot API rules that each produce a *wrong post*
+  rather than an error if missed: 2–10 items; documents and audio never mixed with photos and
+  video; the caption on the first item only; and a reply that is an **array** of messages, which
+  `_call_list` reads because `_call` unwraps only a single `result` object. Each message gets its
+  own `social_platform_post_data` row by sequence, so a retry resumes the way a thread does, and
+  the reported URL is the first message because that is where an album's public link points.
+  A group of one is still `sendPhoto`: a group of one is not a group. Eleven files, or a mixture
+  Telegram would reject, is refused *before* anything is pulled out of storage. The composer
+  picks files by typing a position beside each one — order is content, and three charts in the
+  wrong sequence is a worse post than no charts.
+- [x] **6.5 Reddit integration-mode reporting.** `done`. `social/reddit.py` reports one of
+  `disabled`, `manual` or `api`, and the overview prints it beside the platform name.
+  `REDDIT_COMMERCIAL_APPROVAL_STATUS` is a **gate, not a label**: only `approved` or
+  `approved_*` permits API mode, by allowlist, so a typo or a hopeful "pending" stays manual.
+  Credentials alone are never permission. **No Devvit mode is offered**, because Devvit has its
+  own application model and per-community installation and is not a near-equivalent of API
+  posting.
+- [x] **6.6 Manual export.** `done`. `manual_pack()` plus `GET /admin/social/export/{target_id}`
+  render the title, body, submit URL, media to attach and the community's rules *beside* the
+  text — an operator posting by hand is the person those rules apply to. The page states that it
+  marks nothing published, because only the platform's own confirmation does.
+- [x] **6.9 Manual mode makes automation impossible, not merely discouraged.** `done`.
+  `readiness().ok` is false in manual mode, so `social.register()` leaves Reddit out of
+  `publishing.CONNECTORS` and the dispatcher refuses with the platform's own note. Part 4.2
+  enforced by the registry.
+- [x] **6.10 No grey-area workaround.** `done`. In manual mode `verify` does **not** read
+  Reddit's public `.json` endpoints to get a subreddit's rules without credentials. That would be
+  the easy answer and it is a grey area for commercial use; instead the verdict says the rules
+  must be recorded by a person, which the destination model already supports and which produces a
+  better record because it includes what the person checked.
+- [x] **6.11 The community gates are wired into the publish path.** `done`, and this closed a
+  real gap: `destination_block` and `duplicate_block` were written and tested in an earlier stage
+  but reachable only from the dashboard, so a publish could proceed to a destination nobody had
+  confirmed. `social.pre_publish_block()` is now called by all four providers.
+  `promotional=True` for Reddit only — Part 4.4 wants a recorded answer on whether promotion is
+  permitted in a community; the company's own Discord and Telegram channels are gated on the
+  confirmation instead.
+- [x] **6.7 Reddit is one module.** `done`. The submit, token exchange and S3 media lease moved verbatim into `social/reddit.py`; `connectors.IMPLEMENTED` no longer carries a reddit entry, so `social.register()` is its only registration path � which is what lets the authorisation gate withhold an automated route entirely. Shared HTTP and multipart helpers stay in `connectors`, because duplicating generic code to finish a move would be the actual mistake.
+- [x] **6.7 note.** The gates and the
+  mode reporting live there now and delegate to it; the submit, media lease and S3 upload stay
+  where they are, because rewriting a working upload path to finish a refactor risks a regression
+  in the part that is hardest to test without credentials.
 
-- [ ] **7.1** `/admin/social` overview with per-platform readiness and active mode.
-- [ ] **7.2** `/admin/social/accounts` with status, scopes, health and last successful post.
-- [ ] **7.3** `/admin/social/destinations` with connect, verify, confirm and rules forms.
-- [ ] **7.4** `/admin/social/compose` multi-destination composer with per-destination previews.
-- [ ] **7.5** `/admin/social/calendar` with reschedule that leaves no duplicate job.
-- [ ] **7.6** Nav entry "Social Publishing" under **Content**.
-- [ ] **7.7** Account-group management and the three-identity positioning editor.
+## Stage 7 — Operator surface
 
-The data model for all of 7 exists; what is missing is HTML. The existing
-`/admin/publishing` dashboard continues to serve approvals, scheduling and retry in the meantime,
-so there is no loss of function — only of convenience.
+`socialui.py`, kept separate from `social/` for the same reason `veostudio.py` is separate from
+`veo.py`: the package holds the model and the adapters and stays free of HTML.
 
-## Stage 8 — Jobs and analytics — `not started`
+This surface governs *destinations*. It deliberately does **not** duplicate the approval queue,
+the metadata editor, scheduling, retry or publishing history — those are `/admin/publishing` and
+stay there, because a second approval screen is a second place to approve.
 
-- [ ] **8.1** `social_account_health_check` job writing `social_account_health`.
-- [ ] **8.2** `social_analytics_sync` job, collecting only where the platform permits.
-- [ ] **8.3** UTM construction carrying platform and account into attribution.
-- [ ] **8.4** Unavailable-versus-zero rendering in analytics.
+- [x] **7.1 `/admin/social` overview.** `done`. Per-platform readiness and the live integration
+  route, both read from the provider so setup instructions cannot drift out of date here.
+  Destination counts by state. Reports a missing encryption key.
+- [x] **7.2 `/admin/social/accounts`.** `done`. Platform, account, marketing identity, status,
+  latest health verdict, destination count, last successful publish. Connect form records
+  identity, audience and tone; it takes no credential.
+- [x] **7.3 `/admin/social/destinations`.** `done`. Per-destination governance card showing the
+  blocking reason in full, the stored-secret fingerprint, permissions, frequency gap and
+  community rules; forms to add, verify, record rules and confirm posting permission.
+- [x] **7.6 Nav entry.** `done`. "Social publishing" under **Content**, `order_hint` 26, so
+  nothing an existing role saw moves relative to anything else.
+- [x] **7.4 `/admin/social/compose`.** `done`. One brief, destinations grouped by platform with
+  each one's gate state shown, optional schedule intent, optional tracked link, optional
+  per-destination AI drafting with an angle.
 
-## Stage 9 — Deployment — `blocked`
+  **The screen ends at creation, deliberately.** It creates one item with one target per chosen
+  destination and redirects to `/admin/publishing/{item_id}`, which already owns per-destination
+  editing, previews, validation, approval, scheduling and retry. Rebuilding any of that would be
+  a second place to approve.
+
+  **It never writes targets itself.** `publishing.create_item` gained an additive `destinations`
+  parameter, because that module is the only writer of `social_platform_targets` and
+  `social_approvals` — a composer that inserted its own targets could insert one that says
+  `approved`. The composer supplies content; `create_item` decides what a target is.
+
+  **An editor composes; a manager approves and schedules.** A submitted time lands on the item as
+  intent, not on the targets: writing `scheduled_at` on a target would be an editor scheduling a
+  publication.
+
+  **A failed AI draft falls back to the master brief for that destination and says so** in the
+  approval note. Losing one platform's phrasing beats losing the campaign, as long as the
+  operator is told — and every version is editable before approval regardless.
+- [x] **7.5 `/admin/social/calendar`.** `done`. Day, week and month views; filters by platform,
+  destination, campaign and state; scheduled destinations at their time and published ones at
+  when they went. A target still being prepared has no time and is deliberately absent — placing
+  it on today would invent a schedule nobody set.
+
+  Times render in `DISPLAY_TZ`, which is named on the page. The brief asks for the
+  *organisation's* timezone; there is no per-organisation zone column, and adding one is a change
+  to `organisations` that should be taken on its own rather than inside a calendar.
+
+  **Reschedule is `publishing.reschedule`**, a new function there because it writes targets,
+  approvals and the job queue. It closes the hazard requirement 13 names, which is a real
+  sequence: `sweep_due` enqueues `publish_target` as soon as `scheduled_at <= now()`, so a
+  destination whose time has passed may already have a *queued* job, and moving its time later
+  without touching that job publishes it at the old time anyway. So a queued job is cancelled
+  **first**, then `release_publish_key` frees the key, then the time moves — releasing first
+  would let a concurrent sweep enqueue a second job while the first was still queued.
+
+  Cancel-and-re-enqueue rather than mutating the job row, so both actions appear on
+  `/admin/jobs` and in the audit trail; a mutated row loses the fact that a publication was once
+  imminent.
+
+  **A running publish is refused with a 409**, not rescheduled. Cancelling the row would not
+  recall the request already in flight, and moving the time would invite a second publication of
+  the same destination once the key was released. There is no safe reschedule of a publish that
+  is already happening, so it says so rather than guessing.
+
+  Cancellation is not duplicated here: `publishing.cancel` already exists, already refuses to
+  touch a published destination, and is reachable from the item page the calendar links to.
+- [x] **7.7 Identity editor.** `done`. `/admin/social/accounts/{id}` edits `identity_key`, `audience`, `tone`, `content_pillars` and `posting_days`, and shows the account's destinations and health history. Pillars are a fixed vocabulary rather than free text, because they exist to be compared and free text produces "Education", "educational" and "edu" in three rows no report can group. Previously
+  (`content_pillars` and `posting_days` are in the schema but not yet editable).
+
+### Two conventions this stage had to discover
+
+**One path, one minimum role.** `test_prop_route_roles` asserts it. `POST` to a collection path
+that is `viewer` to read declares two minimums and fails the property, correctly — so destination
+creation lives at `/admin/social/destinations/create`, matching the existing verb-path shape
+(`/admin/publishing/{id}/approve`). This differs from the REST shape Part 17 suggested, and the
+existing convention won because the brief also says to inspect the route structure first.
+
+**No CSRF token.** Every admin POST in this application relies on the session cookie being
+`samesite=lax`, which browsers do not send on a cross-site form POST. A token for this one module
+would imply the other dozen are protected when they are not. Requirement 13.4's OAuth `state`
+verification is a genuinely different mechanism and is outstanding with Stage 5, not stubbed.
+
+## Stage 8 — Jobs and analytics
+
+Migration `026_social_metrics.sql` plus `social/sweeps.py`. The queue is unchanged: `sweeps.py`
+registers two `@jobs.handler` workers and two producers in `jobs._SWEEPS`, which is the
+producer/worker split `publishing.sweep_due`/`publish_due` already uses.
+
+- [x] **8.1 `social_account_health_check`.** `done`. One job per destination, writing the verdict
+  and an append-only `social_account_health` row **including when the verdict is bad** — "when
+  did this start failing" is unanswerable from a column that gets overwritten, and an
+  intermittent credential is invisible in one. Interval-gated at
+  `SOCIAL_HEALTH_INTERVAL_HOURS`, because verifying costs authenticated calls and on X those come
+  out of the rate limit publishing needs. Platforms whose provider cannot verify are not swept at
+  all, so the history does not fill with honest "cannot check" noise.
+- [x] **8.2 `social_analytics_sync`.** `done`. Collection backs off with post age — hourly for a
+  day, daily for a week, then weekly to `SOCIAL_ANALYTICS_HORIZON_DAYS`. Per-platform collectors:
+  X sums `public_metrics` across a thread (one piece of content, so one set of figures); Reddit
+  reads score, comments, crossposts, upvote ratio **and whether the post was removed or locked**,
+  which is where `readiness()`'s warning that a submit can succeed and be removed later becomes
+  visible; Discord reads reaction totals, and only with a bot token because a webhook can write
+  and not read.
+- [x] **8.3 UTM attribution.** `done`. `social.utm_url()` puts the platform in `utm_source`, the
+  destination in `utm_content`, the marketing identity in `utm_term` and the item id in
+  `utm_campaign` — the id because two campaigns are routinely titled the same thing a month
+  apart. Existing non-UTM parameters survive, existing UTM parameters are replaced, and calling
+  it twice is stable. `social_platform_targets.tracked_url` records what was offered.
+  **It is never applied to a body automatically**: rewriting approved text to inject a link
+  would publish something the reviewer did not see.
+- [x] **8.4 Unavailable versus zero.** `done`, and it is the shape of the table rather than a
+  rendering rule. `social_post_metrics.available` plus `unavailable_reason` makes three states
+  distinguishable: an available zero, an unavailable metric with its reason, and no row because
+  nobody has looked. Telegram is the case that makes it real — the Bot API has no method for a
+  past message's views or reactions, so its provider has no `metrics` callable and collection
+  says so in words. Reporting 0 views on a channel post thousands saw would be the fabricated
+  analytic requirement 12.2 forbids.
+- [x] **8.5 Analytics page.** `done`. `/admin/social/analytics` shows every figure against its denominator � measured, unavailable, not yet collected � because requirement 12.2 forbids an unavailable metric reading as a zero. No chart and no cross-platform total: Reddit's score goes negative, X's impressions are views, a Discord reaction total is neither. Previously
+  yet. Deliberately deferred to the composer and calendar stage rather than adding half a metrics
+  panel to the export page, which is Reddit-only and the wrong home for it.
+- [x] **8.6 Click attribution.** `done`, on its own path. The decision this was waiting on was
+  taken deliberately: social clicks get their own table, `social_clicks` (migration 028), and the
+  affiliate `clicks`/`attributions` tables are not touched. A third `kind` would have put rows
+  with no affiliate and no referrer into the tables the payout engine reads, meaning every join
+  and aggregate in that path needed a new excluding predicate — and forgetting one pays the wrong
+  person, which is the one class of bug here that a later deploy cannot fix. The cost is that a
+  cross-channel report reads two tables; that trade is the right way round.
+  `/s/{target_id}` is public and unauthenticated because strangers click it. The destination is
+  read **only** from the `tracked_url` column, never from a query parameter: an open redirect on
+  this domain would let anyone launder a phishing link behind it. An unknown target forwards to
+  the site rather than showing a 404 at a prospect. The click id travels on as `vq_sclick` rather
+  than `vq_click`, so an endpoint that received one cannot look it up in the affiliate table and
+  silently find nothing. UTM values are stored **as they arrived**, because a link an operator
+  edited by hand is the interesting case. The analytics page counts clicks as plain numbers —
+  zero means zero, which is not the three-way distinction metrics need, because a click either
+  passed through our redirect or did not.
+  What is still **not** joined is the funnel after the click: registrations, trials and paid
+  subscriptions. Tying a signup to a social click means writing to `attributions`, one row per
+  user with first touch winning, and that is a decision about the money model rather than about
+  analytics. The page says so rather than implying otherwise.
+
+## Stage 9 — Deployment
 
 - [ ] **9.1** Back up production PostgreSQL and verify the dump is non-empty.
 - [ ] **9.2** Record the deployed commit and container image identifiers.
-- [ ] **9.3** Apply migration 023 to production.
+- [ ] **9.3** Apply migrations 023, 026, 027, 028 and 029 to production. All five are additive and idempotent; `migrate.run()` applies them on container start, so starting the new image *is* applying them.
 - [ ] **9.4** Deploy and restart only the affected services.
 - [ ] **9.5** Verify health, admin login, publishing, jobs, n8n and media.
+- [ ] **9.6** Create `/vyomquant-growth/SOCIAL_SECRET_KEY` as a SecureString before any social
+  credential is stored. Without it `crypto.available()` is false, so a destination cannot hold a
+  token and `social/accounts` says so instead of storing anything in the clear.
 
-**Blocker:** no AWS credentials exist on this machine. `aws` is installed but `~/.aws` is absent
-on both the Windows and WSL sides, and the only `AWS_*` variables present are `AWS_PAGER` and
-`AWS_SDK_UA_APP_ID`. Docker is also absent, so nothing can be built or run locally either.
-Requirement 15.3 and the brief both say to stop rather than deploy without a verified backup, so
-this stage stops here. A runbook for an operator with credentials is in the completion report.
+**The earlier blocker was wrong.** This stage was recorded as blocked because `~/.aws` appeared
+absent. It is not: the `vq-admin` profile is `user/vq-deployer` with AdministratorAccess in
+account 273709947018, `ap-south-1`, and `ssm:SendCommand` is allowed on instance
+`i-0e56f710bca007605`. The earlier finding came from reading empty shell output as an empty
+result. The `default` profile is `user/github-actions`, which **is** denied `ssm:SendCommand`, and
+testing only that profile is how the mistake was made. Deploy runs through
+`infra/powershell/Deploy-GrowthOS.ps1` with `-ProfileName vq-admin`; there is no SSH by policy.

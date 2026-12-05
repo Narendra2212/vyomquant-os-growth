@@ -50,7 +50,8 @@ import urllib.parse
 import urllib.request
 
 from .. import connectors, media
-from . import Provider, Readiness, Verdict, destination_of, destination_secret, record_post
+from . import (Metrics, Provider, Readiness, Verdict, destination_of, destination_secret,
+               posts_of, pre_publish_block, record_post)
 
 log = logging.getLogger(__name__)
 
@@ -323,6 +324,14 @@ def publish(target: dict, dest: dict | None = None) -> dict:
                           "it. Add a Discord channel on /admin/social/destinations and point the "
                           "destination at it.")}
 
+    # The destination gates: verified, confirmed by a named person, and the frequency window
+    # elapsed, plus the duplicate and cross-posting checks. `promotional=False` because a Discord
+    # channel is the company's own and the meaningful gate is the confirmation, which this checks
+    # either way.
+    blocked = pre_publish_block(target, dest)
+    if blocked:
+        return {"error": blocked}
+
     # PERMANENT VERSUS TRANSIENT, AND WHY THE TWO LEAVE THIS FUNCTION DIFFERENTLY.
     #
     # Everything from here to the HTTP call is *shaping*: the text against Discord's limit, the
@@ -501,12 +510,57 @@ def _confirm(target: dict, dest: dict, message: dict) -> dict:
     return {"external_post_id": post_id, "external_url": url, "draft_kind": "internal"}
 
 
+def metrics(target: dict, dest: dict | None = None) -> Metrics:
+    """Reaction counts on the published message, which needs the bot.
+
+    Discord has no analytics API. Reactions are the only engagement signal a message carries, and
+    reading them means fetching the message, which needs a bot token with
+    READ_MESSAGE_HISTORY in that channel.
+
+    **A webhook cannot read.** An incoming webhook URL is permission to write to one channel and
+    nothing else, which is exactly what makes it the safer credential -- so for a webhook
+    destination this is unavailable, and the reason says why rather than reporting zero
+    reactions on a message that may well have many.
+    """
+    token = _env("DISCORD_BOT_TOKEN")
+    if not token:
+        return Metrics(False, ("Reading a Discord message needs a bot token with "
+                               "READ_MESSAGE_HISTORY; an incoming webhook can only write. Set "
+                               "DISCORD_BOT_TOKEN to collect reactions."))
+
+    posts = posts_of(target["id"])
+    post_id = posts[0]["provider_post_id"] if posts else target.get("external_post_id")
+    channel_id = ((posts[0].get("response_metadata") or {}).get("channel_id") if posts else "") \
+        or (dest or {}).get("external_destination_id") or ""
+    if not post_id or not channel_id:
+        return Metrics(False, "No Discord message or channel id is recorded for this destination.")
+
+    try:
+        message = _request(
+            f"{API_BASE}/channels/{urllib.parse.quote(str(channel_id))}"
+            f"/messages/{urllib.parse.quote(str(post_id))}",
+            token=token, timeout=_timeout())
+    except RateLimited as exc:
+        return Metrics(False, str(exc))
+    except connectors.ConnectorError as exc:
+        return Metrics(False, str(exc))
+
+    reactions = message.get("reactions") or []
+    total = sum(int(r.get("count") or 0) for r in reactions if isinstance(r, dict))
+    return Metrics(True, values={"reactions": total,
+                                 "reaction_kinds": len(reactions),
+                                 # Present on a message that has been replied to in a thread.
+                                 "thread_replies": int(
+                                     (message.get("thread") or {}).get("message_count") or 0)})
+
+
 PROVIDER = Provider(
     key="discord",
     label="Discord",
     publish=publish,
     verify=verify,
     readiness=readiness,
+    metrics=metrics,
     modes=("webhook", "bot"),
     many_destinations=True,
 )

@@ -98,6 +98,17 @@ FIRST_PARTY: tuple[PageEntry, ...] = (
     # `manager` inside publishing.py, where the refusal can explain itself.
     PageEntry("publishing", "/admin/publishing", "Publishing approvals", "viewer",
               "Content", 25),
+    # Social publishing: connecting and governing destinations across Reddit, X, Discord and
+    # Telegram. 'viewer' so connection health and provider status are readable by anyone in the
+    # admin area -- a credential nobody can see is a credential nobody notices has expired.
+    # Storing a credential requires 'admin' and recording a community's rules requires 'manager',
+    # both gated on the routes themselves where the refusal can explain itself.
+    #
+    # Deliberately NOT a second approval queue. order_hint 26 puts it immediately after
+    # Publishing approvals, which is where an operator looks after finding that a destination has
+    # nowhere to publish to, and 26 rather than 30 so nothing a role already saw moves relative
+    # to anything else -- the property test_prop_nav_regression asserts.
+    PageEntry("social", "/admin/social", "Social publishing", "viewer", "Content", 26),
     PageEntry("manual", "/admin/manual", "Post manually", "editor", "Content", 30),
     PageEntry("creators", "/admin/affiliates", "Creators", "viewer", "Revenue", 10),
     PageEntry("payouts", "/admin/payouts", "Payouts", "admin", "Revenue", 20),

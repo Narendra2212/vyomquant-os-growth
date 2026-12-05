@@ -9,6 +9,7 @@ REGION="${1:-ap-south-1}"; P="/vyomquant-growth"
 # is no way to switch a platform on for a deployment, and a redeploy would silently turn it off
 # again. Enter "true" to enable; press Enter to skip and leave the safe default.
 KEYS=(XAI_API_KEY SMTP_HOST SMTP_PORT SMTP_USER SMTP_PASSWORD SMTP_FROM YOUTUBE_API_KEY
+      SOCIAL_SECRET_KEY
       TELEGRAM_BOT_TOKEN TELEGRAM_CHANNEL_ID TELEGRAM_FOUNDER_CHAT_ID
       TELEGRAM_PUBLISH_ENABLED REDDIT_PUBLISH_ENABLED X_PUBLISH_ENABLED
       FB_PAGE_ID FB_PAGE_TOKEN DISCORD_WEBHOOK_URL DEVTO_API_KEY)
