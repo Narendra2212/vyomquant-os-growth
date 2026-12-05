@@ -72,6 +72,13 @@ parameters:
     default: /vyomquant-growth
     description: Parameter Store prefix that remote_deploy.sh reads .env from.
     allowedPattern: '^/[A-Za-z0-9/_-]{1,120}$'
+  importWorkflows:
+    type: String
+    default: ''
+    description: Pass --import-workflows to re-import the n8n workflows, or leave empty.
+    # An enumerated flag rather than a free string: the only accepted values are the exact flag
+    # and nothing at all, so this cannot become a way to append arguments to the deploy script.
+    allowedPattern: '^(--import-workflows)?$'
 mainSteps:
   # Requirement 12.4: a backup must SUCCEED before a deploy, not merely be attempted. This is a
   # separate step so a failure here stops the document -- mainSteps run in order and a failed
@@ -106,7 +113,7 @@ mainSteps:
         - aws s3 cp "s3://{{ bucket }}/{{ releaseKey }}" /tmp/r.zip --region {{ region }} --only-show-errors
         - rm -rf /tmp/r && unzip -q /tmp/r.zip -d /tmp/r
         - install -m 755 "$(find /tmp/r -name remote_deploy.sh | head -1)" /opt/vq/remote_deploy.sh
-        - /opt/vq/remote_deploy.sh {{ region }} {{ ssmPath }} {{ bucket }} {{ releaseKey }}
+        - /opt/vq/remote_deploy.sh {{ region }} {{ ssmPath }} {{ bucket }} {{ releaseKey }} {{ importWorkflows }}
   # Reported rather than asserted. `remote_deploy.sh` already brings the stack up; this says out
   # loud whether the thing that came up answers, so a green command id is not mistaken for a
   # working deployment.

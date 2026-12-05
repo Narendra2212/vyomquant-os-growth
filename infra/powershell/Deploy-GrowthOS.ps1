@@ -404,23 +404,45 @@ try {
     if (-not $online) { throw 'Instance never came online in SSM. Check the IAM role and that the instance has internet access.' }
     Write-Ok 'Online'
 
+    # WHICH SSM DOCUMENT, AND WHY IT DIFFERS BETWEEN THESE TWO BRANCHES.
+    #
+    # A deploy no longer assembles shell here and send it as `commands`. It invokes the registered
+    # `VyomQuantGrowthDeploy` document, which holds those steps plus the pre-deploy backup gate.
+    # The reason is the IAM grant, not tidiness: `ssm:SendCommand` can be scoped to one document,
+    # so the credential that deploys can be allowed to run *the deploy* and nothing else. Scoped
+    # to `AWS-RunShellScript` instead, the same grant is arbitrary shell on the production host.
+    # See infra/aws/deploy-access-proposal.md (Option B) and the document itself.
+    #
+    # First boot is the exception and stays on AWS-RunShellScript. Reading a bootstrap log means
+    # arbitrary commands, which the deploy document deliberately cannot express. That path runs
+    # once, at provisioning, by whoever created the instance -- so it needs the broader Option A
+    # rights and a routine deploy does not.
     if ($NewInstance) {
         Write-Step 'First boot: waiting for bootstrap to finish (Docker install + first deploy)'
-        $commands = @('cloud-init status --wait >/dev/null 2>&1 || true', 'tail -25 /var/log/vq-bootstrap.log', 'grep -q "DEPLOY OK" /var/log/vq-bootstrap.log')
+        $DocumentName = 'AWS-RunShellScript'
+        $SendParameters = Write-JsonFile 'cmd.json' @{
+            commands         = @('cloud-init status --wait >/dev/null 2>&1 || true',
+                                 'tail -25 /var/log/vq-bootstrap.log',
+                                 'grep -q "DEPLOY OK" /var/log/vq-bootstrap.log')
+            executionTimeout = @('1800')
+        }
     } else {
-        Write-Step "Deploying $ReleaseKey"
-        $flag = if ($ImportWorkflows) { ' --import-workflows' } else { '' }
-        $commands = @(
-            'export PATH=$PATH:/snap/bin',
-            "aws s3 cp s3://$Bucket/$ReleaseKey /tmp/r.zip --region $Region --only-show-errors",
-            'rm -rf /tmp/r && unzip -q /tmp/r.zip -d /tmp/r',
-            'install -m 755 $(find /tmp/r -name remote_deploy.sh | head -1) /opt/vq/remote_deploy.sh',
-            "/opt/vq/remote_deploy.sh $Region $SsmPath $Bucket $ReleaseKey$flag"
-        )
+        Write-Step "Deploying $ReleaseKey via VyomQuantGrowthDeploy"
+        $DocumentName = 'VyomQuantGrowthDeploy'
+        # Every value is a document parameter with an allowedPattern, so none of them can carry
+        # shell. --import-workflows is passed as the literal flag because the document enumerates
+        # it: the only accepted values are that exact string and the empty string.
+        $SendParameters = Write-JsonFile 'cmd.json' @{
+            releaseKey      = @($ReleaseKey)
+            bucket          = @($Bucket)
+            region          = @($Region)
+            ssmPath         = @($SsmPath)
+            importWorkflows = @(if ($ImportWorkflows) { '--import-workflows' } else { '' })
+        }
     }
-    $CommandId = Invoke-Aws @('ssm', 'send-command', '--instance-ids', $InstanceId, '--document-name', 'AWS-RunShellScript',
+    $CommandId = Invoke-Aws @('ssm', 'send-command', '--instance-ids', $InstanceId, '--document-name', $DocumentName,
         '--timeout-seconds', '1800', '--comment', 'VyomQuant Growth OS deploy',
-        '--parameters', (Write-JsonFile 'cmd.json' @{ commands = $commands; executionTimeout = @('1800') }),
+        '--parameters', $SendParameters,
         '--query', 'Command.CommandId') -Text
     $status = 'Pending'
     for ($i = 0; $i -lt 200; $i++) {
