@@ -250,9 +250,19 @@ class TestEveryImportedModuleIsCommitted:
         outcome for a source tarball and the wrong one to dress up as a pass.
         """
         try:
+            # `encoding` is not optional either, and the reason is the same class of problem as
+            # safe.directory. `text=True` alone decodes with the *locale* encoding, which is
+            # cp1252 on a Windows developer machine. Several committed modules contain non-ASCII
+            # UTF-8 -- `money.py`, `tasks.py` and `studio.py` among them -- so `git show` emits
+            # bytes cp1252 cannot decode. The UnicodeDecodeError is raised on subprocess's own
+            # reader thread, so it does not reach the `except` below: `out.stdout` comes back
+            # None instead, and the caller fails with "compile() arg 1 must be a string" from
+            # `ast.parse(None)` -- an error naming neither the file nor the real cause. Git
+            # speaks UTF-8 regardless of platform, so say so.
             out = subprocess.run(
                 ["git", "-c", f"safe.directory={ROOT.as_posix()}", *args],
-                cwd=ROOT, capture_output=True, text=True, check=True)
+                cwd=ROOT, capture_output=True, text=True, check=True,
+                encoding="utf-8", errors="replace")
         except (OSError, subprocess.CalledProcessError) as exc:
             pytest.skip(f"git is not usable here, so committed state cannot be read: {exc}")
         return out.stdout
