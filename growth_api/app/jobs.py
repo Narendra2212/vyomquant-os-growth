@@ -135,6 +135,39 @@ _HANDLER_MODULES = ("notify", "tasks", "media", "publishing", "video", "crmsync"
                     "creative", "obsdevice")
 
 
+#: Recurring work that has no other producer: (module, function) called at the start of every
+#: tick. Named rather than scanned, for the same reason as `_HANDLER_MODULES`.
+#:
+#: A sweep must be cheap and idempotent. It runs on every tick, and a tick can be called more
+#: often than its cron -- by a retry, or by n8n and `growth_cron.sh` both running -- so a sweep
+#: that queued work unconditionally would queue it repeatedly. Each one carries its own
+#: idempotency key.
+#:
+#: `publishing.sweep_due` is here because `publish_due` had a handler and no producer, so
+#: scheduled destinations were never swept and scheduling silently did nothing.
+_SWEEPS: tuple[tuple[str, str], ...] = (("publishing", "sweep_due"),)
+
+
+def run_sweeps() -> list[str]:
+    """Run each sweep, returning the names that failed.
+
+    A sweep that raises is logged and skipped rather than taking the tick down with it: the
+    queue draining is more important than any one producer, and a sweep that fails this minute
+    runs again in fifteen. Same containment `register_handlers` applies to a broken module.
+    """
+    import importlib
+
+    failed: list[str] = []
+    for module_name, func_name in _SWEEPS:
+        try:
+            module = importlib.import_module("." + module_name, __package__)
+            getattr(module, func_name)()
+        except Exception:  # noqa: BLE001
+            log.exception("sweep %s.%s failed", module_name, func_name)
+            failed.append(f"{module_name}.{func_name}")
+    return failed
+
+
 def register_handlers() -> None:
     """Import the modules that own handlers, so HANDLERS is populated before a tick.
 
@@ -343,6 +376,9 @@ def tick(limit: int = TICK_LIMIT, *, kinds: tuple[str, ...] | None = None,
     """
     register_handlers()
     recovered = reap()
+    # Before claiming, so work a sweep produces is eligible in this same pass rather than
+    # waiting for the next one: a destination that came due is queued and published by one tick.
+    sweeps_failed = run_sweeps()
     counts = {"done": 0, "queued": 0, "failed": 0}
     started = time.monotonic()
     skipped = exclude_kinds if exclude_kinds is not None else _exclusions()
@@ -358,7 +394,7 @@ def tick(limit: int = TICK_LIMIT, *, kinds: tuple[str, ...] | None = None,
         selectors["exclude_kinds"] = tuple(skipped)
     for job in claim(limit, **selectors):
         counts[run_one(job)] += 1
-    return {
+    result = {
         "recovered": recovered,
         "ran": sum(counts.values()),
         "succeeded": counts["done"],
@@ -366,6 +402,11 @@ def tick(limit: int = TICK_LIMIT, *, kinds: tuple[str, ...] | None = None,
         "failed": counts["failed"],
         "seconds": round(time.monotonic() - started, 2),
     }
+    # Reported only when something went wrong, so the shape every existing caller and test reads
+    # is unchanged on the normal path.
+    if sweeps_failed:
+        result["sweeps_failed"] = sweeps_failed
+    return result
 
 
 # ---------------- routes ----------------

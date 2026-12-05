@@ -382,6 +382,9 @@ def approve(item_id: int, user, *, target_ids=None, mode: str = "individual",
         raise HTTPException(400, "No destination selected.")
 
     approved, refused = [], []
+    #: Target ids, not just platform names, because `_auto_publish` needs to name the rows it
+    #: queues and the platform name is not unique within an item.
+    approved_ids: list[int] = []
     with tx() as c:
         parent_id = None
         if mode == "bulk":
@@ -411,6 +414,7 @@ def approve(item_id: int, user, *, target_ids=None, mode: str = "individual",
                (org_id, item_id, target["id"], mode, parent_id, user["id"],
                 note.strip()[:1000]))
             approved.append(target["platform"])
+            approved_ids.append(moved["id"])
 
     audit("publish_approved", f"item #{item_id}",
           f"{mode}: {', '.join(approved) or 'none'}"
@@ -420,7 +424,84 @@ def approve(item_id: int, user, *, target_ids=None, mode: str = "individual",
         _notify_item(item, user, kind="content_approved",
                      title=f"Approved: {item['title'][:70]}",
                      body=f"{user['name']} approved {', '.join(approved)}.")
-    return {"approved": approved, "refused": refused}
+    # Deliberately outside the transaction above. A job queued inside it would be visible to a
+    # worker the instant it committed -- or, worse, be queued and then have its approval rolled
+    # back -- and `publish_target` re-reads the target by id, so it must not start before the
+    # status it checks is durable.
+    auto = _auto_publish(org_id, item_id, approved_ids, user)
+    return {"approved": approved, "refused": refused, "auto_published": auto}
+
+
+def _auto_publish(org_id: int, item_id: int, target_ids: list[int], user) -> list[int]:
+    """Queue publication for destinations just approved, if the organisation asked for that.
+
+    THIS IS THE ONE FUNCTION IN THE MODULE THAT CAN PUT CONTENT IN PUBLIC WITH A SINGLE HUMAN
+    ACTION, SO IT IS THE SMALLEST IT CAN BE.
+
+    It does not decide anything. `approve` has already run `can_approve` -- role, organisation,
+    compliance, per-platform limits, the second-reviewer policy -- and has already written a
+    `social_approvals` row in the same transaction as the status change. Every target id reaching
+    here is one an authorised reviewer just approved. This only removes the *second* human step,
+    scheduling, which is exactly what the organisation ticked the box to remove.
+    `publish_target` still re-checks `status = ANY(PUBLISHABLE)` in its claiming UPDATE, so the
+    gate survives even if this function is wrong.
+
+    Off unless `organisations.auto_publish_enabled` is true, which defaults false, is admin-only
+    and is audited on change. Before this existed the flag changed nothing but a banner, and the
+    policy page said "With it on, an approval also publishes" -- a promise the code did not keep.
+
+    The idempotency key is `publish:<target_id>`, the same key `sweep_due`, the publish-now route
+    and the retry route all use, so a destination cannot be queued twice by two paths.
+    """
+    if not target_ids or not policy(org_id).auto_publish:
+        return []
+    queued: list[int] = []
+    for target_id in target_ids:
+        try:
+            release_publish_key(target_id)
+            jobs.enqueue("publish_target", {"target_id": target_id}, org_id=org_id,
+                         idempotency_key=f"publish:{target_id}", max_attempts=4)
+            queued.append(target_id)
+        except Exception:  # noqa: BLE001
+            # One destination failing to queue must not lose the others or undo the approval.
+            # The approval is already durable; this is recoverable from the publish-now button.
+            log.exception("auto-publish could not queue target %s", target_id)
+    if queued:
+        # Audited separately from `publish_approved`, because "approved" and "sent without a
+        # second decision" are different facts and the second is the one a post-mortem needs.
+        audit("publish_auto_queued", f"item #{item_id}",
+              f"{len(queued)} destination(s) queued automatically by organisation policy; "
+              f"approver {user['id']}")
+    return queued
+
+
+def release_publish_key(target_id: int) -> None:
+    """Free `publish:<target_id>` from a finished job so this destination can be queued again.
+
+    WHY THIS IS NEEDED AT ALL.
+
+    `jobs.enqueue` returns the *existing* row on an idempotency conflict and queues nothing, and
+    the row outlives its own completion. The key is therefore a permanent claim on a target
+    unless something releases it, which is right while a publish is pending and wrong once it has
+    finished.
+
+    THE SEQUENCE THIS PREVENTS, WHICH IS NOT HYPOTHETICAL.
+
+    `TARGET_TERMINAL` is `{published, cancelled}` -- `failed` is not in it. So a destination that
+    failed can be sent back with `request_changes`, edited, and approved again. Without this
+    release, that second approval enqueues nothing: the failed job still holds the key. The
+    target then sits at `approved` for ever, because `sweep_due` only looks at `scheduled`. A
+    silent stall, in exactly the flow an operator uses after a first publish goes wrong.
+
+    ONLY FINISHED JOBS ARE RELEASED.
+
+    `status IN ('done','failed','cancelled')` is the whole safety of this function. A `queued` or
+    `running` job keeps its key, so a second request cannot produce a second publication of the
+    same destination -- which is the duplicate protection the key exists for.
+    """
+    q("""UPDATE jobs SET idempotency_key = NULL
+          WHERE idempotency_key = %s AND status IN ('done','failed','cancelled')""",
+      (f"publish:{target_id}",))
 
 
 def request_changes(item_id: int, user, *, target_ids=None, note: str) -> dict:
@@ -699,22 +780,52 @@ def publish_target_job(job: dict) -> dict:
     return publish_target(int(job["payload"]["target_id"]))
 
 
-@jobs.handler("publish_due")
-def publish_due_job(job: dict) -> dict:
+def sweep_due() -> dict:
     """Queue a publish job for every destination whose schedule has arrived.
 
     Each gets its own job keyed on the target, so one platform's failure neither blocks nor
     retries another's -- requirement 4.8's "if one platform fails, successful publications must
     remain recorded".
+
+    WHY THIS IS A PLAIN FUNCTION AND A SWEEP RATHER THAN ONLY A JOB.
+
+    The handler below was written, registered and correct, and nothing ever enqueued it. A
+    scheduled destination therefore sat at `scheduled` for ever: the sweep only ran if somebody
+    queued it by hand. That is the whole reason scheduling looked implemented and was not.
+
+    It is now called directly by `jobs.tick()` through `jobs._SWEEPS`, which is better than
+    queueing a sweep job for two reasons. It is a tick faster -- `tick` runs sweeps before it
+    claims, so a target that came due is queued *and* published in the same pass instead of
+    waiting for the next one. And it adds no row to the queue on a tick with nothing to do,
+    so "a tick ran exactly the jobs that were waiting" stays true.
+
+    The query is one indexed read with a LIMIT, which is what makes it cheap enough to run on
+    every tick.
     """
     due = q("""SELECT id, org_id FROM social_platform_targets
                 WHERE status = 'scheduled' AND scheduled_at IS NOT NULL
                   AND scheduled_at <= now()
                 ORDER BY scheduled_at LIMIT 100""")
     for target in due:
+        # A destination that failed once can be edited, re-approved and scheduled again, and its
+        # finished job still holds `publish:<id>`. Without this release the sweep would queue
+        # nothing for it -- every tick, for ever, silently, because the status stays `scheduled`.
+        # A job still queued or running keeps its key, so nothing is published twice.
+        release_publish_key(target["id"])
         jobs.enqueue("publish_target", {"target_id": target["id"]}, org_id=target["org_id"],
                      idempotency_key=f"publish:{target['id']}", max_attempts=4)
     return {"queued": len(due)}
+
+
+@jobs.handler("publish_due")
+def publish_due_job(job: dict) -> dict:
+    """The queued form of `sweep_due`.
+
+    Kept registered now that the tick calls `sweep_due` directly, because it is the handle an
+    operator has: a sweep can be forced from /admin/jobs without waiting for a tick, and any
+    `publish_due` row already queued before this change still runs.
+    """
+    return sweep_due()
 
 
 def _record(target, decision: str, note: str, actor) -> None:
@@ -1283,6 +1394,11 @@ async def publish_route(item_id: int, request: Request, user=Depends(require_vie
             continue
         if target["status"] not in PUBLISHABLE:
             continue
+        # Same release the retry route performs, and for the same reason: a destination that was
+        # published or failed once still holds `publish:<id>`, and without this the button does
+        # nothing at all on a second use. Only finished jobs are released, so this cannot
+        # duplicate a publish that is still in flight.
+        release_publish_key(target["id"])
         jobs.enqueue("publish_target", {"target_id": target["id"]}, org_id=org_id,
                      idempotency_key=f"publish:{target['id']}", max_attempts=4)
         queued += 1
@@ -1311,9 +1427,7 @@ async def retry_route(item_id: int, request: Request, user=Depends(require_viewe
             continue
         if target["status"] != "failed":
             continue
-        q("""UPDATE jobs SET idempotency_key = NULL
-              WHERE idempotency_key = %s AND status IN ('done','failed','cancelled')""",
-          (f"publish:{target['id']}",))
+        release_publish_key(target["id"])
         q("""UPDATE social_platform_targets SET status = 'approved', last_error = NULL,
                                                 updated_at = now()
               WHERE id = %s AND status = 'failed'""", (target["id"],))
