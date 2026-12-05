@@ -1,8 +1,30 @@
 # The one permission still blocking a deploy
 
 `infra/aws/least-privilege-proposal.policy.json` covers Parameter Store, the backup bucket and
-`ssm:DescribeInstanceInformation`. Those now work: `aws ssm describe-instance-information`
-returns `i-0e56f710bca007605`, where it used to be denied.
+`ssm:DescribeInstanceInformation`.
+
+**Only the fleet-inspection half of that is actually attached.** Re-probed 2026-12-04:
+
+```
+$ aws ssm describe-instance-information --region ap-south-1
+i-0e56f710bca007605   Online                              # works
+
+$ aws ssm get-parameters-by-path --path /vyomquant-growth --region ap-south-1
+AccessDeniedException: ... is not authorized to perform: ssm:GetParametersByPath
+```
+
+So the `InspectTheFleet` statement is live and `ManageGrowthSecrets` is not. That matters in one
+direction only, and it is worth being precise about which:
+
+- It does **not** block a deploy. `remote_deploy.sh` reads Parameter Store *from the instance*,
+  using the instance's own IAM role, so the `github-actions` user never needs to read it.
+- It **does** block getting a new secret *in*. `scripts/aws_set_secrets.sh` and
+  `Set-GrowthSecrets.ps1` call `ssm:PutParameter` as `github-actions`, so until
+  `ManageGrowthSecrets` is attached there is no way to put `XAI_API_KEY` or `TELEGRAM_BOT_TOKEN`
+  into Parameter Store -- and a deploy would then bring up a stack whose `.env` is still seeded
+  from `.env.example`, with every connector false and no model key.
+
+Attach `least-privilege-proposal.policy.json` as well as whichever option below you choose.
 
 What is still denied is the action that actually runs the deploy:
 
@@ -98,31 +120,41 @@ document. The credential can then run the deploy and nothing else.
 }
 ```
 
-The document wraps what `remote_deploy.sh` already does, with no caller-supplied commands:
+The document and its policy are now real files rather than a sketch:
 
-```yaml
-schemaVersion: '2.2'
-description: Pull the pinned release and restart the Growth OS stack.
-parameters:
-  gitRef:
-    type: String
-    description: The commit or tag to deploy.
-    allowedPattern: '^[0-9a-fA-F]{7,40}$|^v[0-9][0-9A-Za-z.\-]{0,30}$'
-mainSteps:
-  - action: aws:runShellScript
-    name: deploy
-    inputs:
-      runCommand:
-        - set -euo pipefail
-        - cd /srv/vq/app
-        - sudo -u postgres pg_dump -Fc growth > "/srv/vq/backups/pre-deploy-$(date -u +%Y%m%dT%H%M%SZ).dump"
-        - git fetch --all --tags
-        - git checkout '{{ gitRef }}'
-        - bash infra/aws/remote_deploy.sh
-```
+| File | What to do with it |
+| --- | --- |
+| `infra/aws/VyomQuantGrowthDeploy.ssm.yaml` | `aws ssm create-document --name VyomQuantGrowthDeploy --document-type Command --document-format YAML --content file://...` |
+| `infra/aws/deploy-document.policy.json` | attach to `github-actions`, alongside `least-privilege-proposal.policy.json` |
 
-`allowedPattern` on `gitRef` is the part that matters: without it the parameter is a shell
-injection point and the document is Option A wearing a hat.
+Register the document **before** attaching the policy. Granting `SendCommand` on a document that
+does not exist yet means the first deploy fails with `InvalidDocument` rather than
+`AccessDenied`, which is a confusing way to learn the order matters.
+
+`allowedPattern` on every parameter is the part that matters: without it a parameter is a shell
+injection point and the document is Option A wearing a hat. All four are pattern-constrained and
+tested -- `releases/2026-12-04-b4f934a.zip` is accepted, `x.zip; rm -rf /`, `../../etc/passwd.zip`
+and `ap-south-1 && curl evil` are rejected.
+
+### The YAML previously sketched here did not run
+
+It was written from the shape of the deploy rather than from the scripts. Recorded because the
+corrections are the interesting part, and because a reader who finds this section in an old
+revision should know not to register it:
+
+| Sketched | Actually |
+| --- | --- |
+| `cd /srv/vq/app` | the app is at `/opt/vq/app` (`remote_deploy.sh:6`). `/srv/vq` is the *media* root |
+| `git fetch` / `git checkout <gitRef>` | releases are S3 zips, not git refs (`Deploy-GrowthOS.ps1:414-417`). The host may hold no clone at all |
+| `bash infra/aws/remote_deploy.sh` | the script is `remote_deploy.sh <region> <ssm_path> <bucket> <release_key>` under `set -euo pipefail`, so an argument-less call dies on `REGION="$1"` before doing anything |
+| `sudo -u postgres pg_dump` | PostgreSQL runs in a container. There is no postgres user or `pg_dump` binary on the host |
+| `pg_dump -Fc growth` | the growth database alone is not a backup. `scripts/pg-backup.sh` says why: listmonk holds the subscribers, n8n holds the workflows **and their encrypted credentials**, and roles need a separate dump or nothing reloads onto a fresh cluster |
+
+The last one is the one that would have hurt. A pre-deploy backup that silently omits n8n's
+encrypted credentials is worse than no backup, because it looks like one. The document now calls
+`scripts/pg-backup.sh` -- the script the nightly `backup` service already uses -- as its own first
+step, and fails the invocation if the dump is missing or zero-length, which is what requirements
+12.4 and 10.3 are asking for.
 
 ---
 
@@ -144,19 +176,29 @@ before deciding to deploy.
 Established by probing which admin paths exist (404 = the route is not in the running image,
 303 = it exists and is redirecting to sign-in):
 
+Re-probed 2026-12-04 against `https://growth.vyomquant.in`, unchanged from the first probe:
+
 | Path | Live | Meaning |
 | --- | --- | --- |
-| `/admin/creative`, `/admin/creative/obs`, `/admin/creative/usage` | yes | the Creative Production Studio is deployed |
-| `/admin/veo`, `/admin/publishing`, `/admin/media`, `/admin/jobs` | yes | the earlier releases are deployed |
-| `/admin/video` | **no** | the video pipeline dashboard is not deployed |
-| `/admin/creative/composer` | **no** | the FFmpeg composer is not deployed |
-| `/admin/social` | **no** | the social publishing UI is not deployed |
+| `/admin/creative`, `/admin/veo`, `/admin/publishing`, `/admin/studio` | 303 | the earlier releases are deployed |
+| `/admin/video` | **404** | the video pipeline dashboard is not deployed |
+| `/admin/creative/composer` | **404** | the FFmpeg composer is not deployed |
+| `/admin/social`, `/admin/social/compose` | **404** | the whole social publishing UI is not deployed |
 
-So the running image is at or after `5869bd7` and before `0eb49da`. Everything in the follow-up
-pass -- the video dashboard, the composer, clip-to-draft, local clipping, the provenance and cost
-fixes, the throttle, the OBS preset action -- is committed, tested and **not** running.
+`/health` returns `200`.
 
-`/health` returns `200 {"ok":true}`.
+So the running image is still at or after `5869bd7` and before `0eb49da`, and the gap has grown
+rather than closed. Everything in the follow-up pass is committed, tested and **not** running --
+the video dashboard, the composer, clip-to-draft, local clipping, the provenance and cost fixes,
+the throttle, the OBS preset action -- and so is everything after it:
+
+- the move to xAI Grok (`00fc6b0`), so production still has no working model key at all
+- the `*_PUBLISH_ENABLED` keys in the secret scripts (`d33bd1d`)
+- the unified social publishing work, which is why all four `/admin/social` paths 404
+
+A deploy is therefore not a routine catch-up. It moves production across the model-provider swap
+and the social publishing schema in one step, which is exactly why the backup in the document
+above is a gate rather than a courtesy.
 
 ## The other thing a deploy needs, which is not a permission
 

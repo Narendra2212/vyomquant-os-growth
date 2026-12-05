@@ -1,0 +1,33 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "RunOnlyTheDeployDocumentOnTheGrowthInstance",
+      "Effect": "Allow",
+      "Action": "ssm:SendCommand",
+      "Resource": [
+        "arn:aws:ec2:ap-south-1:273709947018:instance/i-0e56f710bca007605",
+        "arn:aws:ssm:ap-south-1:273709947018:document/VyomQuantGrowthDeploy"
+      ]
+    },
+    {
+      "Sid": "ReadBackTheResult",
+      "Effect": "Allow",
+      "Action": [
+        "ssm:GetCommandInvocation",
+        "ssm:ListCommandInvocations",
+        "ssm:ListCommands"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "ReadTheDocumentBeforeSendingIt",
+      "Effect": "Allow",
+      "Action": [
+        "ssm:DescribeDocument",
+        "ssm:GetDocument"
+      ],
+      "Resource": "arn:aws:ssm:ap-south-1:273709947018:document/VyomQuantGrowthDeploy"
+    }
+  ]
+}

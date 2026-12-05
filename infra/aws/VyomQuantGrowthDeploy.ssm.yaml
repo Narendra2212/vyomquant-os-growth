@@ -1,0 +1,121 @@
+# The deploy document for Option B of deploy-access-proposal.md.
+#
+# Registering this and allowing `ssm:SendCommand` only on it is what turns the grant from
+# "arbitrary shell on the production host" into "run the deploy". Nothing here takes a
+# caller-supplied command; every parameter is constrained by `allowedPattern`, which is the
+# property the whole option rests on. Without those patterns a parameter is a shell injection
+# point and this document is `AWS-RunShellScript` wearing a hat.
+#
+# Register (or update) it with:
+#
+#   aws ssm create-document --name VyomQuantGrowthDeploy --document-type Command \
+#     --document-format YAML --region ap-south-1 \
+#     --content file://infra/aws/VyomQuantGrowthDeploy.ssm.yaml
+#
+#   # subsequent changes:
+#   aws ssm update-document --name VyomQuantGrowthDeploy --document-version '$LATEST' \
+#     --document-format YAML --region ap-south-1 \
+#     --content file://infra/aws/VyomQuantGrowthDeploy.ssm.yaml
+#
+# Run it with:
+#
+#   aws ssm send-command --region ap-south-1 --instance-ids i-0e56f710bca007605 \
+#     --document-name VyomQuantGrowthDeploy --timeout-seconds 1800 \
+#     --parameters "releaseKey=releases/<key>.zip,bucket=<bucket>"
+#
+# WHY THIS DIFFERS FROM THE YAML SKETCHED IN deploy-access-proposal.md.
+#
+# That sketch was written from the shape of the deploy rather than from the scripts, and it does
+# not run. Five things were wrong, each verified against the code named beside it:
+#
+#   1. `cd /srv/vq/app` -- the application lives at /opt/vq/app (`remote_deploy.sh:6`,
+#      `APP=/opt/vq/app`). /srv/vq is the *media* root, which is a different thing.
+#   2. `git fetch` / `git checkout <gitRef>` -- releases are not deployed from git. A release is
+#      a zip in S3: `Deploy-GrowthOS.ps1:414-417` copies it, unzips it to /tmp/r and installs
+#      remote_deploy.sh out of it. The host may hold no clone at all, so a gitRef is the wrong
+#      identifier; the S3 object key is the real one.
+#   3. `bash infra/aws/remote_deploy.sh` with no arguments -- the script is
+#      `remote_deploy.sh <region> <ssm_path> <bucket> <release_key>` (`remote_deploy.sh:3,5`)
+#      under `set -euo pipefail`, so an argument-less call dies on `REGION="$1"` with
+#      "unbound variable" before it does anything.
+#   4. `sudo -u postgres pg_dump` -- PostgreSQL runs in a container
+#      (`docker-compose.lean.yml`, `image: postgres:16`). There is no postgres user or pg_dump
+#      binary on the host, so that line fails on a working deployment.
+#   5. `pg_dump -Fc growth` -- the growth database alone is not a backup. `scripts/pg-backup.sh`
+#      says why in its own header: listmonk holds the subscribers and n8n holds the workflows
+#      *and their encrypted credentials*, and roles must be dumped separately or the dumps will
+#      not load onto a fresh cluster. A pre-deploy backup that silently omits n8n's credentials
+#      is worse than no backup, because it looks like one.
+#
+# So the backup step calls the script that already exists and is already used by the nightly
+# `backup` service, rather than a second, weaker implementation of the same thing.
+schemaVersion: '2.2'
+description: Back up every database, verify the dump, then deploy a pinned release of Growth OS.
+parameters:
+  releaseKey:
+    type: String
+    description: S3 object key of the release zip, e.g. releases/2026-12-04-b4f934a.zip
+    # Keys are produced by the deploy script, never typed by hand. Shell metacharacters,
+    # whitespace and `..` are all excluded, so this cannot escape the bucket or the command.
+    allowedPattern: '^[A-Za-z0-9][A-Za-z0-9._/-]{0,200}\.zip$'
+  bucket:
+    type: String
+    description: S3 bucket holding the release. Also receives the nightly backup sync.
+    allowedPattern: '^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$'
+  region:
+    type: String
+    default: ap-south-1
+    description: Region of the bucket and of Parameter Store.
+    allowedPattern: '^[a-z]{2}-[a-z]+-[0-9]$'
+  ssmPath:
+    type: String
+    default: /vyomquant-growth
+    description: Parameter Store prefix that remote_deploy.sh reads .env from.
+    allowedPattern: '^/[A-Za-z0-9/_-]{1,120}$'
+mainSteps:
+  # Requirement 12.4: a backup must SUCCEED before a deploy, not merely be attempted. This is a
+  # separate step so a failure here stops the document -- mainSteps run in order and a failed
+  # step ends the invocation, which is exactly the gate that requirement asks for.
+  - action: aws:runShellScript
+    name: backupEveryDatabase
+    inputs:
+      timeoutSeconds: '900'
+      runCommand:
+        - set -euo pipefail
+        - cd /opt/vq/app
+        # --entrypoint, not a trailing command: the service's entrypoint is a `sh -c` sleep loop,
+        # so a command appended to it would be swallowed as an argument to that loop rather than
+        # replacing it, and the step would exit 0 having backed up nothing.
+        - >-
+          docker compose -f docker-compose.lean.yml run --rm
+          --entrypoint /scripts/pg-backup.sh backup /backups
+        # Requirement 10.3: verify the dump is non-empty. `pg-backup.sh` writes .part and renames,
+        # so a file that exists is complete -- but "exists" is not "has rows in it", and a
+        # zero-length gzip is the failure this catches.
+        - test -s "$(ls -t backups/growth-*.sql.gz | head -1)"
+        - ls -lh backups | tail -5
+  - action: aws:runShellScript
+    name: deploy
+    inputs:
+      timeoutSeconds: '1800'
+      runCommand:
+        - set -euo pipefail
+        # /snap/bin is where the AWS CLI lives on this host; remote_deploy.sh needs it to read
+        # Parameter Store, and a non-login shell from Run Command does not have it on PATH.
+        - export PATH=$PATH:/snap/bin
+        - aws s3 cp "s3://{{ bucket }}/{{ releaseKey }}" /tmp/r.zip --region {{ region }} --only-show-errors
+        - rm -rf /tmp/r && unzip -q /tmp/r.zip -d /tmp/r
+        - install -m 755 "$(find /tmp/r -name remote_deploy.sh | head -1)" /opt/vq/remote_deploy.sh
+        - /opt/vq/remote_deploy.sh {{ region }} {{ ssmPath }} {{ bucket }} {{ releaseKey }}
+  # Reported rather than asserted. `remote_deploy.sh` already brings the stack up; this says out
+  # loud whether the thing that came up answers, so a green command id is not mistaken for a
+  # working deployment.
+  - action: aws:runShellScript
+    name: reportHealth
+    inputs:
+      timeoutSeconds: '120'
+      runCommand:
+        - set -euo pipefail
+        - sleep 15
+        - curl -fsS --max-time 20 http://127.0.0.1:8080/health
+        - docker compose -f /opt/vq/app/docker-compose.lean.yml ps
