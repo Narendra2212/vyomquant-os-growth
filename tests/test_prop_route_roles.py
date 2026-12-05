@@ -66,6 +66,14 @@ PUBLIC = {
     "/invite/{token}": "invite acceptance, authenticated by the invite token",
     "/unsubscribe": "a signed link in an email; the signature is the authorisation (R13)",
     "/r/{code}": "the public referral redirect",
+    # The link that goes inside a published social post, so its callers are strangers who have
+    # no session and never will. It grants nothing: it writes one `social_clicks` row and
+    # redirects. The destination is read only from `social_platform_targets.tracked_url`,
+    # recorded at compose time, and never from a query parameter -- an open redirect here would
+    # let anyone launder a phishing URL behind this domain, which is the one way a public
+    # redirect can be dangerous.
+    "/s/{target_id}": "the public social click redirect; a stranger following a link in a "
+                      "published post has no session (socialui.social_click)",
     # The same mechanism as /unsubscribe, for the same reason: the authorisation is an HMAC
     # inside the URL, verified with `compare_digest` before anything is read, and the consumer
     # is a clipping provider's fetcher rather than a person who could hold a session. The grant
