@@ -228,6 +228,10 @@ FIRST_PARTY_SECRET_ENVS: tuple[str, ...] = (
     # this note with the real rationale.
     "SOCIAL_SECRET_KEY",
     "SOCIAL_SECRET_KEY_PREVIOUS",
+    # The two refresh tokens are now deployment-wide *fallbacks*: `social/oauth.py` stores a
+    # per-account token encrypted in `social_accounts.token_ciphertext`. They stay declared
+    # because an existing install still reads them, and a fallback credential in a log line is
+    # exactly as damaging as a primary one.
     "REDDIT_CLIENT_SECRET",
     "REDDIT_REFRESH_TOKEN",
     "X_CLIENT_SECRET",

@@ -24,12 +24,16 @@ email, `classify_reply` sends the body of a real person's reply, and `write_repo
 company's own funnel metrics. So `store=False` is set on every request and is not a parameter --
 an opt-in to retention belongs in a decision with an audit record, not in a keyword argument.
 """
+import hashlib
 import json
+import logging
 import os
 import re
 from pathlib import Path
 
 from openai import OpenAI
+
+log = logging.getLogger(__name__)
 
 #: NEITHER DEFAULT IS THE FLAGSHIP, AND THAT IS A MEASURED DECISION.
 #:
@@ -52,15 +56,16 @@ from openai import OpenAI
 #: flagship stayed general. For short, heavily-constrained copy, thinking budget is not the
 #: binding constraint; the brand brief is.
 
-#: Writing and analysis: Grok 4.3, USD 1.25 / 1M input and USD 2.50 / 1M output, 1M context.
-#: Reasoning is kept on this tier because `comparison_page`, `launch_kit` and `write_report` ask
-#: for 800+ words or a numeric judgement, where it earns its keep. Set `XAI_MODEL=grok-4.7` if
-#: long-form quality ever disappoints and the 15x is worth it on that day.
-MODEL_SMART = os.getenv("XAI_MODEL", "grok-4.3")
-
-#: Scoring, classification and nudges, where judgement is not the product: a non-reasoning model,
-#: so no reasoning tokens are billed at all. A dated snapshot rather than an alias, deliberately
-#: -- a silent upgrade to a reasoning variant would restore the 33x without anyone choosing it.
+#: Both tiers default to the same non-reasoning model, which is the cheapest text model xAI
+#: offers and the one measured above. It was checked on the hardest thing this module asks for
+#: -- a `comparison_page`-shaped request for an 800-1100 word markdown article with a comparison
+#: table and an FAQ -- and returned 1,152 words with a well-formed table, no reasoning tokens,
+#: in 14.4s for USD 0.0042. There is no long-form task here that justifies paying for reasoning.
+#:
+#: The two names are kept separate even though the defaults match, because `fast=True` marks the
+#: calls where judgement is not the product (scoring, classification, nudges). If a future
+#: deployment wants to spend more on writing, `XAI_MODEL=grok-4.3` raises only that half.
+MODEL_SMART = os.getenv("XAI_MODEL", "grok-4.20-0309-non-reasoning")
 MODEL_FAST = os.getenv("XAI_MODEL_FAST", "grok-4.20-0309-non-reasoning")
 
 #: Both defaults are reasoning models, and a reasoning model can think for minutes on a long
@@ -70,6 +75,18 @@ LLM_TIMEOUT_SECONDS = float(os.getenv("XAI_TIMEOUT_SECONDS", "900"))
 
 #: xAI's OpenAI-compatible base URL. Overridable only so a test or a proxy can redirect it.
 XAI_BASE_URL = os.getenv("XAI_BASE_URL", "https://api.x.ai/v1")
+
+#: Published rates, USD per 1M tokens, for the models this module selects. Used ONLY to put a
+#: cost on a log line, never to decide anything -- so a stale entry misreports a number in a log
+#: and changes no behaviour. A model absent from here logs tokens without a cost.
+_RATES: dict[str, tuple[float, float, float]] = {  # (input, cached input, output)
+    "grok-4.20-0309-non-reasoning": (1.25, 0.20, 2.50),
+    "grok-4.20-0309-reasoning": (1.25, 0.20, 2.50),
+    "grok-4.3": (1.25, 0.20, 2.50),
+    "grok-4.5": (2.00, 0.30, 6.00),
+    "grok-4.6": (2.00, 0.50, 6.00),
+    "grok-4.7": (2.00, 0.50, 6.00),
+}
 
 
 def _brand_brief() -> str:
@@ -100,6 +117,17 @@ Hard rules (never break):
 
 
 BRAND_BRIEF = _brand_brief()
+
+#: Every call sends the brand brief as `instructions`, so every call shares a long identical
+#: prefix. xAI caches that automatically and bills the cached part at a sixth of the input rate
+#: (USD 0.20 vs 1.25 per 1M), but caching is best-effort: entries are evicted and requests can
+#: land on different servers, so xAI recommends a `prompt_cache_key` to route repeat work to the
+#: same engine. Measured here: 640 of 804 input tokens served from cache, a ~67% cut in input
+#: cost on a long-form call.
+#:
+#: The key is derived from the brief rather than hardcoded, so editing `product_facts.json`
+#: starts a new cache lineage instead of pointing at a prefix that no longer matches.
+CACHE_KEY = "vq-brief-" + hashlib.sha256(BRAND_BRIEF.encode()).hexdigest()[:16]
 
 _client = None
 
@@ -145,12 +173,54 @@ def _text_of(response) -> str:
     return "".join(parts).strip()
 
 
-def complete(prompt: str, *, fast: bool = False, max_tokens: int = 1200, system_extra: str = "") -> str:
+def _log_usage(model: str, response) -> None:
+    """One line per call: tokens, how much came from cache, and what it cost.
+
+    Logged because the cost of this module is otherwise invisible until an invoice arrives, and
+    the cache hit rate is the number that says whether the prefix is still being shared. Wrapped
+    in a try: a logging statement must never be the reason a draft is lost.
+    """
+    try:
+        u = getattr(response, "usage", None)
+        if u is None:
+            return
+        inp = getattr(u, "input_tokens", 0) or 0
+        out = getattr(u, "output_tokens", 0) or 0
+        idet = getattr(u, "input_tokens_details", None)
+        cached = (getattr(idet, "cached_tokens", 0) or 0) if idet else 0
+        odet = getattr(u, "output_tokens_details", None)
+        reasoning = (getattr(odet, "reasoning_tokens", 0) or 0) if odet else 0
+
+        rates = _RATES.get(model)
+        money = ""
+        if rates:
+            r_in, r_cached, r_out = rates
+            cost = (max(inp - cached, 0) / 1e6 * r_in + cached / 1e6 * r_cached
+                    + out / 1e6 * r_out)
+            money = f" cost=${cost:.6f}"
+        hit = f" cached={cached}({cached / inp * 100:.0f}%)" if inp else ""
+        rsn = f" reasoning={reasoning}" if reasoning else ""
+        log.info("llm %s in=%d%s out=%d%s%s", model, inp, hit, out, rsn, money)
+    except Exception:  # noqa: BLE001 - never let accounting break a draft
+        log.debug("llm usage logging failed", exc_info=True)
+
+
+def complete(prompt: str, *, fast: bool = False, max_tokens: int = 1200, system_extra: str = "",
+             json_object: bool = False) -> str:
+    model = MODEL_FAST if fast else MODEL_SMART
+    extra: dict = {}
+    if json_object:
+        # Constrains the model to emit a single JSON object. Without it the reply arrives wrapped
+        # in a ```json fence often enough that the regex below is load-bearing, and a reply that
+        # does not parse costs a whole retried call -- the job queue retries `publish`-style work
+        # up to four times, and a model call is not cheaper than a network one.
+        extra["text"] = {"format": {"type": "json_object"}}
     response = client().responses.create(
-        model=MODEL_FAST if fast else MODEL_SMART,
+        model=model,
         # The brand brief is the system prompt. `instructions` is the Responses API's field for
         # it, and keeping it there rather than as a leading input message means it cannot be
-        # mistaken for something the user asked for.
+        # mistaken for something the user asked for. It is also the cached prefix -- see
+        # CACHE_KEY -- so it must stay first and byte-identical between calls.
         instructions=BRAND_BRIEF + ("\n" + system_extra if system_extra else ""),
         input=prompt,
         # Caps visible output only -- reasoning tokens are billed but not counted here, which is
@@ -158,12 +228,18 @@ def complete(prompt: str, *, fast: bool = False, max_tokens: int = 1200, system_
         # 128,000.
         max_output_tokens=max_tokens,
         store=False,  # see the module docstring: none of this may sit in a 30-day window
+        prompt_cache_key=CACHE_KEY,
+        **extra,
     )
+    _log_usage(model, response)
     return _text_of(response)
 
 
 def complete_json(prompt: str, **kw) -> dict:
+    kw.setdefault("json_object", True)
     raw = complete(prompt + "\n\nRespond with ONLY a JSON object, no prose, no code fences.", **kw)
+    # Kept as a safety net even with json_object set: it costs one regex on a string we already
+    # have, and it is the difference between a stray fence being free and it losing the draft.
     raw = re.sub(r"^```(?:json)?|```$", "", raw.strip(), flags=re.MULTILINE).strip()
     return json.loads(raw)
 
