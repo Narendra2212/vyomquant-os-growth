@@ -79,8 +79,17 @@ STATUS_LABEL = {
     "publishing": "Publishing",
     "published": "Published",
     "failed": "Failed",
+    # Distinct from "Failed" on purpose. Nothing is wrong with the platform; a rule is holding
+    # this back and a person has to act. The wording says what to do rather than what happened.
+    "blocked": "Blocked — needs a decision",
     "cancelled": "Cancelled",
 }
+
+#: Statuses an operator may return to `approved` for another attempt. `blocked` belongs here even
+#: though a retry refuses again while the rule stands: confirming a destination, or granting a bot
+#: posting rights, is exactly the action that clears it, and `pre_publish_block` runs before any
+#: HTTP call -- so re-running it costs nothing and cannot publish twice.
+RETRYABLE: frozenset[str] = frozenset({"failed", "blocked"})
 
 ITEM_STATUS_LABEL = {
     "preparing": "Preparing",
@@ -201,13 +210,27 @@ def create_item(*, org_id: int, creator, title: str, body: str, platforms,
                 # One row per place. The same ON CONFLICT expression applies: with a destination
                 # supplied, COALESCE yields its id, so two different channels on one platform are
                 # two permitted rows and the same channel twice is still refused.
+                # `account_id` is resolved from the destination here rather than left null, and
+                # that is a fix rather than a tidy-up: `_dispatch_publish` refuses a target whose
+                # `account_id IS NULL` with "No <platform> account is connected", and this branch
+                # never wrote one. So every destination-based target could be created, reviewed
+                # and approved -- and then refused at the last step, on all four platforms. The
+                # first real Telegram post hit exactly that.
+                #
+                # Resolved in the INSERT, not in Python, so it cannot drift from the destination
+                # it belongs to, and scoped by org so a destination belonging to another
+                # organisation cannot be borrowed by naming its id.
                 tq(c, """INSERT INTO social_platform_targets
-                           (org_id, item_id, platform, destination_id, status, title, body,
-                            options, draft_kind)
-                         VALUES (%s,%s,%s,%s,'processing',%s,%s,%s,'internal')
+                           (org_id, item_id, platform, destination_id, account_id, status, title,
+                            body, options, draft_kind)
+                         VALUES (%s,%s,%s,%s,
+                                 (SELECT social_account_id FROM social_destinations
+                                   WHERE id = %s AND org_id = %s),
+                                 'processing',%s,%s,%s,'internal')
                          ON CONFLICT (item_id, platform, COALESCE(destination_id, 0))
                            DO NOTHING""",
                    (org_id, item["id"], platform, entry["destination_id"],
+                    entry["destination_id"], org_id,
                     (entry.get("title") or item["title"])[:300], text,
                     json.dumps(entry.get("options") or {})))
                 continue
@@ -860,12 +883,18 @@ def publish_target(target_id: int, *, actor=None) -> dict:
     # that cannot confirm returns no post id, and the target goes to `failed` rather than being
     # optimistically marked published.
     if not result.get("external_post_id"):
-        q("""UPDATE social_platform_targets SET status = 'failed', last_error = %s,
-                                                updated_at = now()
-              WHERE id = %s""", (result.get("error", "The platform did not confirm the post.")[:1000],
-                                 target_id))
-        _record(claimed, "failed", result.get("error", "no confirmation"), actor)
-        return {"failed": result.get("error", "The platform did not confirm the post.")}
+        # A connector that refused on a *rule* rather than a fault says so, and lands in
+        # `blocked` instead of `failed`. The difference is what an operator should do next:
+        # `failed` invites a retry, and retrying an unconfirmed destination, a channel the bot
+        # cannot post in, or a community's minimum gap between promotional posts reproduces the
+        # same refusal indefinitely. `blocked` names a decision waiting on a person.
+        state = "blocked" if result.get("blocked") else "failed"
+        reason = result.get("error", "The platform did not confirm the post.")
+        q("""UPDATE social_platform_targets SET status = %s, last_error = %s, updated_at = now()
+              WHERE id = %s""", (state, reason[:1000], target_id))
+        _record(claimed, state, result.get("error", "no confirmation"), actor)
+        _sync_item_status(claimed["item_id"], claimed["org_id"])
+        return {state: reason}
 
     q("""UPDATE social_platform_targets
             SET status = 'published', published_at = now(), external_post_id = %s,
@@ -979,24 +1008,30 @@ def rollup(item_id: int) -> dict:
     for row in rows:
         counts[row["status"]] = counts.get(row["status"], 0) + 1
     published = counts.get("published", 0)
+    # `blocked` is deliberately neither live nor failed. Not live, because nothing will happen on
+    # its own and showing the campaign as still working would misrepresent a wait with no end.
+    # Not failed, because the retry button is the one remedy that cannot help it.
     live = [s for s in counts if s not in ("published", "cancelled", "failed",
-                                           "conversion_failed")]
+                                           "conversion_failed", "blocked")]
     failed = counts.get("failed", 0) + counts.get("conversion_failed", 0)
+    blocked = counts.get("blocked", 0)
 
     if not rows:
         state = "no_destinations"
-    elif published and (failed or live):
+    elif published and (failed or live or blocked):
         state = "partially_published"
     elif published:
         state = "published"
     elif live:
         state = "in_progress"
+    elif blocked and not failed:
+        state = "blocked"
     elif failed:
         state = "failed"
     else:
         state = "cancelled"
     return {"state": state, "counts": counts, "published": published, "failed": failed,
-            "outstanding": sum(counts[s] for s in live)}
+            "blocked": blocked, "outstanding": sum(counts[s] for s in live)}
 
 
 ROLLUP_LABEL = {
@@ -1005,6 +1040,7 @@ ROLLUP_LABEL = {
     "published": "Published everywhere",
     "partially_published": "Partially published",
     "failed": "Failed",
+    "blocked": "Blocked — needs a decision",
     "cancelled": "Cancelled",
 }
 
@@ -1020,7 +1056,13 @@ def _sync_item_status(item_id: int, org_id: int) -> None:
     if not rows:
         return
     states = {r["status"] for r in rows}
-    if states <= TARGET_TERMINAL | {"failed", "conversion_failed"}:
+    # `blocked` counts as workflow-terminal beside `failed`, which it is not obviously: nothing
+    # further will happen on its own. The workflow has done everything it can and what remains is
+    # a decision outside it. Leaving it out sent an item whose destinations were published and
+    # blocked all the way down this chain to `preparing`, which claimed a finished campaign had
+    # not started. The publication outcome stays in `rollup()`, where `blocked` is reported as
+    # such rather than hidden inside "complete".
+    if states <= TARGET_TERMINAL | {"failed", "conversion_failed", "blocked"}:
         status = "cancelled" if states <= {"cancelled"} else "complete"
     elif "publishing" in states:
         status = "publishing"
@@ -1187,9 +1229,10 @@ def dashboard(user=Depends(require_viewer), status: str = "", search: str = "", 
 
 def _item_row(item) -> str:
     roll = rollup(item["id"])
-    cls = {"published": "ok", "partially_published": "warn", "failed": "bad"}.get(
-        roll["state"], "")
+    cls = {"published": "ok", "partially_published": "warn", "failed": "bad",
+           "blocked": "warn"}.get(roll["state"], "")
     failed = f', {roll["failed"]} failed' if roll["failed"] else ""
+    failed += f', {roll["blocked"]} blocked' if roll.get("blocked") else ""
     return (f'<tr><td><a href="/admin/publishing/{item["id"]}">{esc(item["title"])}</a></td>'
             f'<td><span class=pill>{esc(ITEM_STATUS_LABEL[item["status"]])}</span></td>'
             f'<td class=muted>{item["destinations"]}</td>'
@@ -1314,9 +1357,12 @@ def _compliance_card(item, reviewer: bool) -> str:
 def _target_card(item, target, accounts, reviewer: bool) -> str:
     spec = media.PLATFORM_SPECS.get(target["platform"])
     label = spec.label if spec else target["platform"]
+    # `blocked` is warn, not bad. Red reads as "something broke"; this is "someone has to
+    # decide", and the destination's `last_error` already carries which rule and what to do.
     cls = {"published": "ok", "approved": "ok", "failed": "bad", "cancelled": "bad",
            "conversion_failed": "bad", "awaiting_review": "warn", "draft": "warn",
-           "changes_requested": "warn", "scheduled": "warn"}.get(target["status"], "")
+           "changes_requested": "warn", "scheduled": "warn",
+           "blocked": "warn"}.get(target["status"], "")
 
     # The internal-versus-native distinction, stated rather than implied (requirement 4.6).
     draft_note = (
@@ -1415,7 +1461,7 @@ def _target_actions(item, target, reviewer: bool) -> str:
 <form method=post action="/admin/publishing/{item_id}/publish"
   style="display:inline-block;margin:0 6px 6px 0">
   <input type=hidden name=target value="{tid}"><button>Publish now</button></form>""")
-    if status in ("failed",):
+    if status in RETRYABLE:
         out.append(f"""<form method=post action="/admin/publishing/{item_id}/retry"
   style="display:inline-block;margin:0 6px 6px 0">
   <input type=hidden name=target value="{tid}"><button class=ghost>Retry</button></form>""")
@@ -1430,7 +1476,7 @@ def _target_actions(item, target, reviewer: bool) -> str:
 _DECISION_LABEL = {"submitted": "prepared", "approved": "approved", "rejected": "rejected",
                    "changes_requested": "sent back", "scheduled": "scheduled",
                    "cancelled": "cancelled", "published": "published", "failed": "failed",
-                   "retried": "retried"}
+                   "blocked": "was blocked by a rule", "retried": "retried"}
 
 
 def _history_row(row) -> str:
@@ -1554,12 +1600,16 @@ async def retry_route(item_id: int, request: Request, user=Depends(require_viewe
     for target in targets_of(item_id):
         if wanted and target["id"] not in wanted:
             continue
-        if target["status"] != "failed":
+        if target["status"] not in RETRYABLE:
             continue
         release_publish_key(target["id"])
+        # The WHERE repeats the guard so a status that changed between the read above and this
+        # write cannot be dragged back to `approved`. `= ANY` rather than `= 'failed'` because a
+        # blocked destination is retryable too: the operator has usually just done the thing
+        # that unblocks it, and the gate re-runs before any HTTP call.
         q("""UPDATE social_platform_targets SET status = 'approved', last_error = NULL,
                                                 updated_at = now()
-              WHERE id = %s AND status = 'failed'""", (target["id"],))
+              WHERE id = %s AND status = ANY(%s)""", (target["id"], sorted(RETRYABLE)))
         q("""INSERT INTO social_approvals (org_id, item_id, target_id, decision, mode, actor_id,
                                            note)
              VALUES (%s,%s,%s,'retried','individual',%s,'Returned to approved for another attempt.')""",
