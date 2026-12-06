@@ -330,7 +330,10 @@ def publish(target: dict, dest: dict | None = None) -> dict:
     # either way.
     blocked = pre_publish_block(target, dest)
     if blocked:
-        return {"error": blocked}
+        # `blocked`, not just an error. Nothing about Discord is wrong, so a retry would produce
+        # this same refusal until a person acts on it. `publishing.publish_target` reads the flag
+        # and parks the destination in the `blocked` status instead of `failed`.
+        return {"error": blocked, "blocked": True}
 
     # PERMANENT VERSUS TRANSIENT, AND WHY THE TWO LEAVE THIS FUNCTION DIFFERENTLY.
     #

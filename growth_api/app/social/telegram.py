@@ -373,7 +373,9 @@ def publish(target: dict, dest: dict | None = None) -> dict:
 
     blocked = pre_publish_block(target, dest)
     if blocked:
-        return {"error": blocked}
+        # `blocked`, not just an error: the refusal is a rule, not a Telegram fault, so a retry
+        # repeats it until a person grants the bot posting rights or confirms the destination.
+        return {"error": blocked, "blocked": True}
 
     from ..db import one
     account = one("SELECT * FROM social_accounts WHERE id = %s", (dest["social_account_id"],))

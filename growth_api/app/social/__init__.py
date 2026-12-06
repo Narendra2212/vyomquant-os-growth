@@ -487,6 +487,26 @@ def needs_promotional_clearance(platform: str) -> bool:
     return platform in PROMOTIONAL_CLEARANCE_PLATFORMS
 
 
+#: Platforms whose destinations are the organisation's *own* channels rather than somebody else's
+#: community. One announcement reaching several of them is ordinary publishing, not spam.
+#:
+#: The same distinction `PROMOTIONAL_CLEARANCE_PLATFORMS` draws, read from the other end, and it
+#: is deliberately a second constant rather than its complement: a platform can be somebody
+#: else's community without being cross-post restricted, or the reverse, and collapsing the two
+#: would tie an anti-spam rule to a promotional-clearance rule that happens to agree today.
+#:
+#: X is absent on purpose. An X destination is an account the organisation owns, so it looks like
+#: it belongs here, but posting identical text from several accounts is the coordinated-duplicate
+#: behaviour X's platform-manipulation policy names specifically. Owning the accounts is what
+#: makes it a violation rather than what excuses it.
+OWNED_CHANNEL_PLATFORMS: frozenset[str] = frozenset({"discord", "telegram"})
+
+
+def restricts_cross_posting(platform: str) -> bool:
+    """Whether the same text reaching two of this platform's destinations is mass cross-posting."""
+    return platform not in OWNED_CHANNEL_PLATFORMS
+
+
 def pre_publish_block(target: dict, dest: dict | None, *, promotional: bool | None = None) -> str:
     """Why this target must not reach this destination right now, or an empty string.
 
@@ -529,6 +549,20 @@ def duplicate_block(org_id: int, dest: dict, body: str) -> str:
     body being sprayed at six subreddits, and it is checked across destinations rather than within
     one.
 
+    THE SECOND RULE APPLIES TO OTHER PEOPLE'S COMMUNITIES, NOT TO YOUR OWN CHANNELS.
+
+    It is skipped for `OWNED_CHANNEL_PLATFORMS`. Part 4.4 is about imposing the same promotional
+    text on several communities that did not ask for it; an organisation announcing one thing in
+    its own Discord server's #announcements and #product channels is not doing that, and treating
+    it as spam made a normal announcement impossible. Selecting several of your own channels for
+    one post published to the first and parked the rest as `blocked`, telling the operator to
+    "write copy that addresses #product specifically" -- advice that makes sense for a subreddit
+    and none at all for your own server.
+
+    **The first rule still applies everywhere, including owned channels.** The same text twice to
+    one channel is a mistake on any platform, and that is the check that catches a double publish.
+    Only the cross-destination half is relaxed.
+
     Similarity is exact-match on the normalised body rather than a fuzzy score. That is a
     deliberate floor, not an approximation of the real rule: a cheap exact check that never
     produces a false accusation is enforceable, and the genuine judgement about "substantially
@@ -550,6 +584,10 @@ def duplicate_block(org_id: int, dest: dict, body: str) -> str:
                    else "")
                 + ". Re-posting identical content to one community is spam. Edit this "
                   "destination's copy.")
+    # Checked after the same-place rule, never before it, so a double publish to one owned channel
+    # is still refused. The carve-out is only about the *other* destinations on this platform.
+    if not restricts_cross_posting(dest["platform"]):
+        return ""
     elsewhere = one("""SELECT d.destination_name, t.published_at
                          FROM social_platform_targets t
                          JOIN social_destinations d ON d.id = t.destination_id
@@ -750,6 +788,106 @@ def click_counts(org_id: int, *, days: int = 30) -> dict[int, int]:
                    AND created_at > now() - make_interval(days => %s)
               GROUP BY target_id""", (org_id, max(1, days)))
     return {row["target_id"]: int(row["n"]) for row in rows}
+
+
+# ---------------------------------------------------------------------------------------------
+# destination groups
+# ---------------------------------------------------------------------------------------------
+
+def create_group(org_id: int, name: str, description: str, actor: dict | None) -> dict:
+    """A named working set of destinations. Raises ValueError on a duplicate or empty name."""
+    name = (name or "").strip()
+    if not name:
+        raise ValueError("A group needs a name.")
+    if len(name) > 80:
+        raise ValueError("A group name is at most 80 characters.")
+    existing = one("""SELECT id FROM social_destination_groups
+                       WHERE org_id = %s AND lower(name) = lower(%s)""", (org_id, name))
+    if existing is not None:
+        raise ValueError(f"A group called '{name}' already exists. Rename or edit that one.")
+    return one("""INSERT INTO social_destination_groups (org_id, name, description, created_by)
+                  VALUES (%s,%s,%s,%s) RETURNING *""",
+               (org_id, name, (description or "").strip()[:500],
+                actor["id"] if actor else None))
+
+
+def list_groups(org_id: int) -> list[dict]:
+    """Every group with its member count, for the listing. One query, not one per group."""
+    return q("""SELECT g.*, count(m.destination_id) AS members
+                  FROM social_destination_groups g
+             LEFT JOIN social_destination_group_members m ON m.group_id = g.id
+                 WHERE g.org_id = %s
+              GROUP BY g.id
+              ORDER BY g.name""", (org_id,))
+
+
+def group(group_id: int, org_id: int) -> dict | None:
+    """One group, scoped. `org_id` is in the WHERE rather than checked afterwards."""
+    return one("""SELECT * FROM social_destination_groups WHERE id = %s AND org_id = %s""",
+               (group_id, org_id))
+
+
+def group_destinations(group_id: int, org_id: int) -> list[dict]:
+    """The destinations in a group, joined so the caller needs no second query.
+
+    Ordered by platform then name, matching `list_destinations`, so a group reads the same way
+    the full list does and an operator comparing the two is not re-sorting in their head.
+    """
+    return q("""SELECT d.*, a.display_name AS account_name, a.identity_key
+                  FROM social_destination_group_members m
+                  JOIN social_destinations d ON d.id = m.destination_id
+                  JOIN social_accounts a ON a.id = d.social_account_id
+                 WHERE m.group_id = %s AND m.org_id = %s
+              ORDER BY d.platform, d.destination_name""", (group_id, org_id))
+
+
+def set_group_members(group_id: int, org_id: int, destination_ids: list[int]) -> list[dict]:
+    """Replace a group's membership. Returns the members, in selection order.
+
+    Every id is re-read under this organisation before anything is written. The ids arrive from a
+    form, and a destination belonging to another organisation would put their channel inside our
+    operator's one-click selection -- which is the worst possible place for it, because the whole
+    point of a group is that nobody re-reads the list before publishing.
+    """
+    wanted, seen = [], set()
+    for raw in destination_ids or []:
+        dest_id = int(raw)
+        if dest_id not in seen:
+            seen.add(dest_id)
+            wanted.append(dest_id)
+
+    if group(group_id, org_id) is None:
+        raise ValueError("That group does not belong to this organisation.")
+    if wanted:
+        found = {row["id"] for row in q(
+            "SELECT id FROM social_destinations WHERE id = ANY(%s) AND org_id = %s",
+            (wanted, org_id))}
+        missing = [d for d in wanted if d not in found]
+        if missing:
+            raise ValueError("No such destination in this organisation: "
+                             + ", ".join(str(m) for m in missing) + ".")
+
+    from ..db import tq, tx
+    with tx() as c:
+        tq(c, "DELETE FROM social_destination_group_members WHERE group_id = %s", (group_id,))
+        for dest_id in wanted:
+            tq(c, """INSERT INTO social_destination_group_members (group_id, destination_id,
+                                                                   org_id)
+                     VALUES (%s,%s,%s)""", (group_id, dest_id, org_id))
+        tq(c, "UPDATE social_destination_groups SET updated_at = now() WHERE id = %s",
+           (group_id,))
+    return group_destinations(group_id, org_id)
+
+
+def delete_group(group_id: int, org_id: int) -> bool:
+    """Remove a group. The destinations and everything published through them are untouched.
+
+    Deleting a group deletes a *selection*, which is why this is allowed at all: no campaign,
+    approval or published post references it, and the membership rows go with it by CASCADE.
+    """
+    rows = q("""DELETE FROM social_destination_groups WHERE id = %s AND org_id = %s
+                RETURNING id""", (group_id, org_id))
+    return bool(rows)
 
 
 # ---------------------------------------------------------------------------------------------

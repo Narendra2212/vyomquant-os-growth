@@ -303,7 +303,9 @@ def publish(target: dict, dest: dict | None = None) -> dict:
     # A no-op for a pre-destination target, which has no community record to check.
     blocked = pre_publish_block(target, dest)
     if blocked:
-        return {"error": blocked}
+        # `blocked`, not just an error. X bills per post, so a retry loop against a refusal that
+        # is a rule rather than a fault would be the one failure mode that costs money.
+        return {"error": blocked, "blocked": True}
 
     try:
         parts = split_thread(connectors._text_of(target, "x"))

@@ -523,9 +523,9 @@ class TestDestinationGates:
 
 
 class TestAntiSpam:
-    def _published(self, manager, dest, body):
+    def _published(self, manager, dest, body, platform="discord"):
         item = publishing.create_item(org_id=1, creator=manager, title="T", body=body,
-                                      platforms=["discord"])
+                                      platforms=[platform])
         q("""UPDATE social_platform_targets
                 SET destination_id = %s, status = 'published', published_at = now(), body = %s
               WHERE item_id = %s""", (dest["id"], body, item["id"]))
@@ -542,15 +542,44 @@ class TestAntiSpam:
         assert social.duplicate_block(1, dest, "  " + CLEAN.replace(" ", "  ")) != ""
 
     def test_mass_cross_posting_the_same_text_is_refused(self, manager):
-        """Part 4.4: substantially similar promotional content across communities."""
-        first = make_destination(manager, external="1", name="#news")
+        """Part 4.4: substantially similar promotional content across communities.
+
+        Reddit, because the rule is about communities that did not ask for the same promotional
+        text. It was written against two Discord channels, which read as a cross-posting case but
+        is not one: those are the organisation's own channels, and the rule no longer applies to
+        them. See `test_one_post_may_reach_several_owned_channels`.
+        """
+        first = make_destination(manager, platform="reddit", mode="api",
+                                 external="1", name="r/news", secret="")
         second = social.create_destination(
-            org_id=1, account_id=first["social_account_id"], platform="discord",
-            external_destination_id="2", destination_name="#dev", secret=WEBHOOK_URL)
-        self._published(manager, first, CLEAN)
+            org_id=1, account_id=first["social_account_id"], platform="reddit",
+            external_destination_id="2", destination_name="r/dev", connection_mode="api")
+        self._published(manager, first, CLEAN, platform="reddit")
         blocked = social.duplicate_block(1, social.destination(second["id"], 1), CLEAN)
         assert "mass cross-posting" in blocked
-        assert "#news" in blocked
+        assert "r/news" in blocked
+
+    def test_one_post_may_reach_several_owned_channels(self, manager):
+        """A Discord server's channels are the organisation's own, so one announcement to
+        several of them is publishing rather than cross-posting.
+
+        The behaviour an operator asked for directly: select the channels after writing the post
+        and have it reach all of them. Under the old rule the first channel published and the
+        rest were parked as `blocked`.
+        """
+        first = make_destination(manager, external="1", name="#announcements")
+        second = social.create_destination(
+            org_id=1, account_id=first["social_account_id"], platform="discord",
+            external_destination_id="2", destination_name="#product", secret=WEBHOOK_URL)
+        self._published(manager, first, CLEAN)
+        assert social.duplicate_block(1, social.destination(second["id"], 1), CLEAN) == ""
+
+    def test_the_same_text_twice_to_one_owned_channel_is_still_refused(self, manager):
+        """The carve-out is only cross-destination. A double publish to one channel is a mistake
+        on every platform and stays blocked."""
+        dest = make_destination(manager, external="1", name="#announcements")
+        self._published(manager, dest, CLEAN)
+        assert "already published" in social.duplicate_block(1, dest, CLEAN)
 
     def test_different_text_per_community_is_allowed(self, manager):
         first = make_destination(manager, external="1", name="#news")

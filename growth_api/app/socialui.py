@@ -51,7 +51,7 @@ import os
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 
-from . import crypto, media, notify, publishing, social
+from . import auth, crypto, media, notify, publishing, social
 from .social import oauth, reddit
 from .auth import audit
 from .common import require_admin, require_editor, require_viewer
@@ -198,6 +198,19 @@ def overview(user=Depends(require_viewer), msg: str = "", error: str = ""):
               'per-organisation bot token — cannot be stored until it is set. Nothing is stored '
               'unencrypted in the meantime.</div>')
 
+    # This page is `viewer` and the groups page is `editor`. Rendering the link to a viewer
+    # would offer them a 403, which is a worse answer than not offering it: the page is nothing
+    # but create and membership forms, so a viewer has nothing to do there.
+    groups_link = ('<a class="btn ghost" href="/admin/social/groups">Groups</a>'
+                   if auth.ROLE_RANK.get(user["role"], 0)
+                   >= auth.ROLE_RANK["editor"] else "")
+    held = q("""SELECT t.id, t.item_id, t.platform, t.last_error, i.title,
+                       d.destination_name
+                  FROM social_platform_targets t
+                  JOIN social_content_items i ON i.id = t.item_id
+             LEFT JOIN social_destinations d ON d.id = t.destination_id
+                 WHERE t.org_id = %s AND t.status = 'blocked'
+              ORDER BY t.updated_at DESC LIMIT 10""", (org_id,))
     counts = one("""SELECT
                       count(*) FILTER (WHERE status = 'active')           AS active,
                       count(*) FILTER (WHERE status = 'unverified')       AS unverified,
@@ -226,13 +239,44 @@ queue, not two.</p>
     <a class="btn ghost" href="/admin/social/calendar">Calendar</a>
     <a class="btn ghost" href="/admin/social/analytics">Analytics</a>
     <a class="btn ghost" href="/admin/social/destinations">Destinations</a>
+    {groups_link}
     <a class="btn ghost" href="/admin/social/accounts">Accounts</a>
     <a class="btn ghost" href="/admin/publishing">Approval queue</a>
   </div>
 </div>
 
+{_blocked_card(held)}
 <h2>Platforms</h2>
 {cards}""", "social", notify.unread_count(user["id"]))
+
+
+def _blocked_card(held: list[dict]) -> str:
+    """Destinations a rule is holding back, which is a worklist and not an error log.
+
+    These are the ones where retrying is useless and a person has to act: confirm a destination
+    is somewhere this organisation may post, give the bot posting rights in a channel, wait out a
+    community's minimum gap between promotional posts. They are shown here rather than only on
+    each campaign page because the action is per *destination* and the same unconfirmed
+    subreddit blocks every campaign aimed at it -- so the fix belongs in one place.
+
+    Nothing is shown when nothing is blocked. An empty "0 blocked" panel on the page an operator
+    opens every day teaches them to ignore the panel.
+    """
+    if not held:
+        return ""
+    rows = "".join(
+        f'<tr><td><a href="/admin/publishing/{row["item_id"]}">{esc(row["title"])}</a></td>'
+        f'<td class=muted>{esc(row["destination_name"] or row["platform"])}</td>'
+        f'<td class=muted>{esc((row["last_error"] or "")[:220])}</td></tr>'
+        for row in held)
+    return f"""<h2>Held by a rule</h2>
+<div class=card>
+  <div class=muted>These are approved and were not published, because a rule refused them —
+  an unconfirmed destination, a missing permission, or a posting-frequency gap. Retrying repeats
+  the refusal; the fix is the decision named beside each one.</div>
+  <table style="margin-top:8px">
+  <tr><th>Campaign</th><th>Where</th><th>Why</th></tr>{rows}</table>
+</div>"""
 
 
 def _platform_card(org_id: int, key: str) -> str:
@@ -865,6 +909,156 @@ def social_click(target_id: int, request: Request):
     return RedirectResponse(destination_url, status_code=302)
 
 
+@router.get("/admin/social/groups", response_class=HTMLResponse)
+def groups_page(user=Depends(require_editor), msg: str = "", error: str = ""):
+    """Named sets of destinations, so a recurring campaign is one choice rather than nine.
+
+    A GROUP IS A SELECTION, NOT A PERMISSION.
+
+    Choosing a group in the composer expands to exactly the destinations it holds, and then every
+    per-destination gate runs as it always did: confirmation that this organisation may post
+    there, the bot's permissions, the community's minimum gap, promotional clearance. A group
+    containing an unconfirmed subreddit does not make it postable — it makes it selected, and the
+    gate blocks it with the reason. That is why this page is `editor` and not `admin`: it stores
+    no credential and grants no new reach.
+
+    `editor` rather than `viewer`, because the page's own purpose is the create and membership
+    forms. A read-only view of someone else's working sets helps nobody, and
+    `test_prop_route_roles` requires one path to declare one minimum role.
+    """
+    org_id = require_org()
+    social.register()
+    groups = social.list_groups(org_id)
+    destinations = social.list_destinations(org_id)
+
+    if not destinations:
+        return admin_page("Destination groups", f"""<h1>Destination groups</h1>
+{_flash(msg, error)}
+<div class=warnbox><b>No destination is configured.</b> A group is a set of places, so
+<a href="/admin/social/destinations">add some first</a>.</div>
+<p><a href="/admin/social">&larr; Back to social publishing</a></p>""",
+                          "social", notify.unread_count(user["id"]))
+
+    cards = "".join(_group_card(row, org_id, destinations) for row in groups) or (
+        '<div class=card><span class=muted>No group yet. The form below makes one.</span>'
+        '</div>')
+
+    return admin_page("Destination groups", f"""
+<h1>Destination groups</h1>
+{_flash(msg, error)}
+<p class=muted>A group names a set of destinations you publish to together. Selecting one in the
+composer ticks exactly those places — it does not bypass anything: every destination still has to
+be confirmed, permitted and within its posting frequency, and the approval queue is unchanged.</p>
+
+{cards}
+
+<h2>New group</h2>
+<form method=post action="/admin/social/groups/create" class=card>
+  <label>Name</label>
+  <input name=name required maxlength=80 placeholder="Launch announcement set">
+  <label style="margin-top:10px">What it is for <span class=muted>(optional)</span></label>
+  <input name=description maxlength=500
+    placeholder="All three identities, for product launches">
+  <div style="margin-top:12px"><button>Create group</button></div>
+</form>
+<p><a href="/admin/social">&larr; Back to social publishing</a></p>""",
+                      "social", notify.unread_count(user["id"]))
+
+
+def _group_card(group: dict, org_id: int, destinations: list[dict]) -> str:
+    """One group: who is in it, a membership editor, and a way to use it.
+
+    The membership editor lists *every* destination with the current members ticked, rather than
+    an add-one-at-a-time control. Replacing the whole set in one submission is what makes
+    `set_group_members` a single transaction, and it means the operator sees what is **not** in
+    the group — which is the half they are most likely to have got wrong.
+    """
+    members = {row["id"] for row in social.group_destinations(group["id"], org_id)}
+    boxes = []
+    for dest in destinations:
+        spec = media.PLATFORM_SPECS.get(dest["platform"])
+        label = spec.label if spec else dest["platform"]
+        block = _gate(dest)
+        warn = (f' <span class="pill bad">{esc(block.split(".")[0])}</span>' if block
+                else '')
+        boxes.append(
+            f'<label class=chk><input type=checkbox name=destination value="{dest["id"]}" '
+            f'{"checked" if dest["id"] in members else ""}>'
+            f'{esc(label)} &middot; {esc(dest["destination_name"] or dest["external_destination_id"])}'
+            + (f' &middot; {esc(dest["identity_key"])}' if dest.get("identity_key") else '')
+            + f'{warn}</label>')
+
+    use = (f'<a class="btn ghost" href="/admin/social/compose?group={group["id"]}">'
+           f'Compose to this group</a>' if members else
+           '<span class=muted>Empty, so there is nothing to compose to yet.</span>')
+
+    return f"""<div class=card>
+  <div class=row style="justify-content:space-between">
+    <div><b>{esc(group["name"])}</b>
+      <span class=pill>{group["members"]} destination(s)</span></div>
+    <div class=row>{use}</div>
+  </div>
+  {f'<div class=muted style="margin-top:4px">{esc(group["description"])}</div>'
+   if group["description"] else ''}
+  <form method=post action="/admin/social/groups/{group["id"]}/members"
+        style="margin-top:10px">
+    <div class=muted>Members — everything ticked here is selected together.</div>
+    {''.join(boxes)}
+    <div class=row style="margin-top:10px">
+      <button class=ghost>Save members</button>
+    </div>
+  </form>
+  <form method=post action="/admin/social/groups/{group["id"]}/delete"
+        style="margin-top:8px">
+    <button class=bad>Delete this group</button>
+    <span class=muted>Removes the selection only. The destinations and everything published
+      through them are untouched.</span>
+  </form>
+</div>"""
+
+
+@router.post("/admin/social/groups/create")
+async def groups_create(request: Request, user=Depends(require_editor)):
+    """Create a group. `editor`: this stores no credential and grants no reach."""
+    org_id = require_org()
+    form = await request.form()
+    try:
+        group = social.create_group(org_id, str(form.get("name") or ""),
+                                    str(form.get("description") or ""), user)
+    except ValueError as exc:
+        return RedirectResponse(f"/admin/social/groups?error={esc(str(exc))}", 303)
+    audit("social_group_created", f"group #{group['id']}", group["name"])
+    return RedirectResponse(
+        f"/admin/social/groups?msg=Created+{esc(group['name'])}.+Tick+its+destinations+below.",
+        303)
+
+
+@router.post("/admin/social/groups/{group_id}/members")
+async def groups_members(group_id: int, request: Request, user=Depends(require_editor)):
+    """Replace a group's membership in one submission."""
+    org_id = require_org()
+    form = await request.form()
+    wanted = [int(raw) for raw in form.getlist("destination") if str(raw).isdigit()]
+    try:
+        members = social.set_group_members(group_id, org_id, wanted)
+    except ValueError as exc:
+        return RedirectResponse(f"/admin/social/groups?error={esc(str(exc))}", 303)
+    audit("social_group_members_set", f"group #{group_id}", f"{len(members)} destination(s)")
+    return RedirectResponse(f"/admin/social/groups?msg={len(members)}+destination(s)+in+the+"
+                            f"group.", 303)
+
+
+@router.post("/admin/social/groups/{group_id}/delete")
+def groups_delete(group_id: int, user=Depends(require_editor)):
+    """Delete a group. Nothing published references it, which is why this is allowed."""
+    org_id = require_org()
+    if not social.delete_group(group_id, org_id):
+        raise HTTPException(404, "That group does not belong to this organisation.")
+    audit("social_group_deleted", f"group #{group_id}", "")
+    return RedirectResponse("/admin/social/groups?msg=Group+deleted.+Destinations+untouched.",
+                            303)
+
+
 @router.get("/admin/social/analytics", response_class=HTMLResponse)
 def analytics_page(user=Depends(require_viewer), platform: str = "", days: int = 30,
                    msg: str = "", error: str = ""):
@@ -1230,7 +1424,7 @@ async def calendar_reschedule(request: Request, user=Depends(require_editor)):
 
 
 @router.get("/admin/social/compose", response_class=HTMLResponse)
-def compose_page(user=Depends(require_editor), msg: str = "", error: str = ""):
+def compose_page(user=Depends(require_editor), msg: str = "", error: str = "", group: int = 0):
     """One brief, many destinations, per-destination copy.
 
     THE SCREEN ENDS AT CREATION, DELIBERATELY.
@@ -1254,26 +1448,51 @@ def compose_page(user=Depends(require_editor), msg: str = "", error: str = ""):
 <p><a href="/admin/social">&larr; Back to social publishing</a></p>""",
                           "social", notify.unread_count(user["id"]))
 
-    groups: dict[str, list] = {}
+    # A group narrows the *default selection*, never the list. Every destination stays visible
+    # and tickable: a group that happened to omit one place would otherwise hide it, and an
+    # operator cannot correct a choice they cannot see.
+    chosen_group = social.group(group, org_id) if group else None
+    preselected = ({row["id"] for row in social.group_destinations(group, org_id)}
+                   if chosen_group else None)
+
+    by_platform: dict[str, list] = {}
     for row in rows:
-        groups.setdefault(row["platform"], []).append(row)
+        by_platform.setdefault(row["platform"], []).append(row)
 
     blocks = []
-    for platform in sorted(groups):
+    for platform in sorted(by_platform):
         spec = media.PLATFORM_SPECS.get(platform)
         label = spec.label if spec else platform
         limit = (f'<span class=muted>{spec.text_limit} characters</span>'
                  if spec and spec.text_limit else "")
         boxes = []
-        for row in groups[platform]:
+        for row in by_platform[platform]:
             block = _gate(row)
             state = (f'<span class="pill bad">{esc(block.split(".")[0])}</span>' if block
                      else '<span class="pill ok">ready</span>')
+            # With a group chosen, its membership decides what is ticked -- including a member
+            # the gate currently blocks, because the operator asked for that set and hiding the
+            # problem is worse than showing it ticked beside its reason. With no group, the
+            # default is every ready destination, as before.
+            ticked = (row["id"] in preselected) if preselected is not None else not block
             boxes.append(
                 f'<label class=chk><input type=checkbox name=destination value="{row["id"]}" '
-                f'{"" if block else "checked"}>{esc(row["destination_name"])} {state}</label>')
+                f'{"checked" if ticked else ""}>{esc(row["destination_name"])} {state}</label>')
         blocks.append(f'<div style="margin:8px 0"><b>{esc(label)}</b> {limit}<br>'
                       + "".join(boxes) + '</div>')
+
+    group_note = ""
+    if chosen_group:
+        group_note = (f'<div class=card><b>{esc(chosen_group["name"])}</b> is pre-selected '
+                      f'&mdash; {len(preselected)} destination(s). Every place is still listed '
+                      f'below and you can change any of them before creating the campaign.'
+                      f'<div class=muted style="margin-top:6px">A group selects; it does not '
+                      f'permit. Each destination is still gated and still reviewed.</div>'
+                      f'</div>')
+    elif social.list_groups(org_id):
+        group_note = ('<div class=muted>Publishing to the same set often? '
+                      '<a href="/admin/social/groups">Destination groups</a> tick them in one '
+                      'click.</div>')
 
     angle_opts = "".join(f'<option value="{k}">{esc(k)}</option>'
                          for k in sorted(_ANGLES))
@@ -1301,6 +1520,7 @@ destination's copy starts from this."></textarea>
     disclosure is added where it is required.</div>
 
   <div style="margin-top:14px"><b>Destinations</b></div>
+  {group_note}
   {''.join(blocks)}
 
   {media_block}

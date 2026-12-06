@@ -257,7 +257,10 @@ def publish(target: dict, dest: dict | None = None) -> dict:
     # the same gate that fires at publish.
     blocked = pre_publish_block(target, dest)
     if blocked:
-        return {"error": blocked}
+        # `blocked`, not just an error. On Reddit this is the common case rather than the edge
+        # one: an unconfirmed subreddit, a community that forbids promotion, or a minimum gap
+        # between promotional posts. None is fixed by trying again.
+        return {"error": blocked, "blocked": True}
 
     if not (target.get("title") or "").strip():
         return {"error": "Reddit requires a title and this destination has none."}
