@@ -136,4 +136,27 @@ mainSteps:
         # a deployed release. A route that exists only in a newer release is the cheapest probe.
         - echo "== modules present in the running image =="
         - docker compose exec -T growth-api sh -c 'ls /srv/app/videostudio.py /srv/app/socialui.py 2>&1 || true'
+        # A present FILE does not mean a registered ROUTE, which is a distinction that cost real
+        # time to learn: socialui.py was in the image while every /admin/social path returned
+        # FastAPI's own application/json 404. So report what the running app has actually
+        # mounted, not what is on its filesystem.
+        - echo "== main.py as the image sees it =="
+        - docker compose exec -T growth-api sh -c 'grep -c include_router /srv/app/main.py; grep -n socialui /srv/app/main.py || echo "socialui NOT referenced in main.py"'
+        # The SERVING process, not a fresh import. The check below imports app.main in a new
+        # interpreter, which proves the code on disk is right and says nothing about what uvicorn
+        # loaded at boot. Asking the live port is the only thing that distinguishes "the release
+        # is wrong" from "the running process is older than its own files".
+        # Through Caddy on the host's own port 80, with the Host header set. Caddy publishes 80,
+        # so this exercises the real serving path -- Caddy to uvicorn -- without depending on
+        # external DNS or TLS, and without needing curl inside the application image.
+        - echo "== what the LIVE serving path answers =="
+        # A block scalar, not a plain string. This line carries `Host: ` and YAML reads a
+        # colon-followed-by-space in a plain scalar as a mapping key -- SSM then rejects the whole
+        # document with "cannot unmarshal object into Go struct field RunCommand of type string".
+        - >-
+          for p in /health /admin/publishing /admin/social /admin/video
+          /admin/creative/composer; do printf '%s -> ' "$p"; curl -s -o /dev/null -w
+          '%{http_code}\n' -H "Host: growth.vyomquant.in" "http://127.0.0.1$p"; done
+        - echo "== routes the app actually mounted =="
+        - docker compose exec -T growth-api python -c "from app.main import app; p=[getattr(r,'path','') for r in app.routes]; print('mounted routes:', len(p)); [print(' ', x, x in p) for x in ('/admin/publishing','/admin/social','/admin/video','/admin/creative/composer')]"
         - docker compose ps

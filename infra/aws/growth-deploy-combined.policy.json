@@ -80,6 +80,25 @@
         "sts:GetCallerIdentity"
       ],
       "Resource": "*"
+    },
+    {
+      "Sid": "ReachTheLightsailInstanceThatActuallyServesTheDomain",
+      "Effect": "Allow",
+      "Action": [
+        "lightsail:GetInstanceAccessDetails"
+      ],
+      "Resource": "arn:aws:lightsail:ap-south-1:273709947018:Instance/*"
+    },
+    {
+      "Sid": "RegisterThatInstanceWithSSMSoItDeploysLikeTheOther",
+      "Effect": "Allow",
+      "Action": [
+        "ssm:CreateActivation",
+        "ssm:DescribeActivations",
+        "ssm:DeregisterManagedInstance",
+        "ssm:ListTagsForResource"
+      ],
+      "Resource": "*"
     }
   ]
 }
