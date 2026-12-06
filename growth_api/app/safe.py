@@ -238,6 +238,22 @@ FIRST_PARTY_SECRET_ENVS: tuple[str, ...] = (
     "X_REFRESH_TOKEN",
     "DISCORD_BOT_TOKEN",
     "DISCORD_CLIENT_SECRET",
+    # Meta: Facebook Pages, Instagram and Threads (social/meta.py). Every one of these is a
+    # bearer credential that `meta.request` sends in an Authorization header, so the plausible
+    # leak is a traceback or a debug log rather than a URL -- which is what this filter is for.
+    #
+    # `FB_APP_SECRET` is here even though it is only used by one function
+    # (facebook.exchange_for_page_token): it is half of an app credential, and the exchange call
+    # is exactly the kind of one-off an operator runs while watching the logs.
+    #
+    # FB_PAGE_ID, THREADS_USER_ID, INSTAGRAM_USER_ID and FB_APP_ID are deliberately absent, on
+    # the same reasoning as the Adobe and X client ids: they name an object or an application
+    # rather than authenticate anything, and declaring one as a secret would have
+    # `_secret_values()` scrub a Page id out of every log line that mentions it -- including the
+    # ones an operator needs in order to debug which Page a post went to.
+    "FB_APP_SECRET",
+    "THREADS_ACCESS_TOKEN",
+    "INSTAGRAM_ACCESS_TOKEN",
     # Not secrets. Declared anyway because _secret_values() skips any value shorter than
     # _MIN_REDACTABLE = 6, and their real values ("INR", "20") are three and two characters, so
     # neither is redactable at its real value. Membership only bites if a deployment sets

@@ -132,9 +132,13 @@ PLATFORM_SPECS: dict[str, PlatformSpec] = {
         key="instagram", label="Instagram", accepts=("video", "image"),
         text_limit=2200,  # caption
         native_draft=False,
-        api_note=("Content Publishing API needs a Business or Creator account linked to a "
-                  "Facebook Page and a reviewed Meta app. It has no draft endpoint, so a "
-                  "pre-publication item is an internal Growth OS draft."),
+        api_note=("Content Publishing API needs an Instagram professional (Business or Creator) "
+                  "account. A linked Facebook Page is no longer required -- Instagram API with "
+                  "Unified Login authenticates against Instagram directly -- and App Review is "
+                  "needed only to publish for accounts other than your own, which a tester role "
+                  "covers. Media is fetched by Meta from a public URL rather than uploaded, and "
+                  "a caption belongs to a media object, so there is no text-only post. No draft "
+                  "endpoint, so a pre-publication item is an internal Growth OS draft."),
         renditions={
             "video": (
                 # Reels are a different product from a feed video, not a resize of one, which is
@@ -150,6 +154,44 @@ PLATFORM_SPECS: dict[str, PlatformSpec] = {
                 Rendition("primary", size=_SQUARE_1080, aspects=((1, 1), (4, 5), (191, 100)),
                           max_bytes=8 * 1024 * 1024, container="jpg",
                           note="Feed image. 1:1, 4:5 or 1.91:1."),
+            ),
+        }),
+    "facebook": PlatformSpec(
+        key="facebook", label="Facebook Page", accepts=("image",),
+        text_limit=63206,  # message
+        native_draft=False,
+        api_note=("Pages API. A text post is one call and publishes immediately; an image is "
+                  "fetched by Meta from a public URL rather than uploaded. Video needs Meta's "
+                  "resumable upload session, which is not implemented, so a video target is "
+                  "refused by name rather than failing obscurely. Needs a Page access token "
+                  "derived from a long-lived user token -- an Explorer token lasts about an "
+                  "hour."),
+        renditions={
+            "image": (
+                Rendition("primary", max_bytes=8 * 1024 * 1024, container="jpg",
+                          note="Page photo post."),
+            ),
+        }),
+    "threads": PlatformSpec(
+        key="threads", label="Threads", accepts=("video", "image"),
+        # 500 is Threads' own ceiling. `llm.PLATFORM_SPECS` asks Grok for under 450, which is a
+        # drafting target with headroom rather than a second opinion about the limit.
+        text_limit=500,
+        native_draft=False,
+        api_note=("Own host (graph.threads.net) on its own v1.0 track, not the Graph version. "
+                  "Publishes in two calls -- create a container, then publish it -- and text "
+                  "alone is a valid post. Media is fetched by Meta from a public URL. App Review "
+                  "is needed only to post for accounts other than your own; a tester role covers "
+                  "your own. 250 API-published posts per rolling 24 hours per profile."),
+        renditions={
+            "video": (
+                Rendition("primary", size=_VERTICAL_1080, aspects=((9, 16), (1, 1)),
+                          max_seconds=300, max_bytes=1024 * 1024 * 1024, trim_allowed=False,
+                          note="Threads video."),
+            ),
+            "image": (
+                Rendition("primary", max_bytes=8 * 1024 * 1024, container="jpg",
+                          note="Threads image."),
             ),
         }),
     "x": PlatformSpec(

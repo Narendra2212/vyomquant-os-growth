@@ -181,9 +181,10 @@ def register() -> list[str]:
     than by a comment.
     """
     from .. import publishing
-    from . import discord, reddit, telegram, x
+    from . import discord, facebook, instagram, reddit, telegram, threads, x
 
-    for provider in (discord.PROVIDER, reddit.PROVIDER, telegram.PROVIDER, x.PROVIDER):
+    for provider in (discord.PROVIDER, facebook.PROVIDER, instagram.PROVIDER, reddit.PROVIDER,
+                     telegram.PROVIDER, threads.PROVIDER, x.PROVIDER):
         PROVIDERS[provider.key] = provider
         ready = provider.readiness() if provider.readiness else Readiness(ok=True, detail="")
         if ready.ok:
@@ -499,7 +500,13 @@ def needs_promotional_clearance(platform: str) -> bool:
 #: it belongs here, but posting identical text from several accounts is the coordinated-duplicate
 #: behaviour X's platform-manipulation policy names specifically. Owning the accounts is what
 #: makes it a violation rather than what excuses it.
-OWNED_CHANNEL_PLATFORMS: frozenset[str] = frozenset({"discord", "telegram"})
+#:
+#: Facebook Pages, Instagram accounts and Threads profiles are the organisation's own surfaces,
+#: the same as a Discord channel: announcing one thing on your Page and your Instagram is
+#: ordinary publishing. They are listed for that reason and not because Meta is lenient -- the
+#: `same_place` half of `duplicate_block` still refuses a repeat to any one of them.
+OWNED_CHANNEL_PLATFORMS: frozenset[str] = frozenset({
+    "discord", "telegram", "facebook", "instagram", "threads"})
 
 
 def restricts_cross_posting(platform: str) -> bool:
