@@ -80,6 +80,9 @@ services:
       # Claim only the kinds the web host must not run. `all` makes this a general worker,
       # which is what a single-host deployment would want if it ran this at all.
       WORKER_KINDS: heavy
+      # The web host's database, over the private peering. DB_HOST is the database host's
+      # private address (172.26.10.52 for vq-growth-2gb); see "DATABASE CONNECTIVITY" above.
+      GROWTH_DB_URL: postgresql://growth:${POSTGRES_PASSWORD}@${DB_HOST:-postgres}:5432/growth
       WORKER_TICK_LIMIT: ${WORKER_TICK_LIMIT:-4}
       # S3 rather than local storage, and this is close to a requirement rather than a
       # preference: with MEDIA_BACKEND=local the worker writes renders to its own disk, where

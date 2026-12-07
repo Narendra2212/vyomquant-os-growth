@@ -18,6 +18,12 @@ services:
       POSTGRES_USER: growth
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
       POSTGRES_DB: growth
+    # Published for the media worker, which runs on a second host (docker-compose.worker.yml)
+    # and reaches this database over the Lightsail <-> default-VPC peering. The bind address is
+    # the host's PRIVATE address, set as PG_BIND_ADDR in .env; the Lightsail firewall admits
+    # 5432 only from the peered VPC's range. Unset, it binds to loopback, which reaches nothing
+    # new. Never 0.0.0.0: this database holds payout details and session tokens.
+    ports: ["${PG_BIND_ADDR:-127.0.0.1}:5432:5432"]
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
