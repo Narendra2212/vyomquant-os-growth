@@ -75,3 +75,7 @@ google-auth>=2.34
 # Pinned to a major range. The transcribe() signature has changed across majors, and the one
 # keyword this code depends on -- vad_filter -- is the kind of thing that moves.
 faster-whisper>=1.0,<2
+
+# Autopilot carousel slides (app/carousel.py) are drawn with Pillow on the worker, beside the
+# DejaVu fonts the worker image already installs for FFmpeg's drawtext.
+pillow>=10

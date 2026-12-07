@@ -260,6 +260,10 @@ FIRST_PARTY_SECRET_ENVS: tuple[str, ...] = (
     "BLUESKY_APP_PASSWORD",
     "MASTODON_ACCESS_TOKEN",
     "LINKEDIN_ACCESS_TOKEN",
+    # YouTube uploads (social/youtube.py). The client id names an application and is absent for
+    # the reason FB_APP_ID is.
+    "YOUTUBE_CLIENT_SECRET",
+    "YOUTUBE_REFRESH_TOKEN",
     # Not secrets. Declared anyway because _secret_values() skips any value shorter than
     # _MIN_REDACTABLE = 6, and their real values ("INR", "20") are three and two characters, so
     # neither is redactable at its real value. Membership only bites if a deployment sets

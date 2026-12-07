@@ -402,7 +402,31 @@ testing only that profile is how the mistake was made. Deploy runs through
   `AUTOPILOT_ENABLED=true`; bounded by `AUTOPILOT_MAX_PER_TICK`; each slot is claimed with a
   guarded UPDATE so it cannot fire twice. `/admin/autopilot` manages plans and shows run history,
   including failures and the destinations that were skipped and why.
-- [ ] **10.4 Not built.** YouTube (resumable video upload and an API audit for public uploads),
-  TikTok (Content Posting API requires app audit before posts are public), Pinterest (requires
-  trial/standard API access approval) and WhatsApp channels have no public self-serve posting
-  route that does not need platform approval. They are left out rather than stubbed.
+- [x] **10.4 Superseded by Stage 11.**
+
+## Stage 11 — Every format, every requested platform
+
+- [x] **11.1 YouTube uploads.** `done, unverified against the live platform`. `social/youtube.py`:
+  OAuth refresh-token exchange, resumable chunked upload streamed from disk (308 handled as Resume
+  Incomplete, not followed as a redirect), Shorts via `options.short`, synthetic-media disclosure,
+  optional custom thumbnail, channel-mismatch refusal in `verify`, view/like/comment metrics.
+  An unaudited Google Cloud project can only upload private videos; readiness says so.
+- [x] **11.2 Instagram carousels.** An item with 2–10 assets publishes as child containers plus a
+  CAROUSEL parent, in album order. Single image and Reels are unchanged.
+- [x] **11.3 X Communities.** A destination of type `group` whose identifier is a community id (or
+  URL) posts into that community; X is now a many-destination platform.
+- [x] **11.4 WhatsApp Channels and TradingView Ideas.** Neither has a publishing API, and browser
+  automation breaches both platforms' terms, so they are manual-pack providers: content is
+  generated and approved like any other, never scheduled, and listed on
+  `/admin/social/manual-queue` with a copy-and-paste pack per post.
+- [x] **11.5 Carousel rendering.** `carousel.py`: model-written slides drawn to 1080x1350 branded
+  PNGs with Pillow on the worker, stored as media assets; the last slide carries the ASCI
+  disclaimer.
+- [x] **11.6 Autopilot formats.** Migration 033. `text` (as before), `carousel` (render job, then
+  one item with the slides attached in order and per-platform captions) and `video` (starts a
+  `video.py` pipeline run -- script, edge-tts voiceover, b-roll, FFmpeg render, SEO; when it
+  reaches review the sweep files the long cut for YouTube and the vertical short for Shorts,
+  Reels, Threads, X, Telegram, Discord and the rest, using the SEO package as YouTube metadata).
+  Manual destinations are approved but never scheduled.
+- [ ] **11.7 Not built.** TikTok (Content Posting API requires an app audit before posts are
+  public) and Pinterest. LinkedIn image/video upload is still refused rather than dropped.

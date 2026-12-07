@@ -52,7 +52,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 
 from . import auth, crypto, media, notify, publishing, social
-from .social import oauth, reddit
+from .social import manual, oauth, reddit
 from .auth import audit
 from .common import require_admin, require_editor, require_viewer
 from .db import one, q
@@ -67,7 +67,8 @@ router = APIRouter(tags=["social"])
 #: validator read those limits, and a destination for a platform that has none would be a
 #: destination nothing could validate.
 MANAGED: tuple[str, ...] = ("discord", "telegram", "reddit", "x", "facebook", "instagram",
-                            "threads", "bluesky", "mastodon", "linkedin", "devto")
+                            "threads", "bluesky", "mastodon", "linkedin", "devto", "youtube",
+                            "whatsapp", "tradingview")
 
 DESTINATION_TYPES = ("channel", "group", "subreddit", "profile", "webhook", "thread")
 
@@ -85,9 +86,20 @@ PLACE_HINT = {
     "reddit": ("Subreddit",
                "The name without r/, for example vyomquant. Read the community's rules and record "
                "them below before publishing anything promotional."),
-    "x": ("Account handle",
-          "The handle this account posts as. X publishes as itself, so there is one destination "
-          "per account rather than many."),
+    "x": ("Account handle or community id",
+          "Type 'profile' with the handle to post to the account's timeline. For an X Community, "
+          "choose type 'group' and paste the community id from x.com/i/communities/<id> -- one "
+          "account can post to its timeline and several communities as separate destinations."),
+    "youtube": ("Channel id",
+                "The channel id (starts with UC). Store the OAuth refresh token (youtube.upload "
+                "scope) in the secret field; YOUTUBE_CLIENT_ID and YOUTUBE_CLIENT_SECRET must be "
+                "set. Long videos and Shorts both publish here."),
+    "whatsapp": ("Channel link",
+                 "The channel's https://whatsapp.com/channel/... link. Posted by hand: WhatsApp "
+                 "Channels have no publishing API. Use route 'manual export'."),
+    "tradingview": ("Profile",
+                    "Your TradingView username. Posted by hand: TradingView has no API for "
+                    "publishing Ideas. Use route 'manual export'."),
     "facebook": ("Page id",
                  "The numeric Facebook Page id. Store the long-lived Page token in the secret "
                  "field below -- an Explorer token lasts about an hour."),
@@ -138,7 +150,8 @@ HEALTH_PILL = {
 #:
 #: An explicit mapping rather than a dynamic import by platform name: an import built from a
 #: database column is an import an attacker gets to choose.
-MANUAL_PACKS = {"reddit": reddit.manual_pack}
+MANUAL_PACKS = {"reddit": reddit.manual_pack, "whatsapp": manual.whatsapp_pack,
+                "tradingview": manual.tradingview_pack}
 
 
 def _flash(msg: str, error: str) -> str:
@@ -2052,3 +2065,35 @@ async def destinations_rules(destination_id: int, request: Request,
           f"promotional={bool(form.get('promotional_allowed'))} gap={hours}h "
           f"confirmed={bool(form.get('confirm_posting'))}")
     return RedirectResponse(f"/admin/social/destinations?msg=Rules+saved.{note}", 303)
+
+
+@router.get("/admin/social/manual-queue", response_class=HTMLResponse)
+def manual_queue(user=Depends(require_viewer)):
+    """Approved destinations that a person has to post: WhatsApp, TradingView, Reddit in manual
+    mode. Each row links to its copy-and-paste pack. Without this page the packs existed but were
+    reachable only by typing a URL."""
+    org_id = require_org()
+    social.register()
+    manual_platforms = [p for p in MANUAL_PACKS
+                        if p not in publishing.CONNECTORS]
+    rows = q("""SELECT t.id, t.item_id, t.platform, t.title, t.status, t.updated_at,
+                       d.destination_name
+                  FROM social_platform_targets t
+                  LEFT JOIN social_destinations d ON d.id = t.destination_id
+                 WHERE t.org_id = %s AND t.platform = ANY(%s)
+                   AND t.status IN ('approved', 'scheduled', 'failed')
+                 ORDER BY t.updated_at DESC LIMIT 100""", (org_id, manual_platforms))
+    body = "".join(
+        f'<tr><td>{esc(media_label(r["platform"]))}</td>'
+        f'<td>{esc(r["destination_name"] or "—")}</td><td>{esc((r["title"] or "")[:90])}</td>'
+        f'<td>{r["updated_at"]:%Y-%m-%d %H:%M}</td>'
+        f'<td><a class=btn href="/admin/social/export/{r["id"]}">Open pack</a> '
+        f'<a href="/admin/publishing/{r["item_id"]}">item</a></td></tr>' for r in rows)
+    return admin_page("Manual posting queue", f"""<h1>Manual posting queue</h1>
+<p class=muted>Approved content for platforms with no automated route
+({esc(', '.join(media_label(p) for p in manual_platforms) or 'none right now')}). Open a pack,
+post it, then record the post URL on the item.</p>
+<table><tr><th>Platform</th><th>Destination</th><th>Title</th><th>Updated</th><th></th></tr>
+{body or '<tr><td colspan=5 class=muted>Nothing waiting.</td></tr>'}</table>
+<p><a href="/admin/social">&larr; Back to social publishing</a></p>""",
+                      "social", notify.unread_count(user["id"]))

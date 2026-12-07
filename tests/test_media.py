@@ -154,7 +154,7 @@ class TestPlannerBasics:
         plans = decisions(asset(kind="image", duration=None, width=1080, height=1080))
         planned = {p.platform for p in plans if p.status == "planned"}
         assert planned == {"instagram", "x", "reddit", "telegram", "discord", "facebook",
-                           "threads", "bluesky", "mastodon"}
+                           "threads", "bluesky", "mastodon", "whatsapp", "tradingview"}
 
 
 class TestDurationCaps:

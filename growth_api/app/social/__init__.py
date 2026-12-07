@@ -181,12 +181,13 @@ def register() -> list[str]:
     than by a comment.
     """
     from .. import publishing
-    from . import (bluesky, devto, discord, facebook, instagram, linkedin, mastodon, reddit,
-                   telegram, threads, x)
+    from . import (bluesky, devto, discord, facebook, instagram, linkedin, manual, mastodon,
+                   reddit, telegram, threads, x, youtube)
 
     for provider in (bluesky.PROVIDER, devto.PROVIDER, discord.PROVIDER, facebook.PROVIDER,
                      instagram.PROVIDER, linkedin.PROVIDER, mastodon.PROVIDER, reddit.PROVIDER,
-                     telegram.PROVIDER, threads.PROVIDER, x.PROVIDER):
+                     telegram.PROVIDER, threads.PROVIDER, x.PROVIDER, youtube.PROVIDER,
+                     manual.WHATSAPP, manual.TRADINGVIEW):
         PROVIDERS[provider.key] = provider
         ready = provider.readiness() if provider.readiness else Readiness(ok=True, detail="")
         if ready.ok:

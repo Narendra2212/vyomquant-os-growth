@@ -412,9 +412,35 @@ def _account_of(target: dict, dest: dict | None) -> dict:
     """The account row this target posts from, for the community id if one is recorded."""
     from ..db import one
     account_id = target.get("account_id") or (dest or {}).get("social_account_id")
-    if not account_id:
-        return {}
-    return one("SELECT * FROM social_accounts WHERE id = %s", (account_id,)) or {}
+    account = (one("SELECT * FROM social_accounts WHERE id = %s", (account_id,)) or {}
+               if account_id else {})
+    community = community_of(dest)
+    if community:
+        # A destination that *is* a community wins over the account-wide and env defaults: the
+        # operator chose this place, and one X account posts to its timeline and to several
+        # communities as separate destinations.
+        account = {**account, "community_id": community}
+    return account
+
+
+def community_of(dest: dict | None) -> str:
+    """The X Community id this destination posts into, or "" for the account's own timeline.
+
+    A destination is a community when its type is `group` (or `community` in its metadata), and
+    its identifier is the numeric community id from the community's URL
+    (x.com/i/communities/<id>). The id is checked to be numeric, because X answers a malformed
+    community id by rejecting the whole post.
+    """
+    if not dest:
+        return ""
+    meta_id = str((dest.get("metadata") or {}).get("community_id") or "").strip()
+    if meta_id.isdigit():
+        return meta_id
+    if dest.get("destination_type") == "group":
+        ident = str(dest.get("external_destination_id") or "").strip().rstrip("/")
+        ident = ident.rsplit("/", 1)[-1]
+        return ident if ident.isdigit() else ""
+    return ""
 
 
 # ---------------------------------------------------------------------------------------------
@@ -541,7 +567,7 @@ def _send(text: str, *, reply_to: str | None, token: str, timeout: int, account:
     if media_ids:
         payload["media"] = {"media_ids": [str(m) for m in media_ids]}
 
-    community_id = connectors._env("X_COMMUNITY_ID") or next(
+    community_id = str(account.get("community_id") or "") or connectors._env("X_COMMUNITY_ID") or next(
         (s.removeprefix("community:") for s in (account.get("scopes") or [])
          if str(s).startswith("community:")), "")
     # Only the head post carries the community: a reply inherits its parent's placement, and
@@ -619,5 +645,7 @@ PROVIDER = Provider(
     modes=("api",),
     # One account publishes as itself. There is nowhere else for an X post to go, so a second
     # destination on one account would be two names for one place.
-    many_destinations=False,
+    # True since X Communities became destinations: one account posts to its own timeline and
+    # to each community it belongs to, each a separate place with its own rules.
+    many_destinations=True,
 )

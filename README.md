@@ -265,15 +265,22 @@ containers return under `restart: unless-stopped`, and `/health` answers. A real
 been taken and uploaded end to end, not simulated.
 ## Social publishing and content autopilot
 
-Approved content is published natively to **X, Reddit, Telegram, Discord, Facebook, Instagram,
-Threads, Bluesky, Mastodon, LinkedIn and Dev.to** (`growth_api/app/social/`). Each platform is off
-until its `<PLATFORM>_ENABLED` switch is `true` and a credential is stored encrypted against a
-destination at `/admin/social` (needs `SOCIAL_SECRET_KEY`). Every post still passes the compliance
-and approval gate in `publishing.py`.
+**Automated publishing** (`growth_api/app/social/`): YouTube (long videos and Shorts), Instagram
+(images, carousels, Reels), Facebook, Threads, X (timeline and Communities), Reddit (subreddits;
+API mode needs Reddit's commercial approval, otherwise manual), Telegram, Discord, LinkedIn,
+Bluesky, Mastodon and Dev.to. Each platform is off until its `<PLATFORM>_ENABLED` switch is
+`true` and a credential is stored encrypted against a destination at `/admin/social` (needs
+`SOCIAL_SECRET_KEY`). Every post passes the compliance and approval gate in `publishing.py`.
 
-**Autopilot** (`/admin/autopilot`, `AUTOPILOT_ENABLED=true`) generates AI drafts for chosen
-destinations on a weekly cadence and files them in the approval queue. Only an organisation
-owner can mark a plan *auto-approve*, which approves through the same gate and schedules the post
-at the plan's hour. Deployment-wide variables are listed in `.env.example`; set them with
-`scripts/aws_set_secrets.sh`. YouTube, TikTok and Pinterest are not implemented: each needs a
-platform audit or approval before API posts are public.
+**Manual platforms**: WhatsApp Channels and TradingView Ideas have no publishing API, so content is
+generated and approved here and posted by a person from `/admin/social/manual-queue`.
+
+**Autopilot** (`/admin/autopilot`, `AUTOPILOT_ENABLED=true`) generates content on a weekly cadence
+in three formats: *text* (a native post per platform), *carousel* (AI slide copy rendered to
+branded images) and *video* (script → edge-tts voiceover → b-roll → FFmpeg render → SEO; the long
+cut goes to YouTube and the vertical short to Shorts, Reels, Threads, X, Telegram and Discord).
+Drafts land in the approval queue; only the organisation owner can mark a plan auto-approve, which
+still approves through the gate and then schedules. Carousel and video plans need the worker
+(`docker-compose.worker.yml`). Variables are listed in `.env.example`; set them with
+`scripts/aws_set_secrets.sh`. TikTok and Pinterest are not implemented: both need a platform audit
+or approval before API posts are public.

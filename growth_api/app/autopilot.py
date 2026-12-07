@@ -115,25 +115,12 @@ def pick_topic(plan: dict, index: int) -> str:
 # the sweep (producer) and the handler (worker)
 # ---------------------------------------------------------------------------------------------
 
-def sweep() -> int:
-    """Queue a firing for every enabled plan that is due. Cheap, bounded, idempotent."""
-    if not enabled():
-        return 0
-    due = q("""SELECT id, org_id, run_count FROM autopilot_plans
-                WHERE enabled AND next_due_at <= now()
-                ORDER BY next_due_at LIMIT %s""", (_max_per_tick(),))
-    for plan in due:
-        jobs.enqueue("autopilot_generate", {"plan_id": plan["id"]}, org_id=plan["org_id"],
-                     idempotency_key=f"autopilot:{plan['id']}:{plan['run_count']}",
-                     max_attempts=2)
-    return len(due)
-
-
 def _record(plan: dict, status: str, detail: str, *, topic: str = "", angle: str = "",
-            item_id: int | None = None) -> None:
-    q("""INSERT INTO autopilot_runs (org_id, plan_id, item_id, topic, angle, status, detail)
-         VALUES (%s,%s,%s,%s,%s,%s,%s)""",
-      (plan["org_id"], plan["id"], item_id, topic[:300], angle, status, detail[:1000]))
+            item_id: int | None = None) -> dict:
+    return one("""INSERT INTO autopilot_runs (org_id, plan_id, item_id, topic, angle, status,
+                                             detail)
+                  VALUES (%s,%s,%s,%s,%s,%s,%s) RETURNING *""",
+               (plan["org_id"], plan["id"], item_id, topic[:300], angle, status, detail[:1000]))
 
 
 def _owner_of(plan: dict) -> dict | None:
@@ -159,20 +146,99 @@ def _destination_options(platform: str) -> dict:
     return {}
 
 
-def run_plan(plan_id: int) -> dict:
-    """One firing. Returns a summary dict; never raises for an expected refusal."""
-    if not enabled():
-        return {"skipped": "AUTOPILOT_ENABLED is false"}
-    social.register()
-    # The claim. Guarded by `next_due_at <= now()` so two workers, two ticks or a retry cannot
-    # fire the same slot twice: only one UPDATE changes the row. The next slot is computed in SQL
-    # from the plan's own cadence in the same statement.
-    plan = one("""UPDATE autopilot_plans
+#: What each format needs a destination to accept. `None` means text, which every platform takes
+#: except the ones in NEEDS_MEDIA.
+FORMAT_KIND = {"text": None, "carousel": "image", "video": "video"}
+
+#: Platforms that are posted by a person from a manual pack (no API exists). They are drafted and
+#: approved like any other, but never scheduled: a schedule would only produce a failed publish.
+MANUAL_PLATFORMS = frozenset({"whatsapp", "tradingview"})
+
+
+def accepts(platform: str, fmt: str) -> tuple[bool, str]:
+    """Whether a destination on `platform` can take this plan format, and why not."""
+    spec = media.PLATFORM_SPECS.get(platform)
+    if spec is None:
+        return False, f"no limits recorded for {platform}"
+    kind = FORMAT_KIND.get(fmt)
+    if kind is None:
+        if platform in NEEDS_MEDIA:
+            return False, f"{NEEDS_MEDIA[platform]} -- use a carousel or video plan"
+        return True, ""
+    if platform in MANUAL_PLATFORMS:
+        # A manual pack carries the text and names the file to attach by hand.
+        return True, ""
+    if kind not in spec.accepts:
+        return False, f"{spec.label} does not take {kind} posts through its API"
+    return True, ""
+
+
+def _usable_destinations(plan: dict) -> tuple[list[dict], list[str]]:
+    chosen, skipped = [], []
+    for dest_id in plan["destination_ids"] or []:
+        dest = social.destination(int(dest_id), plan["org_id"])
+        if dest is None:
+            skipped.append(f"destination #{dest_id} no longer exists")
+            continue
+        ok, why = accepts(dest["platform"], plan.get("format") or "text")
+        if not ok:
+            skipped.append(f"{dest['destination_name']}: {why}")
+        elif dest["status"] not in social.PUBLISHABLE_STATUS:
+            skipped.append(f"{dest['destination_name']} is {dest['status']}, not active")
+        else:
+            chosen.append(dest)
+    return chosen, skipped
+
+
+def _draft_all(topic: str, angle: str, dests: list[dict], *, context: str = "",
+               fixed: dict | None = None) -> tuple[list[dict], list[str]]:
+    """One draft per platform, fanned out to every destination on it.
+
+    `fixed` maps a platform to a ready (title, body, options) triple that needs no model call --
+    the YouTube SEO package, the carousel caption -- so the copy the pipeline already paid for is
+    used rather than generated twice.
+    """
+    fixed = fixed or {}
+    platforms = [p for p in dict.fromkeys(d["platform"] for d in dests) if p not in fixed]
+    drafts: dict = {}
+    if platforms:
+        with ThreadPoolExecutor(max_workers=min(6, len(platforms))) as pool:
+            drafts = {p: (d, err) for p, d, err in pool.map(
+                lambda p: _generate(topic + context, angle, p), platforms)}
+    entries, failed = [], []
+    for dest in dests:
+        platform = dest["platform"]
+        if platform in fixed:
+            title, body, options = fixed[platform]
+        else:
+            d, err = drafts[platform]
+            if d is None:
+                failed.append(f"{dest['destination_name']}: {err}")
+                continue
+            title, body, options = (d.get("title") or topic), d["body"].strip(), {}
+        entries.append({"destination_id": dest["id"], "platform": platform,
+                        "title": str(title)[:300], "body": body,
+                        "options": {**_destination_options(platform), **options}})
+    return entries, failed
+
+
+def _claim(plan_id: int) -> dict | None:
+    """Claim one firing. Guarded by `next_due_at <= now()` so two workers, two ticks or a retry
+    cannot fire the same slot twice: only one UPDATE changes the row."""
+    return one("""UPDATE autopilot_plans
                      SET last_run_at = now(), run_count = run_count + 1,
                          next_due_at = now() + (168.0 / posts_per_week) * interval '1 hour',
                          updated_at = now()
                    WHERE id = %s AND enabled AND next_due_at <= now() RETURNING *""",
                (plan_id,))
+
+
+def run_plan(plan_id: int) -> dict:
+    """One firing. Returns a summary dict; never raises for an expected refusal."""
+    if not enabled():
+        return {"skipped": "AUTOPILOT_ENABLED is false"}
+    social.register()
+    plan = _claim(plan_id)
     if plan is None:
         return {"skipped": "plan is disabled, gone, or already fired for this slot"}
     index = plan["run_count"] - 1
@@ -191,67 +257,62 @@ def run_plan(plan_id: int) -> dict:
         _record(plan, "failed", f"Could not choose a topic: {exc}", angle=angle)
         return {"failed": "topic"}
 
-    chosen, skipped = [], []
-    for dest_id in plan["destination_ids"] or []:
-        dest = social.destination(int(dest_id), plan["org_id"])
-        if dest is None:
-            skipped.append(f"destination #{dest_id} no longer exists")
-        elif dest["platform"] in NEEDS_MEDIA:
-            skipped.append(f"{dest['destination_name']}: {NEEDS_MEDIA[dest['platform']]}")
-        elif dest["platform"] not in media.PLATFORM_SPECS:
-            skipped.append(f"{dest['destination_name']}: no limits recorded for "
-                           f"{dest['platform']}")
-        elif dest["status"] not in social.PUBLISHABLE_STATUS:
-            skipped.append(f"{dest['destination_name']} is {dest['status']}, not active")
-        else:
-            chosen.append(dest)
+    chosen, skipped = _usable_destinations(plan)
     if not chosen:
         _record(plan, "skipped", "No usable destination. " + "; ".join(skipped), topic=topic,
                 angle=angle)
         return {"skipped": "no usable destination", "reasons": skipped}
 
-    platforms = list(dict.fromkeys(d["platform"] for d in chosen))
-    with ThreadPoolExecutor(max_workers=min(6, len(platforms))) as pool:
-        drafts = {p: (d, err) for p, d, err in
-                  pool.map(lambda p: _generate(topic, angle, p), platforms)}
+    fmt = plan.get("format") or "text"
+    if fmt == "video":
+        return _start_video(plan, user, topic, angle, skipped)
+    if fmt == "carousel":
+        run = _record(plan, "rendering", "Rendering carousel slides on the worker.",
+                      topic=topic, angle=angle)
+        jobs.enqueue("autopilot_carousel", {"run_id": run["id"]}, org_id=plan["org_id"],
+                     idempotency_key=f"autopilot:carousel:{run['id']}", max_attempts=3)
+        return {"status": "rendering", "run_id": run["id"]}
 
-    entries, failed = [], []
-    for dest in chosen:
-        d, err = drafts[dest["platform"]]
-        if d is None:
-            failed.append(f"{dest['destination_name']}: {err}")
-            continue
-        entries.append({"destination_id": dest["id"], "platform": dest["platform"],
-                        "title": (d.get("title") or topic)[:300], "body": d["body"].strip(),
-                        "options": _destination_options(dest["platform"])})
+    entries, failed = _draft_all(topic, angle, chosen)
     if not entries:
         _retry_soon(plan_id)
         _record(plan, "failed", "No draft could be generated. " + "; ".join(failed),
                 topic=topic, angle=angle)
         return {"failed": "no drafts", "reasons": failed}
+    item, status, detail = _file(plan, user, topic, angle, entries, skipped + failed)
+    _record(plan, status, detail, topic=topic, angle=angle, item_id=item["id"])
+    return {"item_id": item["id"], "status": status, "destinations": len(entries),
+            "not_drafted": skipped + failed}
 
+
+def _file(plan: dict, user: dict, topic: str, angle: str, entries: list[dict],
+          not_drafted: list[str], *, asset_ids: list[int] | None = None, label: str = "",
+          extra_note: str = "") -> tuple[dict, str, str]:
+    """Create the item through the gate, attach media, optionally release. Returns
+    (item, status, detail)."""
     note = (f"Autopilot plan #{plan['id']} '{plan['name']}', angle '{angle}'. AI-generated and "
-            f"unedited -- read it before approving."
-            + (f" Not drafted: {'; '.join(skipped + failed)}." if skipped or failed else ""))
+            f"unedited -- read it before approving. {extra_note}"
+            + (f" Not drafted: {'; '.join(not_drafted)}." if not_drafted else ""))
     prior = auth.CURRENT_USER.get()
     auth.CURRENT_USER.set(user)
     try:
         item = publishing.create_item(org_id=plan["org_id"], creator=user,
-                                      title=f"[Autopilot] {topic}"[:300],
+                                      title=f"[Autopilot{label}] {topic}"[:300],
                                       body=entries[0]["body"], platforms=[],
-                                      destinations=entries, note=note)
+                                      asset_id=(asset_ids or [None])[0],
+                                      destinations=entries, note=note.strip())
+        if asset_ids and len(asset_ids) > 1:
+            social.set_assets(item["id"], plan["org_id"], asset_ids)
         status, detail = "drafted", f"{len(entries)} destination(s) filed for review."
         if plan["auto_approve"]:
             status, detail = _auto_release(plan, user, item, detail)
-        _record(plan, status, detail, topic=topic, angle=angle, item_id=item["id"])
         if status == "drafted":
             _tell_reviewers(plan, item, topic)
     finally:
         auth.CURRENT_USER.set(prior)
     audit("autopilot_fired", f"plan #{plan['id']}", f"item #{item['id']}: {topic[:100]}",
           user=user)
-    return {"item_id": item["id"], "status": status, "destinations": len(entries),
-            "not_drafted": skipped + failed}
+    return item, status, detail
 
 
 def _retry_soon(plan_id: int) -> None:
@@ -265,7 +326,9 @@ def _auto_release(plan: dict, user: dict, item: dict, detail: str) -> tuple[str,
     """Approve and schedule, if the plan is allowed to and the gate agrees.
 
     Anything short of a clean approval leaves the item awaiting a human, with the reason in the
-    run's detail -- an auto-approval that fails is a normal outcome, not an error.
+    run's detail -- an auto-approval that fails is a normal outcome, not an error. Manual-pack
+    destinations (WhatsApp, TradingView) are approved but never scheduled: their last step is a
+    person, and the reviewers are told the pack is ready.
     """
     if user["role"] != "owner":
         return "drafted", (detail + " Auto-approve is set but the plan's creator is no longer "
@@ -276,11 +339,19 @@ def _auto_release(plan: dict, user: dict, item: dict, detail: str) -> tuple[str,
     if not result["approved"]:
         why = "; ".join(f"{r['platform']}: {r['reason']}" for r in result["refused"])
         return "drafted", f"{detail} Not auto-approved: {why or 'no destination was approvable'}"
+    manual = [t for t in publishing.targets_of(item["id"])
+              if t["platform"] in MANUAL_PLATFORMS and t["status"] == "approved"]
+    if manual:
+        _tell_reviewers(plan, item, f"manual post ready ({', '.join(t['platform'] for t in manual)})")
     if result["auto_published"]:
         return "approved", (f"{detail} Approved; organisation auto-publish queued "
                             f"{len(result['auto_published'])} destination(s).")
+    automatic = [t["id"] for t in publishing.targets_of(item["id"])
+                 if t["status"] == "approved" and t["platform"] not in MANUAL_PLATFORMS]
+    if not automatic:
+        return "approved", f"{detail} Approved; every destination is posted by hand."
     when = next_slot(plan["post_hour_utc"])
-    scheduled = publishing.schedule(item["id"], user, when=when)
+    scheduled = publishing.schedule(item["id"], user, when=when, target_ids=automatic)
     return "scheduled", (f"{detail} Approved and scheduled for {when:%Y-%m-%d %H:%M} UTC on "
                          f"{', '.join(scheduled['scheduled'])}.")
 
@@ -289,8 +360,8 @@ def _tell_reviewers(plan: dict, item: dict, topic: str) -> None:
     try:
         audience = publishing._reviewer_ids(plan["org_id"])
         notify.notify(sorted(audience), category="content", kind="autopilot_draft",
-                      title=f"Autopilot drafted: {topic[:70]}",
-                      body=f"Plan '{plan['name']}' filed an item for review.",
+                      title=f"Autopilot: {topic[:70]}",
+                      body=f"Plan '{plan['name']}' filed item #{item['id']}.",
                       link=f"/admin/publishing/{item['id']}", entity_type="social_content_item",
                       entity_id=item["id"], org_id=plan["org_id"])
     except Exception:  # noqa: BLE001 -- a missed notification must not undo a filed draft
@@ -303,6 +374,218 @@ def autopilot_generate_job(job: dict) -> dict:
     if not plan_id:
         return {"skipped": "no plan_id in the payload"}
     return run_plan(plan_id)
+
+
+# ---------------------------------------------------------------------------------------------
+# carousel format
+# ---------------------------------------------------------------------------------------------
+
+def carousel_copy(topic: str, angle: str) -> dict:
+    """Slide copy and a caption from the model. Shape: {slides:[{heading,text}], caption}."""
+    out = llm.complete_json(
+        f"Write a 6-slide educational Instagram/LinkedIn carousel for VyomQuant about: {topic}\n"
+        f"Angle: {llm.ANGLES.get(angle, '')}\n"
+        "Slide 1 is a hook (heading only, max 9 words). Slides 2-5 each teach one point: heading "
+        "max 7 words, text max 35 words. Slide 6 is a takeaway plus a soft call to try "
+        "VyomQuant's free backtester. No profit, return or win-rate claims; no guarantees.\n"
+        "JSON keys: slides (list of objects with heading and text), caption (under 1500 "
+        "characters, ends with 5 relevant hashtags).", max_tokens=2500)
+    slides = [s for s in (out.get("slides") or []) if isinstance(s, dict)]
+    if len(slides) < 2:
+        raise ValueError("The model returned fewer than two slides.")
+    return {"slides": slides, "caption": str(out.get("caption") or "").strip()}
+
+
+def _run_row(run_id: int) -> tuple[dict | None, dict | None]:
+    run = one("SELECT * FROM autopilot_runs WHERE id = %s", (run_id,))
+    if run is None:
+        return None, None
+    return run, one("SELECT * FROM autopilot_plans WHERE id = %s", (run["plan_id"],))
+
+
+def _finish_run(run_id: int, status: str, detail: str, *, item_id=None, short_item_id=None):
+    q("""UPDATE autopilot_runs SET status = %s, detail = %s,
+                                   item_id = COALESCE(%s, item_id),
+                                   short_item_id = COALESCE(%s, short_item_id)
+          WHERE id = %s AND status = 'rendering'""",
+      (status, detail[:1000], item_id, short_item_id, run_id))
+
+
+@jobs.handler("autopilot_carousel")
+def autopilot_carousel_job(job: dict) -> dict:
+    """Write the slides, render them, and file one item with the images attached in order."""
+    from . import carousel
+
+    run_id = int((job.get("payload") or {}).get("run_id") or 0)
+    run, plan = _run_row(run_id)
+    if run is None or plan is None or run["status"] != "rendering":
+        return {"skipped": "run is gone or already finished"}
+    social.register()
+    user = _owner_of(plan)
+    if user is None:
+        _finish_run(run_id, "failed", "The plan's creator no longer exists.")
+        return {"failed": "no creator"}
+    chosen, skipped = _usable_destinations(plan)
+    if not chosen:
+        _finish_run(run_id, "skipped", "No usable destination. " + "; ".join(skipped))
+        return {"skipped": "no usable destination"}
+    try:
+        copy = carousel_copy(run["topic"], run["angle"])
+        assets = carousel.render(copy["slides"], org_id=plan["org_id"],
+                                 slug=f"autopilot-{plan['id']}-{run_id}")
+    except Exception as exc:  # noqa: BLE001
+        if (job.get("attempts") or 1) >= (job.get("max_attempts") or 3):
+            _finish_run(run_id, "failed", f"Carousel could not be produced: {exc}")
+        raise
+    caption = copy["caption"] or run["topic"]
+    fixed = {"instagram": (run["topic"], caption, {})}
+    outline = " Slides: " + " | ".join(
+        f"{s.get('heading', '')}: {s.get('text', '')}" for s in copy["slides"])[:1500]
+    entries, failed = _draft_all(run["topic"], run["angle"], chosen, fixed=fixed,
+                                 context=f"\n(This post accompanies an image carousel.{outline})")
+    if not entries:
+        _finish_run(run_id, "failed", "No caption could be generated. " + "; ".join(failed))
+        return {"failed": "no captions"}
+    item, status, detail = _file(plan, user, run["topic"], run["angle"], entries,
+                                 skipped + failed, asset_ids=[a["id"] for a in assets],
+                                 label=" carousel")
+    _finish_run(run_id, status, f"{len(assets)} slides. {detail}", item_id=item["id"])
+    return {"item_id": item["id"], "slides": len(assets), "status": status}
+
+
+# ---------------------------------------------------------------------------------------------
+# video format: the video pipeline renders; the sweep files when it is done
+# ---------------------------------------------------------------------------------------------
+
+def _start_video(plan: dict, user: dict, topic: str, angle: str, skipped: list[str]) -> dict:
+    from . import video
+
+    missing = [f"{k}: {why}" for k, (ok, why) in video.capabilities().items()
+               if not ok and k in ("ffmpeg", "voice")]
+    project = video.create_project(org_id=plan["org_id"], topic=topic, pillar=angle,
+                                   created_by=user["id"])
+    detail = (f"Video project #{project['id']} started: script, voiceover, b-roll, render and "
+              f"SEO run on the worker, then the long cut and the short are filed here.")
+    if missing:
+        detail += " Warning, the worker reports: " + "; ".join(missing)
+    if skipped:
+        detail += " Not used: " + "; ".join(skipped)
+    run = one("""INSERT INTO autopilot_runs (org_id, plan_id, topic, angle, status, detail,
+                                             video_project_id)
+                 VALUES (%s,%s,%s,%s,'rendering',%s,%s) RETURNING *""",
+              (plan["org_id"], plan["id"], topic[:300], angle, detail[:1000], project["id"]))
+    return {"status": "rendering", "run_id": run["id"], "video_project_id": project["id"]}
+
+
+def sweep_videos() -> int:
+    """Queue filing for every video run whose pipeline has finished or stopped. Idempotent."""
+    if not enabled():
+        return 0
+    rows = q("""SELECT r.id, r.org_id FROM autopilot_runs r
+                  JOIN video_projects v ON v.id = r.video_project_id
+                 WHERE r.status = 'rendering'
+                   AND (v.stage IN ('review', 'done') OR v.status = 'cancelled'
+                        -- A blocked project can be fixed by an operator (edit the narration,
+                        -- retry a stage), so it is only given up on after three days.
+                        OR (v.status = 'blocked' AND v.updated_at < now() - interval '3 days'))
+                 LIMIT 20""")
+    for row in rows:
+        jobs.enqueue("autopilot_file_video", {"run_id": row["id"]}, org_id=row["org_id"],
+                     idempotency_key=f"autopilot:video:{row['id']}", max_attempts=3)
+    return len(rows)
+
+
+def _hashtags(seo: dict, count: int = 4) -> str:
+    tags = [str(t).replace(" ", "") for t in (seo.get("tags") or []) if t][:count]
+    return " ".join(f"#{t}" for t in tags if t.isalnum())
+
+
+@jobs.handler("autopilot_file_video")
+def autopilot_file_video_job(job: dict) -> dict:
+    """File the finished video: the long cut for YouTube, the vertical short everywhere else."""
+    run_id = int((job.get("payload") or {}).get("run_id") or 0)
+    run, plan = _run_row(run_id)
+    if run is None or plan is None or run["status"] != "rendering":
+        return {"skipped": "run is gone or already finished"}
+    project = one("SELECT * FROM video_projects WHERE id = %s", (run["video_project_id"],))
+    if project is None or (project["status"] in ("blocked", "cancelled")
+                           and project["stage"] not in ("review", "done")):
+        why = (project or {}).get("last_error") or "the project was removed"
+        _finish_run(run_id, "failed",
+                    f"Video project #{run['video_project_id']} stopped: {why}"[:1000])
+        return {"failed": "video stopped"}
+    social.register()
+    user = _owner_of(plan)
+    if user is None:
+        _finish_run(run_id, "failed", "The plan's creator no longer exists.")
+        return {"failed": "no creator"}
+
+    artefacts = project.get("artefacts") or {}
+    render = artefacts.get("render") or {}
+    seo = artefacts.get("seo") or {}
+    main_id = (render.get("main") or {}).get("asset_id")
+    short_id = (render.get("short") or {}).get("asset_id")
+    thumb_id = (render.get("thumbnail") or {}).get("asset_id")
+    chosen, skipped = _usable_destinations(plan)
+    youtube = [d for d in chosen if d["platform"] == "youtube"]
+    topic, angle = run["topic"], run["angle"]
+    tags = seo.get("tags") or []
+    notes, item_id, short_item_id, statuses = [], None, None, []
+
+    if main_id and youtube:
+        fixed = {"youtube": (seo.get("title") or topic, seo.get("description") or topic,
+                             {"tags": tags, "synthetic": True,
+                              **({"thumbnail_asset_id": thumb_id} if thumb_id else {})})}
+        entries, _ = _draft_all(topic, angle, youtube, fixed=fixed)
+        item, status, detail = _file(plan, user, topic, angle, entries, [],
+                                     asset_ids=[main_id], label=" video",
+                                     extra_note=f"Rendered by video project #{project['id']}.")
+        item_id = item["id"]
+        statuses.append(status)
+        notes.append(f"Long video: {detail}")
+
+    if short_id:
+        short_text = (seo.get("short_text") or "").strip()
+        fixed = {"youtube": (seo.get("short_title") or f"{topic} #Shorts",
+                             f"{short_text}\n\n{_hashtags(seo)}".strip(),
+                             {"tags": tags, "short": True, "synthetic": True})}
+        if short_text:
+            fixed["instagram"] = (topic, f"{short_text}\n\n{_hashtags(seo, 5)}".strip(), {})
+        entries, failed = _draft_all(
+            topic, angle, chosen, fixed=fixed,
+            context="\n(Write the caption for a 45-60 second vertical video on this topic.)")
+        if entries:
+            item, status, detail = _file(plan, user, topic, angle, entries, skipped + failed,
+                                         asset_ids=[short_id], label=" short",
+                                         extra_note=f"Vertical cut of video project "
+                                                    f"#{project['id']}.")
+            short_item_id = item["id"]
+            statuses.append(status)
+            notes.append(f"Short: {detail}")
+    elif chosen and not main_id:
+        notes.append("The render produced no video.")
+
+    if not (item_id or short_item_id):
+        _finish_run(run_id, "failed", " ".join(notes) or "Nothing could be filed.")
+        return {"failed": "nothing filed"}
+    best = next((s for s in ("scheduled", "approved", "drafted") if s in statuses), "drafted")
+    _finish_run(run_id, best, " ".join(notes), item_id=item_id, short_item_id=short_item_id)
+    return {"item_id": item_id, "short_item_id": short_item_id, "status": best}
+
+
+def sweep() -> int:
+    """Queue a firing for every enabled plan that is due, and file finished videos."""
+    if not enabled():
+        return 0
+    due = q("""SELECT id, org_id, run_count FROM autopilot_plans
+                WHERE enabled AND next_due_at <= now()
+                ORDER BY next_due_at LIMIT %s""", (_max_per_tick(),))
+    for plan in due:
+        jobs.enqueue("autopilot_generate", {"plan_id": plan["id"]}, org_id=plan["org_id"],
+                     idempotency_key=f"autopilot:{plan['id']}:{plan['run_count']}",
+                     max_attempts=2)
+    sweep_videos()
+    return len(due)
 
 
 # ---------------------------------------------------------------------------------------------
@@ -351,6 +634,7 @@ def autopilot_page(user=Depends(require_viewer), msg: str = "", error: str = "")
                 f'Delete</button></form>')
         cards.append(f"""<div class=card><b>{esc(p['name'])}</b>
   {"<span class='pill ok'>enabled</span>" if p['enabled'] else "<span class=pill>paused</span>"}
+  <span class=pill>{esc(p['format'])}</span>
   {"<span class='pill warn'>auto-approve</span>" if p['auto_approve'] else ""}
   <div class=muted>{p['posts_per_week']}/week · next {p['next_due_at']:%Y-%m-%d %H:%M} UTC ·
   {p['run_count']} run(s) · {p['failures']} failure(s)</div>
@@ -388,6 +672,15 @@ def autopilot_page(user=Depends(require_viewer), msg: str = "", error: str = "")
     <div><label>Post hour (UTC)</label>
       <input name=post_hour_utc type=number min=0 max=23 value=4 style="width:90px"></div>
   </div>
+  <div style="margin-top:8px"><label>Format</label>
+    <select name=format style="width:auto">
+      <option value="text">Text post per platform (LinkedIn, X, Threads, Telegram, Discord,
+        Reddit, Bluesky, Mastodon, Dev.to, WhatsApp, TradingView)</option>
+      <option value="carousel">Image carousel (Instagram, LinkedIn-style slides, Telegram,
+        Discord, X, Threads, Facebook, Bluesky, Mastodon)</option>
+      <option value="video">Narrated video: long cut to YouTube, vertical short to Shorts,
+        Reels, Threads, X, Telegram, Discord</option>
+    </select></div>
   <div style="margin-top:8px"><label>Destinations</label><br>{dest_opts}</div>
   <div style="margin-top:8px"><label>Angles</label><br>{angle_opts}</div>
   <div style="margin-top:8px"><label>Topic pool (one per line; empty lets the model propose)</label>
@@ -397,8 +690,21 @@ def autopilot_page(user=Depends(require_viewer), msg: str = "", error: str = "")
   {"" if is_admin else "<span class=muted>An administrator creates plans.</span>"}
 </form>"""
 
+    from . import carousel, video
+    gaps = [f"video {k}: {why}" for k, (ok, why) in video.capabilities().items() if not ok]
+    c_ok, c_why = carousel.available()
+    if not c_ok:
+        gaps.append(f"carousel: {c_why}")
+    worker_note = ("" if not gaps else
+                   '<div class=warnbox><b>On this host:</b> ' + esc("; ".join(gaps)) +
+                   '. Video and carousel plans run on the worker; this is only a problem if the '
+                   'worker reports the same.</div>')
     body = f"""<h1>Content autopilot</h1>
 {flash}
+{worker_note}
+<p><a href="/admin/social/manual-queue">Manual posting queue</a> (WhatsApp, TradingView, Reddit
+in manual mode) &middot; <a href="/admin/video">Video projects</a> &middot;
+<a href="/admin/publishing">Approval queue</a></p>
 <p class=muted>Plans draft AI content for your destinations on a cadence and file it for review.
 Nothing publishes without approval unless the organisation owner sets a plan to auto-approve —
 and even then the compliance gate and each destination's rules still apply. Autopilot is {state}</p>
@@ -438,13 +744,16 @@ async def autopilot_create(request: Request, user=Depends(require_admin)):
     except ValueError:
         return _redirect(error="Posts per week and the hour must be numbers.")
     auto = bool(form.get("auto_approve")) and user["role"] == "owner"
+    fmt = str(form.get("format") or "text")
+    if fmt not in FORMAT_KIND:
+        return _redirect(error="Unknown format.")
     row = one("""INSERT INTO autopilot_plans
                    (org_id, name, enabled, destination_ids, topics, angles, posts_per_week,
-                    post_hour_utc, auto_approve, created_by)
-                 VALUES (%s,%s,false,%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
-              (org_id, name, valid, topics, angles, per_week, hour, auto, user["id"]))
+                    post_hour_utc, auto_approve, created_by, format)
+                 VALUES (%s,%s,false,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
+              (org_id, name, valid, topics, angles, per_week, hour, auto, user["id"], fmt))
     audit("autopilot_plan_created", f"plan #{row['id']}",
-          f"{name}; {per_week}/week; {len(valid)} destination(s); auto_approve={auto}")
+          f"{name}; {fmt}; {per_week}/week; {len(valid)} destination(s); auto_approve={auto}")
     return _redirect(msg="Plan created paused. Enable it when you are ready.")
 
 

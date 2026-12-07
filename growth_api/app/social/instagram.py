@@ -50,13 +50,17 @@ import time
 
 from .. import connectors
 from ..db import one
-from . import (Metrics, Provider, Readiness, Verdict, destination_of, meta, posts_of,
+from . import (Metrics, Provider, Readiness, Verdict, assets_of, destination_of, meta, posts_of,
                pre_publish_block, record_post)
 
 log = logging.getLogger(__name__)
 
 #: Longest caption Instagram accepts.
 CAPTION_LIMIT = 2200
+
+#: Instagram's documented carousel bounds: at least two children and at most ten.
+CAROUSEL_MIN = 2
+CAROUSEL_MAX = 10
 
 #: How long to keep asking whether a container is ready, and how often. A video of a few minutes
 #: can take a while; giving up is better than blocking a worker forever, and the give-up message
@@ -302,6 +306,10 @@ def publish(target: dict, dest: dict | None = None) -> dict:
         return {"error": (f"The caption is {len(caption)} characters and Instagram accepts "
                           f"{CAPTION_LIMIT}. Edit this destination's text and approve it again.")}
 
+    assets = assets_of(target["item_id"]) if target.get("item_id") else []
+    if len(assets) >= CAROUSEL_MIN:
+        return _publish_carousel(target, dest, user_id, caption, assets, token)
+
     try:
         form = _container_form(caption, asset)
     except connectors.ConnectorError as exc:
@@ -319,6 +327,58 @@ def publish(target: dict, dest: dict | None = None) -> dict:
         # clean up and a retry is safe -- it builds a fresh container.
         return {"error": why}
 
+    published = meta.request(_url(f"{user_id}/media_publish"), method="POST",
+                             form={"creation_id": creation_id}, token=token)
+    return _confirm(target, dest, user_id, creation_id, published, token)
+
+
+def _publish_carousel(target: dict, dest: dict | None, user_id: str, caption: str,
+                      assets: list[dict], token: str) -> dict:
+    """Publish an item with several assets as one carousel post.
+
+    Three calls, all documented: one child container per item with `is_carousel_item=true` and
+    no caption (a caption on a child is ignored at best), one parent container of type CAROUSEL
+    naming the children in order, and the usual publish. Order is the album order from
+    `social.assets_of`, because slide order is content.
+
+    Every child must be FINISHED before the parent is created -- a parent built over a child that
+    is still processing is rejected -- so each is polled the same way a single post is. Nothing is
+    public until the last call, and an abandoned container expires on its own, so any refusal
+    part-way is safe to retry from the beginning.
+    """
+    if len(assets) > CAROUSEL_MAX:
+        return {"error": (f"This item has {len(assets)} media files and an Instagram carousel "
+                          f"takes at most {CAROUSEL_MAX}. Remove some and approve it again.")}
+    children: list[str] = []
+    for index, asset in enumerate(assets):
+        kind = str(asset.get("kind") or "").lower()
+        url, _why = meta.public_media_url(asset)
+        if kind in ("image", "photo"):
+            form = {"image_url": url, "is_carousel_item": "true"}
+        elif kind == "video":
+            form = {"media_type": "VIDEO", "video_url": url, "is_carousel_item": "true"}
+        else:
+            return {"error": (f"Slide {index + 1} is {kind or 'unknown'} media; an Instagram "
+                              f"carousel takes images and videos only.")}
+        child = meta.request(_url(f"{user_id}/media"), method="POST", form=form, token=token)
+        child_id = str(child.get("id") or "")
+        if not child_id:
+            return {"error": f"Instagram returned no container for slide {index + 1}. Nothing "
+                             f"was published."}
+        ready, why = _await_container(child_id, token)
+        if not ready:
+            return {"error": f"Slide {index + 1}: {why}"}
+        children.append(child_id)
+
+    parent = meta.request(_url(f"{user_id}/media"), method="POST", token=token,
+                          form={"media_type": "CAROUSEL", "children": ",".join(children),
+                                "caption": caption})
+    creation_id = str(parent.get("id") or "")
+    if not creation_id:
+        return {"error": "Instagram returned no carousel container. Nothing was published."}
+    ready, why = _await_container(creation_id, token)
+    if not ready:
+        return {"error": why}
     published = meta.request(_url(f"{user_id}/media_publish"), method="POST",
                              form={"creation_id": creation_id}, token=token)
     return _confirm(target, dest, user_id, creation_id, published, token)

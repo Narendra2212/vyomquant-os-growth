@@ -114,8 +114,11 @@ PLATFORM_SPECS: dict[str, PlatformSpec] = {
         key="youtube", label="YouTube", accepts=("video",),
         text_limit=5000,  # description
         native_draft=True,
-        api_note=("Data API v3 uploads as private, which is the approval gate. An upload costs "
-                  "1600 of a 10000 default daily quota, so roughly six a day."),
+        api_note=("Data API v3 resumable upload, long-form and Shorts (a vertical cut of three "
+                  "minutes or less). Privacy comes from YOUTUBE_PRIVACY or the target options; a "
+                  "Google Cloud project that has not passed YouTube's API audit can only upload "
+                  "private videos. An upload costs 1600 of a 10000 default daily quota, so "
+                  "roughly six a day."),
         renditions={
             "video": (
                 Rendition("primary", size=_LANDSCAPE_1080, aspects=((16, 9),),
@@ -168,6 +171,28 @@ PLATFORM_SPECS: dict[str, PlatformSpec] = {
                   "tags, canonical_url and draft come from the target options. options.draft "
                   "stages an unpublished draft on Dev.to itself."),
         renditions={}),
+    "whatsapp": PlatformSpec(
+        key="whatsapp", label="WhatsApp Channel", accepts=("image", "video"),
+        text_limit=4096,
+        native_draft=False,
+        api_note=("Manual: WhatsApp Channels have no publishing API, and automating WhatsApp Web "
+                  "breaches its terms. Approved content is posted by a person from the manual "
+                  "export."),
+        renditions={
+            "image": (Rendition("primary", max_bytes=5 * 1024 * 1024, container="jpg"),),
+            "video": (Rendition("primary", max_bytes=16 * 1024 * 1024,
+                                note="WhatsApp's 16 MB media ceiling."),),
+        }),
+    "tradingview": PlatformSpec(
+        key="tradingview", label="TradingView Idea", accepts=("image",),
+        text_limit=10000,
+        native_draft=False,
+        api_note=("Manual: TradingView has no public API for publishing Ideas, and automated "
+                  "posting breaches its house rules. Ideas are posted by a person from the "
+                  "manual export with a chart attached."),
+        renditions={
+            "image": (Rendition("primary", max_bytes=10 * 1024 * 1024, container="png"),),
+        }),
     "instagram": PlatformSpec(
         key="instagram", label="Instagram", accepts=("video", "image"),
         text_limit=2200,  # caption
