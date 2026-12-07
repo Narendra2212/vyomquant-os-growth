@@ -1,30 +1,26 @@
 # Deploy Growth OS to production on every push to main.
 #
 #   check   -> imports the app, applies every migration twice, runs the fast test gate
-#   release -> zips the commit, uploads it to s3://$DEPLOY_BUCKET/releases/<date>-<sha>.zip
-#   deploy  -> runs the VyomQuantGrowthDeploy SSM document on the production instance:
-#              back up EVERY database and verify the dump, and only then deploy the release
-#              (infra/aws/VyomQuantGrowthDeploy.ssm.yaml), then report health.
+#   deploy  -> runs the VyomQuantGrowthDeployLightsail SSM document on the host that actually
+#              serves growth.vyomquant.in: the Lightsail instance `vq-growth-2gb`, registered with
+#              Systems Manager as a hybrid node (mi-...). The document takes no parameters; it runs
+#              /srv/vq/app/scripts/deploy.sh, which dumps every database first, fast-forwards the
+#              checkout to origin/main, rebuilds, and checks health
+#              (infra/aws/VyomQuantGrowthDeployLightsail.ssm.yaml).
 #
-# One-time setup (repository Settings -> Secrets and variables -> Actions):
-#   secrets:   AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY   (the `github-actions` IAM user)
-#   variables: DEPLOY_BUCKET        bucket holding releases (terraform output -raw bucket)
-#              DEPLOY_INSTANCE_ID   optional, default i-0e56f710bca007605
-#              AWS_REGION           optional, default ap-south-1
-# IAM: attach infra/aws/least-privilege-proposal.policy.json, deploy-document.policy.json and
-# release-upload.policy.json to that user, and register the SSM document once. Steps in
-# infra/aws/github-deploy.md.
+# No stored AWS keys. GitHub signs in with OIDC and assumes the IAM role
+# GitHubActionsGrowthDeploy, which trusts only this repository's `production` environment and may
+# only send that one document to that one node. Nothing to configure in GitHub; the optional
+# repository variables DEPLOY_ROLE_ARN, DEPLOY_INSTANCE_ID and AWS_REGION override the defaults.
+#
+# The EC2 instance i-0e56f710bca007605 and the VyomQuantGrowthDeploy document were an earlier
+# target. DNS does not point at that instance, so deploying there changes nothing users see.
 name: deploy
 
 on:
   push:
     branches: [main]
   workflow_dispatch:
-    inputs:
-      import_workflows:
-        description: Re-import the n8n workflows as part of this deploy
-        type: boolean
-        default: false
 
 # Never two deploys at once, and never cancel one half-way through a migration.
 concurrency:
@@ -36,8 +32,9 @@ permissions:
 
 env:
   AWS_REGION: ${{ vars.AWS_REGION || 'ap-south-1' }}
-  INSTANCE_ID: ${{ vars.DEPLOY_INSTANCE_ID || 'i-0e56f710bca007605' }}
-  DOCUMENT: VyomQuantGrowthDeploy
+  ROLE_ARN: ${{ vars.DEPLOY_ROLE_ARN || 'arn:aws:iam::273709947018:role/GitHubActionsGrowthDeploy' }}
+  INSTANCE_ID: ${{ vars.DEPLOY_INSTANCE_ID || 'mi-038c510a456e106e6' }}
+  DOCUMENT: VyomQuantGrowthDeployLightsail
 
 jobs:
   check:
@@ -84,61 +81,33 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     environment: production
+    permissions:
+      contents: read
+      id-token: write   # OIDC: lets this job assume the deploy role without stored keys
     steps:
-      - uses: actions/checkout@v4
-
-      - name: Required configuration is present
-        env:
-          HAS_KEY: ${{ secrets.AWS_ACCESS_KEY_ID != '' }}
-          BUCKET: ${{ vars.DEPLOY_BUCKET }}
-        run: |
-          [ "$HAS_KEY" = "true" ] || { echo "::error::Add the AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY repository secrets."; exit 1; }
-          [ -n "$BUCKET" ] || { echo "::error::Set the DEPLOY_BUCKET repository variable (terraform output -raw bucket)."; exit 1; }
-
       - uses: aws-actions/configure-aws-credentials@v4
         with:
-          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
-          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          role-to-assume: ${{ env.ROLE_ARN }}
+          role-session-name: growth-deploy-${{ github.run_id }}
           aws-region: ${{ env.AWS_REGION }}
 
-      - name: The instance is online and the deploy document is registered
+      - name: The live host is online and the deploy document is registered
         run: |
           aws sts get-caller-identity --query Arn --output text
           PING=$(aws ssm describe-instance-information \
                    --filters "Key=InstanceIds,Values=$INSTANCE_ID" \
                    --query 'InstanceInformationList[0].PingStatus' --output text)
-          echo "instance $INSTANCE_ID: $PING"
-          [ "$PING" = "Online" ] || { echo "::error::$INSTANCE_ID is not reachable through SSM ($PING)."; exit 1; }
+          echo "host $INSTANCE_ID: $PING"
+          [ "$PING" = "Online" ] || { echo "::error::$INSTANCE_ID is not reachable through SSM ($PING). Is amazon-ssm-agent running on the Lightsail instance?"; exit 1; }
           aws ssm describe-document --name "$DOCUMENT" --query 'Document.Status' --output text \
-            || { echo "::error::Register the $DOCUMENT SSM document first (infra/aws/github-deploy.md)."; exit 1; }
+            || { echo "::error::The $DOCUMENT SSM document is not registered (infra/aws/github-deploy.md)."; exit 1; }
 
-      - name: Build and upload the release
-        id: release
-        env:
-          BUCKET: ${{ vars.DEPLOY_BUCKET }}
+      - name: Back up every database, then deploy origin/main
         run: |
-          KEY="releases/$(date -u +%Y-%m-%d)-${GITHUB_SHA::7}.zip"
-          # git archive ships exactly the committed tree: no .env, no backups, no .git.
-          git archive --format=zip -o release.zip HEAD
-          ls -lh release.zip
-          aws s3 cp release.zip "s3://$BUCKET/$KEY" --only-show-errors
-          echo "key=$KEY" >> "$GITHUB_OUTPUT"
-
-      - name: Back up every database, then deploy
-        id: send
-        env:
-          BUCKET: ${{ vars.DEPLOY_BUCKET }}
-          KEY: ${{ steps.release.outputs.key }}
-          IMPORT: ${{ inputs.import_workflows && '--import-workflows' || '' }}
-        run: |
-          PARAMS=$(python3 -c 'import json,os; print(json.dumps({
-              "releaseKey":[os.environ["KEY"]], "bucket":[os.environ["BUCKET"]],
-              "region":[os.environ["AWS_REGION"]], "importWorkflows":[os.environ["IMPORT"]]}))')
           CID=$(aws ssm send-command --instance-ids "$INSTANCE_ID" --document-name "$DOCUMENT" \
                   --timeout-seconds 1800 --comment "growth-os ${GITHUB_SHA::7}" \
-                  --parameters "$PARAMS" --query Command.CommandId --output text)
+                  --query Command.CommandId --output text)
           echo "command $CID"
-          echo "cid=$CID" >> "$GITHUB_OUTPUT"
           for i in $(seq 1 200); do
             ST=$(aws ssm get-command-invocation --command-id "$CID" --instance-id "$INSTANCE_ID" \
                    --query Status --output text 2>/dev/null || echo Pending)
@@ -146,7 +115,7 @@ jobs:
             sleep 10
           done
           echo "status: $ST"
-          for step in backupThenDeploy reportHealth; do
+          for step in deploy reportHealth; do
             echo "::group::$step"
             aws ssm get-command-invocation --command-id "$CID" --instance-id "$INSTANCE_ID" \
               --plugin-name "$step" \
@@ -154,7 +123,7 @@ jobs:
               | tail -80 || true
             echo "::endgroup::"
           done
-          [ "$ST" = "Success" ] || { echo "::error::Deploy finished with status $ST. Nothing rolls back automatically: by now migrations may have run. Read the output above; the pre-deploy dump is in /opt/vq/app/backups on the instance."; exit 1; }
+          [ "$ST" = "Success" ] || { echo "::error::Deploy finished with status $ST. Nothing rolls back automatically: migrations may already have run. Read the output above; the pre-deploy dumps are in /srv/vq/app/backups on the Lightsail host."; exit 1; }
 
       - name: The public site answers
         run: |

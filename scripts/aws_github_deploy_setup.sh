@@ -1,4 +1,9 @@
 #!/usr/bin/env bash
+# SUPERSEDED. This set up the first version of the deploy workflow, which targeted the EC2
+# instance i-0e56f710bca007605 with stored access keys. growth.vyomquant.in is served by the
+# Lightsail instance vq-growth-2gb, and the workflow now deploys there with GitHub OIDC and no
+# keys; see infra/aws/github-deploy.md. Kept for reference only; you do not need to run it.
+#
 # One-time AWS setup for the GitHub deploy workflow (.github/workflows/deploy.yml).
 #
 # Run it as an AWS administrator. The easiest place is AWS CloudShell (console, top bar, region

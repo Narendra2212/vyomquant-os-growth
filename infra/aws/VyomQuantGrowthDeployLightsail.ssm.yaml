@@ -1,0 +1,39 @@
+# Deploy the live site: the Lightsail instance `vq-growth-2gb`, which is what growth.vyomquant.in
+# resolves to. It is registered with Systems Manager through a hybrid activation, so its node id
+# is an `mi-…` id rather than an `i-…` one.
+#
+# This document takes NO parameters, on purpose. All it can do is run the deploy script that is
+# already on the host, from the checkout that is already there, so being allowed to send it is
+# being allowed to "deploy main" and nothing else.
+#
+# scripts/deploy.sh does the real work, and its safety properties come with it: it refuses a
+# dirty checkout, dumps every database before anything can apply a migration, fast-forwards only,
+# and checks health on the compose network and then on the public URL. It runs as `ubuntu`
+# because that user owns the checkout and the GitHub deploy key (~ubuntu/.ssh/gh_deploy).
+#
+# Run it with:
+#
+#   aws ssm send-command --region ap-south-1 --instance-ids mi-038c510a456e106e6 \
+#     --document-name VyomQuantGrowthDeployLightsail --timeout-seconds 1800
+#
+# Note: Run Command executes these lines with /bin/sh (dash on Ubuntu), so no bash-isms here.
+schemaVersion: "2.2"
+description: "Deploy origin/main on the Lightsail host that serves growth.vyomquant.in (backup first, fast-forward only)."
+mainSteps:
+  - action: aws:runShellScript
+    name: deploy
+    inputs:
+      timeoutSeconds: "1500"
+      workingDirectory: /srv/vq/app
+      runCommand:
+        - set -eu
+        - sudo -u ubuntu -H /srv/vq/app/scripts/deploy.sh
+  - action: aws:runShellScript
+    name: reportHealth
+    inputs:
+      timeoutSeconds: "60"
+      runCommand:
+        - cd /srv/vq/app
+        - echo "== deployed commit"; sudo -u ubuntu git -C /srv/vq/app log -1 --oneline
+        - echo "== public"; for p in /health /admin/pipeline; do printf "%s -> " $p; curl -s -o /dev/null -w "%{http_code}\n" --max-time 15 https://growth.vyomquant.in$p; done
+        - docker compose -f docker-compose.lean.yml ps
