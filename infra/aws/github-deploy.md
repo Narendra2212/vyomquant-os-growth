@@ -20,7 +20,7 @@ push to main
 | SSM hybrid node | `mi-038c510a456e106e6` (`vq-growth-2gb`) | Lets Run Command reach the Lightsail host. The agent is the `amazon-ssm-agent` snap; its role is `VyomQuantLightsailSSM` (AmazonSSMManagedInstanceCore). |
 | SSM document | `VyomQuantGrowthDeployLightsail` | [`VyomQuantGrowthDeployLightsail.ssm.yaml`](VyomQuantGrowthDeployLightsail.ssm.yaml). No parameters, so it can only run the deploy script already on the host. |
 | OIDC provider | `token.actions.githubusercontent.com` | GitHub's sign-in, audience `sts.amazonaws.com`. |
-| IAM role | `GitHubActionsGrowthDeploy` | Trusts only `repo:Narendra2212/vyomquant-os-growth:environment:production`. Inline policy `deploy-lightsail`: `ssm:SendCommand` on that one document and that one node, plus read-only `GetCommandInvocation`/`ListCommandInvocations`/`DescribeInstanceInformation`/`DescribeDocument`. |
+| IAM role | `GitHubActionsGrowthDeploy` | Trusts only this repository's `production` environment (subject `repo:Narendra2212@126683513/vyomquant-os-growth@1441773876:environment:production`, GitHub's ID-pinned form, or the older name-only form). Inline policy `deploy-lightsail`: `ssm:SendCommand` on that one document and that one node, plus read-only `GetCommandInvocation`/`ListCommandInvocations`/`DescribeInstanceInformation`/`DescribeDocument`. |
 
 Nothing has to be added in GitHub. Optional repository variables override the defaults:
 `DEPLOY_ROLE_ARN`, `DEPLOY_INSTANCE_ID`, `AWS_REGION`. To require a manual approval before each
