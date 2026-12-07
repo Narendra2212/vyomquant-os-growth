@@ -1,28 +1,47 @@
 {
-  "_note": "Single source of truth for every claim the system makes about VyomQuant. Edit when features change. Only list what is live and tested.",
-  "name": "VyomQuant",
-  "url": "https://vyomquant.in",
-  "one_liner": "An algorithmic trading terminal: build strategies visually (with ML/DL models), backtest them honestly, paper-trade, then deploy to 110+ crypto exchanges.",
-  "positioning": "Prove it before you deploy it. The honest algo terminal: it never shows a number it can't back up.",
-  "capabilities": [
-    "Connects to 110+ crypto exchanges (via CCXT) for market data and live execution",
-    "Visual strategy builder (node-based DAG): indicators, logic, risk and execution as drag-and-drop nodes",
-    "ML/DL model nodes inside strategies (e.g. XGBoost and deep-learning models) for signals and filters",
-    "VectorBT-powered vectorised backtesting: fast, with fees and slippage modelled",
-    "Real-time paper trading on live market data with a simulated execution engine, zero capital at risk",
-    "Strategy marketplace: subscribe to strategies from creators, or publish and earn from your own",
-    "Risk settings: position sizing, stop-loss/take-profit, exposure and drawdown limits per strategy",
-    "Live security logs: every login, API-key action and deployment recorded and visible to the user",
-    "Signal Trace: see exactly why a strategy took (or skipped) each trade",
-    "API keys encrypted at rest; trading-only keys, withdrawal permission never needed"
-  ],
-  "do_not_claim": [
-    "Any profit, return, win rate or performance figure",
-    "That backtests or ML models predict future prices",
-    "Exchange-specific support unless that exchange is in the verified list on the website",
-    "Regulatory approval, licences or registration VyomQuant does not hold"
-  ],
-  "india_note": "For India-focused content, feature FIU-IND-registered exchanges (e.g. Delta Exchange India, CoinDCX, CoinSwitch, Mudrex, Pi42) and never encourage use of exchanges that are blocked or unregistered in India.",
-  "creator_program": "Zero upfront. Creators earn 20-40% of revenue from every paid user they bring, recurring for 12 months.",
-  "referral_program": "Friend gets 20% off their first month; referrer gets a free month when the friend subscribes."
+ "_note": "Single source of truth for every claim the system makes about VyomQuant. Derived from the vyomquant-saas CODE (subscription_engine.py, exchange_executor.py, ml_models.py, indicators_backend.py, landing FAQ.jsx), not its documents. Edit when features change. Detail lives in data/knowledge/product.md.",
+ "name": "VyomQuant",
+ "url": "https://vyomquant.in",
+ "one_liner": "An algorithmic trading terminal for crypto: build strategies visually on a node canvas (including ML models), backtest them honestly, paper-trade on live prices, then automate them on your own exchange account.",
+ "positioning": "Prove it before you deploy it. The honest algo terminal: it never shows a number it can't back up.",
+ "capabilities": [
+  "No-code visual strategy builder: market feeds, indicators, logic gates, risk rules and order actions as typed blocks on a canvas; invalid connections are refused as you draw them",
+  "29 built-in indicators including RSI, MACD, EMA/SMA, Bollinger Bands, ATR, Supertrend, Ichimoku, ADX, Stochastic, OBV, MFI, CCI, Keltner and Donchian channels, PSAR, rolling VWAP and z-score",
+  "ML model nodes (Pro Quant and above): XGBoost, LightGBM, CatBoost, Random Forest, LSTM, GRU, Transformer and Autoencoder, trained on your own data inside the platform",
+  "VectorBT backtesting with fees and slippage, plus Monte Carlo re-runs (100-1,000 with randomised slippage and latency), walk-forward splits and parameter sensitivity sweeps",
+  "Every backtest is stored with its graph hash, dataset checksum and engine version so it can be reproduced",
+  "Paper trading on real market prices with simulated capital, the default deployment mode; never touches an exchange balance",
+  "Live trading on your own exchange account (Trader plan and above), using your own API keys; a strategy must be explicitly promoted from paper to live",
+  "Order routing to Binance, Bybit, Coinbase, Kraken, OKX and KuCoin; market data and connectivity through CCXT, with each venue's certification level shown in the Exchange Manager",
+  "Risk settings evaluated before an order is sized: position caps, leverage limits and stop-loss/take-profit per strategy",
+  "Signal Trace: see exactly why a strategy took or skipped each trade",
+  "Strategy Marketplace: browse on every plan, subscribe from Trader, publish from Pro Quant; creators keep 90% of marketplace subscription revenue (VyomQuant takes 10%); submissions are moderated and need a completed backtest",
+  "Parameter optimisation, strategy versioning and strategy comparison (Optimisation from Trader; versioning and comparison from Pro Quant)",
+  "Alerts to Telegram and Discord",
+  "AI Copilot: a quant assistant chat inside the terminal",
+  "Exchange API keys encrypted before storage with an integrity check, never sent to the browser, injected only at runtime; trading-only keys, withdrawal permission never needed",
+  "Desktop app in beta, plus the web terminal (designed for desktop-width screens)"
+ ],
+ "do_not_claim": [
+  "Any profit, return, win rate or performance figure, for VyomQuant or for any strategy",
+  "That backtests, ML models or AI predict future prices",
+  "'110+ exchanges' or 'any exchange' for trading: orders route to Binance, Bybit, Coinbase, Kraken, OKX and KuCoin only; say CCXT connectivity, not trading support, for others",
+  "That any exchange integration is 'certified' or 'production certified'",
+  "TWAP, VWAP or Iceberg execution algorithms, 'institutional execution', or 'millions of backtests in seconds' (not in the code)",
+  "That account drawdown stops protect live accounts (the code computes drawdown from paper equity history; there is no live equity history yet)",
+  "Any security certification (SOC 2, ISO 27001 etc.), regulatory approval, licence or registration VyomQuant does not hold",
+  "A customer-facing public API (there is no API plan)",
+  "Mobile app (the terminal is desktop-width; the desktop app is in beta)"
+ ],
+ "india_note": "For India-focused content, only name exchanges that are registered with FIU-IND at the time of posting (check the FIU-IND list) and that VyomQuant can actually route to; never encourage use of exchanges FIU-IND has issued notices against or blocked.",
+ "creator_program": "Zero upfront. Creators earn 20-40% of revenue from every paid user they bring, recurring for 12 months.",
+ "referral_program": "Friend gets 20% off their first month; referrer gets a free month when the friend subscribes.",
+ "plans": [
+  "Free (Explore): visual builder, backtesting (10/month), paper trading, 1 strategy, no card required",
+  "Trader (Automate): Rs 499/month or Rs 4,990/year (USD 6, EUR 6, GBP 5 per month): live trading, multi-exchange (2 connections), 3 strategies, 1 bot, 100 backtests/month, optimisation, marketplace subscriptions",
+  "Pro Quant (Quantify, most popular): Rs 999/month or Rs 9,990/year (USD 12): ML nodes and training, portfolio risk, versioning, comparison, publish to marketplace and earn 90%, 10 strategies, 3 bots, 5 exchange connections, 300 backtests/month",
+  "Business (Operate): Rs 2,499/month or Rs 24,990/year (USD 30): 25 strategies, 10 bots, 8 exchange connections, 1,000 backtests/month, advanced portfolio risk, operational monitoring, audit history, dedicated execution",
+  "Enterprise (Scale): custom capacity and pricing, talk to sales",
+  "Trader, Pro Quant and Business each have a 10-day trial for one unit of the payment currency; autopay starts on day 10 unless cancelled; one trial per account"
+ ]
 }

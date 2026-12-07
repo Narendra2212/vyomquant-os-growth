@@ -106,7 +106,7 @@ def pick_topic(plan: dict, index: int) -> str:
         "crypto trading platform (backtesting, paper trading, Signal Trace explanations, fees and "
         "slippage, Indian crypto tax mechanics, risk sizing). Avoid these recent topics: "
         f"{recent or 'none yet'}. JSON key: topic (one sentence, no hype, no return claims).",
-        fast=True)
+        fast=True, knowledge="content ideas angles education growth " + " ".join(recent[:5]))
     topic = str(out.get("topic") or "").strip()
     if not topic:
         raise ValueError("The model returned no topic.")
@@ -398,7 +398,8 @@ def carousel_copy(topic: str, angle: str) -> dict:
         "max 7 words, text max 35 words. Slide 6 is a takeaway plus a soft call to try "
         "VyomQuant's free backtester. No profit, return or win-rate claims; no guarantees.\n"
         "JSON keys: slides (list of objects with heading and text), caption (under 1500 "
-        "characters, ends with 5 relevant hashtags).", max_tokens=2500)
+        "characters, ends with 5 relevant hashtags).", max_tokens=2500,
+        knowledge=f"{topic} {angle}", channel="instagram")
     slides = [s for s in (out.get("slides") or []) if isinstance(s, dict)]
     if len(slides) < 2:
         raise ValueError("The model returned fewer than two slides.")

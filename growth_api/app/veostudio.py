@@ -449,7 +449,9 @@ motion, scale.
 
 JSON key: scenes -- a list of objects with keys label, prompt, negative_prompt.
 negative_prompt lists what to keep out of frame (for example "text, watermark, user interface,
-charts, numbers").""", max_tokens=3000)
+charts, numbers").""", max_tokens=3000,
+        knowledge=f"{topic or ''} {objective or ''} {audience or ''} advertising ads disclaimer",
+        channel="youtube_short")
 
     produced = data.get("scenes") or []
     out: list[dict] = []

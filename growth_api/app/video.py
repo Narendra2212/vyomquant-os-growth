@@ -362,7 +362,8 @@ JSON keys:
   reengage        exactly 2 strings: mid-roll re-engagement lines that tease what is coming
   broll           8-12 short visual search phrases, each 2-4 words, concrete and filmable
   caption_stats   the numbers worth putting on screen, as strings; empty list if none qualify
-""", max_tokens=3000)
+""", max_tokens=3000, channel="youtube",
+       knowledge=f"{project.topic or ''} {PILLARS[pillar]}")
 
     topic = (data.get("topic") or project.topic or "Systematic trading, explained").strip()[:200]
     if not data.get("beats"):
@@ -433,7 +434,9 @@ JSON keys:
               text or empty"}}
   short_hook  a 45-55 second standalone narration for the vertical cut: the hook plus the single
               strongest beat, ending on "the full breakdown is on the channel"
-""", max_tokens=8000)
+""", max_tokens=8000, channel="youtube",
+       knowledge=" ".join(str(x or "") for x in (project.topic, research.get("title"),
+                                                  research.get("knowledge_gap"))))
 
     narration = (data.get("narration") or "").strip()
     if len(narration.split()) < 400:
@@ -1606,7 +1609,8 @@ JSON keys:
   short_title  for the vertical cut, max 70 characters, ends with #Shorts
   short_text   an 80-word description for the vertical cut
   thumbnail    four words maximum, for a thumbnail a designer will set
-""", max_tokens=2500)
+""", max_tokens=2500, channel="youtube",
+       knowledge=f"{project.topic or ''} {research.get('title') or ''}")
 
     description = (data.get("description") or "").strip()
     if chapters:

@@ -57,6 +57,7 @@ STAGES: tuple[Stage, ...] = (
         Tab("Groups", "/admin/social/groups", min_role="editor"),
         Tab("Communities", "/admin/social/communities", min_role="editor"),
         Tab("API & webhooks", "/admin/developers", min_role="admin"),
+        Tab("AI knowledge", "/admin/knowledge", min_role="viewer"),
     )),
     Stage("create", "2 · Create", "Posts, carousels, videos", (
         Tab("Generate with AI", "/admin/pipeline/create"),

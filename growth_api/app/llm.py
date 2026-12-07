@@ -93,10 +93,14 @@ def _brand_brief() -> str:
     f = json.loads((Path(__file__).parent / "data" / "product_facts.json").read_text())
     caps = "\n".join(f"- {c}" for c in f["capabilities"])
     never = "\n".join(f"- {c}" for c in f["do_not_claim"])
+    plans = "\n".join(f"- {c}" for c in f.get("plans", []))
     return f"""You write for {f['name']} ({f['url']}). {f['one_liner']}
 
 What the product does (the ONLY product claims you may make):
 {caps}
+
+Plans and prices (quote only these):
+{plans}
 
 Positioning: {f['positioning']}
 Creator program: {f['creator_program']}
@@ -206,8 +210,16 @@ def _log_usage(model: str, response) -> None:
 
 
 def complete(prompt: str, *, fast: bool = False, max_tokens: int = 1200, system_extra: str = "",
-             json_object: bool = False) -> str:
+             json_object: bool = False, knowledge: str | None = None, channel: str = "") -> str:
+    """`knowledge`, when given, is the query (usually the topic) used to pick reference sections
+    from knowledge.py; `channel` pulls in that platform's posting rules. The knowledge block goes
+    after the brand brief so the brief stays the cached prefix."""
     model = MODEL_FAST if fast else MODEL_SMART
+    if knowledge is not None or channel:
+        from . import knowledge as kb
+        block = kb.context(knowledge or "", channel)
+        if block:
+            system_extra = (system_extra + "\n\n" if system_extra else "") + block
     extra: dict = {}
     if json_object:
         # Constrains the model to emit a single JSON object. Without it the reply arrives wrapped
@@ -278,7 +290,7 @@ Contact: {json.dumps(contact, ensure_ascii=False)}
 Rules: under 120 words; reference the personal_hook naturally if present; written by Narendra,
 founder; respectful of their audience; no profit claims about trading; one clear ask. If language
 is 'hi', write in simple Hinglish.
-JSON keys: subject, body.""")
+JSON keys: subject, body.""", knowledge="creator program creators marketplace " + str(contact.get("niche") or ""))
 
 
 def draft_activation(nudge: str, ctx: dict) -> dict:
@@ -289,7 +301,8 @@ Goal by nudge: no_backtest -> run first backtest from a template in 2 minutes;
 no_paper -> deploy their backtested strategy to paper trading (zero risk, real-time);
 paper_7d -> review Signal Trace of their paper trades and consider upgrading;
 churn_risk -> ask what's missing, offer a 15-min call.
-Under 100 words, one link placeholder {{{{cta_url}}}}. JSON keys: subject, body.""", fast=True)
+Under 100 words, one link placeholder {{{{cta_url}}}}. JSON keys: subject, body.""", fast=True,
+                         knowledge=f"{nudge} backtest paper trading signal trace plans activation")
 
 
 PLATFORM_SPECS = {
@@ -338,7 +351,8 @@ Topic: {topic}{extra}
 Teach something genuinely useful (backtesting pitfalls, overfitting, fees/slippage, Indian
 crypto tax mechanics, risk sizing, how Signal Trace explains a trade). Mention VyomQuant at most once.
 Native to the platform's culture; no generic marketing voice.
-JSON keys: title, body.""", max_tokens=2500)
+JSON keys: title, body.""", max_tokens=2500,
+                         knowledge=f"{topic} {angle or ''} {instruction or ''}", channel=channel)
 
 
 def creator_content_ideas(creator: dict) -> dict:
@@ -348,7 +362,8 @@ Write a short, friendly email from Narendra with 5 specific content ideas suited
 and niche (e.g. "I backtested X on Delta perpetuals with fees and tax: here's what changed"),
 each one line, all honest and educational. Remind them: tag links with ?c=video-name, add
 "#ad" disclosure and the line "Crypto products and NFTs are unregulated and can be highly risky."
-Under 180 words. JSON keys: body.""", fast=True)
+Under 180 words. JSON keys: body.""", fast=True,
+                         knowledge="creators content ideas " + json.dumps(creator, ensure_ascii=False)[:300])
 
 
 def partner_pitch(partner: dict) -> dict:
@@ -356,7 +371,8 @@ def partner_pitch(partner: dict) -> dict:
 Partner: {json.dumps(partner, ensure_ascii=False)}
 Propose something specific and mutually useful based on the angle (API/broker partnership, co-marketing,
 integration, guest content). Mention VyomQuant's users are systematic traders who generate
-API volume. Under 150 words; no hype; one clear next step. JSON keys: subject, body.""")
+API volume. Under 150 words; no hype; one clear next step. JSON keys: subject, body.""",
+                         knowledge="partners exchanges " + json.dumps(partner, ensure_ascii=False)[:300])
 
 
 def comparison_page(competitor: str) -> dict:
@@ -364,7 +380,8 @@ def comparison_page(competitor: str) -> dict:
 Structure: who each is for; feature comparison table (only well-known public features of
 {competitor}; say "check their site for current pricing" instead of quoting prices); where
 {competitor} is the better choice; where VyomQuant is; FAQ (4 questions). Fair and factual, no
-disparagement, no claims about trading results. JSON keys: title, body.""", max_tokens=4000)
+disparagement, no claims about trading results. JSON keys: title, body.""", max_tokens=4000,
+                         knowledge=f"seo comparison competitors {competitor}", channel="blog")
 
 
 def launch_kit(competitors: list) -> dict:
@@ -377,7 +394,8 @@ show_hn_title (starts with "Show HN: "), show_hn_body (technical, ~200 words),
 indie_hackers_post (build-in-public, ~250 words), reddit_algotrading_post (value-first, ~250 words),
 peerlist_post (~120 words), betalist_pitch (~80 words), topics (list of 6 tags),
 faq (list of 6 objects with q and a), alternative_to_blurbs (object: competitor -> one factual sentence on how VyomQuant differs).""",
-                         max_tokens=6000)
+                         max_tokens=6000,
+                         knowledge="launch comparison competitors plans pricing reddit " + " ".join(competitors))
 
 
 def write_report(metrics: dict) -> str:
