@@ -448,7 +448,38 @@ class TestInstagram:
         assert ready.ok is False
         assert "GROWTH_SECRET" in ready.detail
 
+    def test_it_never_asks_the_graph_host_for_account_type(self, manager, monkeypatch):
+        """`account_type` exists only on the Instagram-login host.
+
+        Asking for it on the Graph host answers "(#100) Tried accessing nonexisting field" and
+        fails the whole request, so `verify` reported needs_permission for a healthy credential
+        and blamed the account type. Found against a live account.
+        """
+        dest = make_destination(manager, platform="instagram", external="77001", name="@vq")
+        fake = FakeMeta({"id": "77001", "username": "vq", "media_count": 3,
+                         "followers_count": 793})
+        monkeypatch.setattr(meta, "request", fake)
+
+        verdict = instagram.verify(dest)
+
+        assert verdict.status == "active"
+        assert "account_type" not in fake.calls[0]["params"]["fields"]
+        assert "793 followers" in verdict.detail
+
+    def test_it_does_ask_the_instagram_login_host_for_account_type(self, manager, monkeypatch):
+        """On that host the field exists, and it is the only place the type can be checked."""
+        monkeypatch.setenv("INSTAGRAM_GRAPH_HOST", "https://graph.instagram.com")
+        dest = make_destination(manager, platform="instagram", external="77001", name="@vq")
+        fake = FakeMeta({"id": "77001", "username": "vq", "account_type": "BUSINESS"})
+        monkeypatch.setattr(meta, "request", fake)
+
+        verdict = instagram.verify(dest)
+
+        assert verdict.status == "active"
+        assert "account_type" in fake.calls[0]["params"]["fields"]
+
     def test_a_personal_account_is_reported_as_needing_a_switch(self, manager, monkeypatch):
+        monkeypatch.setenv("INSTAGRAM_GRAPH_HOST", "https://graph.instagram.com")
         dest = make_destination(manager, platform="instagram", external="77001", name="@vq")
         monkeypatch.setattr(meta, "request", FakeMeta(
             {"id": "77001", "username": "vq", "account_type": "PERSONAL"}))

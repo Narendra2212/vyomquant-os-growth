@@ -70,6 +70,25 @@ STATUS_POLL_SECONDS = 5.0
 READY_STATUS = "FINISHED"
 TERMINAL_BAD_STATUS: frozenset[str] = frozenset({"ERROR", "EXPIRED"})
 
+#: Fields `verify` asks for, which are NOT the same on the two login paths.
+#:
+#: `account_type` exists only on the Instagram-login host. Asking for it on the Graph host
+#: answers "(#100) Tried accessing nonexisting field (account_type)" and fails the whole
+#: request -- so `verify` reported `needs_permission` for a credential that was entirely
+#: healthy, and the detail blamed the account type. Found against a live account, not inferred.
+#:
+#: The Graph host has no equivalent field, so on that path the account type simply is not
+#: checked. That is the honest outcome rather than a gap: Meta only exposes a Page's
+#: `instagram_business_account` edge for a professional account, so an id obtained that way has
+#: already demonstrated what the check would have asked.
+GRAPH_FIELDS = "id,username,name,media_count,followers_count"
+IG_LOGIN_FIELDS = "id,username,account_type"
+
+
+def _profile_fields() -> str:
+    """The field list this deployment's login path actually supports."""
+    return IG_LOGIN_FIELDS if "graph.instagram.com" in _host() else GRAPH_FIELDS
+
 
 def enabled() -> bool:
     """Whether Instagram may be published to at all. False unless explicitly switched on."""
@@ -197,7 +216,7 @@ def verify(dest: dict) -> Verdict:
 
     try:
         profile = meta.request(_url(user_id),
-                               params={"fields": "id,username,account_type"}, token=token)
+                               params={"fields": _profile_fields()}, token=token)
     except meta.TokenExpired as exc:
         return Verdict(status="revoked", detail=str(exc))
     except meta.RateLimited as exc:
@@ -229,13 +248,17 @@ def verify(dest: dict) -> Verdict:
                     f"under Account type and tools."),
             metadata={"instagram_user_id": found or user_id, "username": username,
                       "account_type": kind})
+    followers = profile.get("followers_count")
+    media_count = profile.get("media_count")
     return Verdict(
         status="active",
         detail=(f"The token resolves to @{username or user_id}"
                 + (f" ({kind.title()})" if kind else "")
+                + (f", {followers} followers, {media_count} posts"
+                   if followers is not None and media_count is not None else "")
                 + ". Instagram does not report publish permission on this endpoint, so a first "
                   "publish is the real proof."),
-        permissions=("instagram_business_content_publish",),
+        permissions=("instagram_content_publish",),
         metadata={"instagram_user_id": found or user_id, "username": username,
                   "account_type": kind})
 
