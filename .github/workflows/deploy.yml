@@ -1,0 +1,166 @@
+# Deploy Growth OS to production on every push to main.
+#
+#   check   -> imports the app, applies every migration twice, runs the fast test gate
+#   release -> zips the commit, uploads it to s3://$DEPLOY_BUCKET/releases/<date>-<sha>.zip
+#   deploy  -> runs the VyomQuantGrowthDeploy SSM document on the production instance:
+#              back up EVERY database and verify the dump, and only then deploy the release
+#              (infra/aws/VyomQuantGrowthDeploy.ssm.yaml), then report health.
+#
+# One-time setup (repository Settings -> Secrets and variables -> Actions):
+#   secrets:   AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY   (the `github-actions` IAM user)
+#   variables: DEPLOY_BUCKET        bucket holding releases (terraform output -raw bucket)
+#              DEPLOY_INSTANCE_ID   optional, default i-0e56f710bca007605
+#              AWS_REGION           optional, default ap-south-1
+# IAM: attach infra/aws/least-privilege-proposal.policy.json, deploy-document.policy.json and
+# release-upload.policy.json to that user, and register the SSM document once. Steps in
+# infra/aws/github-deploy.md.
+name: deploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      import_workflows:
+        description: Re-import the n8n workflows as part of this deploy
+        type: boolean
+        default: false
+
+# Never two deploys at once, and never cancel one half-way through a migration.
+concurrency:
+  group: production-deploy
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  AWS_REGION: ${{ vars.AWS_REGION || 'ap-south-1' }}
+  INSTANCE_ID: ${{ vars.DEPLOY_INSTANCE_ID || 'i-0e56f710bca007605' }}
+  DOCUMENT: VyomQuantGrowthDeploy
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: growth
+          POSTGRES_PASSWORD: growth
+          POSTGRES_DB: growth
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U growth" --health-interval 5s --health-timeout 5s
+          --health-retries 20
+    env:
+      GROWTH_DB_URL: postgresql://growth:growth@localhost:5432/growth
+      PYTHONPATH: ${{ github.workspace }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: growth_api/requirements*.txt
+      - name: Install
+        run: |
+          pip install -r growth_api/requirements.txt
+          pip install pytest hypothesis httpx pillow
+      - name: The application imports
+        run: python scripts/import_check.py
+      - name: Every migration applies, twice
+        run: python scripts/check_migrations.py
+      - name: Fast test gate (content pipeline, publishing, jobs, nav)
+        run: >-
+          python -m pytest -q -p no:cacheprovider
+          tests/test_pipeline_setup.py tests/test_content_pipeline.py tests/test_autopilot.py
+          tests/test_social_oauth.py tests/test_social_publishing.py tests/test_jobs_notify.py
+          tests/test_media.py tests/test_repo_state.py
+
+  deploy:
+    needs: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Required configuration is present
+        env:
+          HAS_KEY: ${{ secrets.AWS_ACCESS_KEY_ID != '' }}
+          BUCKET: ${{ vars.DEPLOY_BUCKET }}
+        run: |
+          [ "$HAS_KEY" = "true" ] || { echo "::error::Add the AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY repository secrets."; exit 1; }
+          [ -n "$BUCKET" ] || { echo "::error::Set the DEPLOY_BUCKET repository variable (terraform output -raw bucket)."; exit 1; }
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: The instance is online and the deploy document is registered
+        run: |
+          aws sts get-caller-identity --query Arn --output text
+          PING=$(aws ssm describe-instance-information \
+                   --filters "Key=InstanceIds,Values=$INSTANCE_ID" \
+                   --query 'InstanceInformationList[0].PingStatus' --output text)
+          echo "instance $INSTANCE_ID: $PING"
+          [ "$PING" = "Online" ] || { echo "::error::$INSTANCE_ID is not reachable through SSM ($PING)."; exit 1; }
+          aws ssm describe-document --name "$DOCUMENT" --query 'Document.Status' --output text \
+            || { echo "::error::Register the $DOCUMENT SSM document first (infra/aws/github-deploy.md)."; exit 1; }
+
+      - name: Build and upload the release
+        id: release
+        env:
+          BUCKET: ${{ vars.DEPLOY_BUCKET }}
+        run: |
+          KEY="releases/$(date -u +%Y-%m-%d)-${GITHUB_SHA::7}.zip"
+          # git archive ships exactly the committed tree: no .env, no backups, no .git.
+          git archive --format=zip -o release.zip HEAD
+          ls -lh release.zip
+          aws s3 cp release.zip "s3://$BUCKET/$KEY" --only-show-errors
+          echo "key=$KEY" >> "$GITHUB_OUTPUT"
+
+      - name: Back up every database, then deploy
+        id: send
+        env:
+          BUCKET: ${{ vars.DEPLOY_BUCKET }}
+          KEY: ${{ steps.release.outputs.key }}
+          IMPORT: ${{ inputs.import_workflows && '--import-workflows' || '' }}
+        run: |
+          PARAMS=$(python3 -c 'import json,os; print(json.dumps({
+              "releaseKey":[os.environ["KEY"]], "bucket":[os.environ["BUCKET"]],
+              "region":[os.environ["AWS_REGION"]], "importWorkflows":[os.environ["IMPORT"]]}))')
+          CID=$(aws ssm send-command --instance-ids "$INSTANCE_ID" --document-name "$DOCUMENT" \
+                  --timeout-seconds 1800 --comment "growth-os ${GITHUB_SHA::7}" \
+                  --parameters "$PARAMS" --query Command.CommandId --output text)
+          echo "command $CID"
+          echo "cid=$CID" >> "$GITHUB_OUTPUT"
+          for i in $(seq 1 200); do
+            ST=$(aws ssm get-command-invocation --command-id "$CID" --instance-id "$INSTANCE_ID" \
+                   --query Status --output text 2>/dev/null || echo Pending)
+            case "$ST" in Success|Failed|Cancelled|TimedOut|Cancelling) break;; esac
+            sleep 10
+          done
+          echo "status: $ST"
+          for step in backupThenDeploy reportHealth; do
+            echo "::group::$step"
+            aws ssm get-command-invocation --command-id "$CID" --instance-id "$INSTANCE_ID" \
+              --plugin-name "$step" \
+              --query '[Status,StandardOutputContent,StandardErrorContent]' --output text \
+              | tail -80 || true
+            echo "::endgroup::"
+          done
+          [ "$ST" = "Success" ] || { echo "::error::Deploy finished with status $ST. Nothing rolls back automatically: by now migrations may have run. Read the output above; the pre-deploy dump is in /opt/vq/app/backups on the instance."; exit 1; }
+
+      - name: The public site answers
+        run: |
+          for i in $(seq 1 18); do
+            curl -fsS https://growth.vyomquant.in/health && exit 0
+            sleep 10
+          done
+          echo "::error::https://growth.vyomquant.in/health did not answer within 3 minutes."
+          exit 1
