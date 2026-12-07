@@ -12,6 +12,15 @@ from growth_api.app.auth import CURRENT_USER, REQUEST_CTX, RequestCtx
 Q = chr(34)
 
 
+@pytest.fixture(autouse=True)
+def _reset_identity():
+    """These tests set a fake signed-in user (id 7) that exists in no table. Left set, it leaks
+    into later test files, whose audit writes then fail on the users foreign key."""
+    yield
+    CURRENT_USER.set(None)
+    REQUEST_CTX.set(None)
+
+
 def _render(role, path, active, pending=0):
     CURRENT_USER.set({"id": 7, "email": "t@vyomquant.in", "name": "Tester", "role": role})
     REQUEST_CTX.set(RequestCtx(path, frozenset()))

@@ -496,7 +496,8 @@ def _generate(client, topic, platforms, angle="feature"):
 
 def test_studio_home_lists_features_and_platforms(client):
     page = client.get("/admin/studio").text
-    assert "Connects to 110+ crypto exchanges" in page       # from product_facts.json
+    assert "29 built-in indicators" in page                  # from product_facts.json
+    assert "110+" not in page                                 # retired: only 6 exchanges take orders
     # Long-form and manual-only channels; short-form is made on Generate with AI.
     assert 'value="devto"' in page and 'value="tradingview"' in page
     assert 'value="youtube_short"' not in page and 'href="/admin/pipeline/create"' in page
