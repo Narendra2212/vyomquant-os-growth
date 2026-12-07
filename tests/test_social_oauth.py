@@ -138,20 +138,36 @@ def identity(ident="77", handle="vyomquant_algo"):
 # configuration
 # =============================================================================================
 
+def _no_public_url(monkeypatch):
+    """Without a public https address the redirect cannot be derived, so it must be named."""
+    from growth_api.app import common
+    monkeypatch.delenv("GROWTH_PUBLIC_URL", raising=False)
+    monkeypatch.setattr(common, "APP_URL", "")
+
+
 class TestConfigured:
     def test_a_fully_configured_platform_is_ready(self):
         assert oauth.configured("x")[0] is True
 
     @pytest.mark.parametrize("missing", ["X_CLIENT_ID", "X_CLIENT_SECRET", "X_REDIRECT_URI"])
     def test_each_missing_variable_is_named(self, monkeypatch, missing):
+        _no_public_url(monkeypatch)
         monkeypatch.delenv(missing, raising=False)
         ok, why = oauth.configured("x")
         assert ok is False
         assert missing in why
 
     def test_a_redirect_mismatch_is_warned_about(self, monkeypatch):
+        _no_public_url(monkeypatch)
         monkeypatch.delenv("X_REDIRECT_URI", raising=False)
         assert "mismatch is rejected by the platform" in oauth.configured("x")[1]
+
+    def test_the_redirect_defaults_from_the_public_address(self, monkeypatch):
+        monkeypatch.delenv("X_REDIRECT_URI", raising=False)
+        monkeypatch.setenv("GROWTH_PUBLIC_URL", "https://growth.example.com")
+        assert oauth.configured("x")[0] is True
+        assert oauth.redirect_uri("x") == ("https://growth.example.com/admin/social/oauth/x/"
+                                           "callback")
 
     def test_no_encryption_key_blocks_the_flow(self, monkeypatch):
         """Tokens are stored encrypted, so a flow that could not store one is not started."""
@@ -611,6 +627,7 @@ class TestRoutes:
 
     def test_the_accounts_page_explains_an_unconfigured_platform(self, admin, monkeypatch):
         """A missing button is a mystery; a stated reason is a task."""
+        _no_public_url(monkeypatch)
         monkeypatch.delenv("X_REDIRECT_URI", raising=False)
         page = client_for(admin).get("/admin/social/accounts").text
         assert "X_REDIRECT_URI" in page
