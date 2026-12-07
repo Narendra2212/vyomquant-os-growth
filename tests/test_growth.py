@@ -453,8 +453,11 @@ def test_dashboard_empty_and_with_data(client):
     assert "₹4,500" in page                    # revenue + creator revenue (3 x 1500)
     assert "100% of revenue" in page
     assert "Ran a backtest" in page            # funnel
-    for href in ("/admin/studio", "/approvals", "/admin/manual", "/admin/affiliates", "/admin/payouts", "/admin/launch"):
-        assert f'href="{href}"' in page        # shared navigation
+    # Shared navigation: content pages are reached through the five-stage workspace, whose
+    # stages are in the sidebar; the old content hrefs are tabs inside those stages.
+    for href in ("/admin/pipeline/create", "/admin/pipeline/review", "/admin/pipeline/publish",
+                 "/admin/affiliates", "/admin/payouts", "/admin/launch"):
+        assert f'href="{href}"' in page
 
 
 def test_all_admin_pages_share_layout(client):
@@ -565,8 +568,12 @@ def test_manual_queue_separates_scheduled(client, studio_llm):
     yt, rd = q("SELECT id FROM drafts ORDER BY channel DESC")   # youtube_short, reddit
     client.post(f"/admin/studio/draft/{yt['id']}", data={"action": "schedule", "when": "2099-05-05T18:00"})
     client.post(f"/admin/studio/draft/{rd['id']}", data={"action": "approve"})
+    # /admin/manual now redirects into the one manual-posting page of the Publish stage.
     page = client.get("/admin/manual").text
-    assert "Due now (1)" in page and "Scheduled for later (1)" in page and "Scheduled 05 May 18:00" in page
+    drafts = page[page.index('id=drafts'):]
+    assert "Scheduled for later (1)" in drafts and "Scheduled 05 May 18:00" in drafts
+    due = drafts[:drafts.index("Scheduled for later")]
+    assert "reddit" in due and "youtube_short" not in due
 
 
 # ---------- team sign-in ----------
@@ -595,7 +602,9 @@ def test_invite_flow_and_editor_permissions(client):
     assert anon().get(path).text.count("Link expired") == 1        # invite works once
     page = ed.get("/admin").text
     nav = page[page.index("<nav id=sidebar"):page.index("</nav>")]
-    assert "Priya · editor" in page and 'href="/admin/studio"' in nav
+    assert "Priya · editor" in page and 'href="/admin/pipeline/create"' in nav
+    create = ed.get("/admin/pipeline/create").text      # the studio is a tab of the Create stage
+    assert 'href="/admin/studio"' in create[create.index('<nav class=ws'):]
     assert 'href="/admin/payouts"' not in page and 'href="/admin/team"' not in page
     assert ed.get("/admin/studio").status_code == 200
     assert ed.get("/admin/payouts").status_code == 403

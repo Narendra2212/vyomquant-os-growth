@@ -568,10 +568,12 @@ class TestRendering:
         assert 'href="/admin/video"' in body
 
     def test_the_nav_entry_is_declared_once(self):
-        entries = [e for e in nav.FIRST_PARTY if e.href == "/admin/video"]
-        assert len(entries) == 1
-        assert entries[0].min_role == "viewer"
-        assert entries[0].group == "Content"
+        """The video studio is one tab of the Create stage of the content workspace."""
+        from growth_api.app import workspace
+        tabs = [t for s in workspace.STAGES for t in s.tabs if t.href == "/admin/video"]
+        assert len(tabs) == 1
+        assert tabs[0].min_role == "viewer"
+        assert workspace.locate("/admin/video")[0].key == "create"
 
 
 # ---------------------------------------------------------------------------------------------

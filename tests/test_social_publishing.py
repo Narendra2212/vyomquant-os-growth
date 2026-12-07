@@ -1144,7 +1144,9 @@ class TestSurfaceRenders:
         assert "Membership of a community is not permission" in page
 
     def test_the_nav_offers_social_publishing(self, manager):
-        assert "Social publishing" in client_for(manager).get("/admin/social").text
+        # The old social overview is now the Setup stage of the content workspace.
+        page = client_for(manager).get("/admin/social").text
+        assert "1 · Setup" in page and 'href="/admin/social/accounts"' in page
 
 
 class TestSurfaceNeverLeaksASecret:

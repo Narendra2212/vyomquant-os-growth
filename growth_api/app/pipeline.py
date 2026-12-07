@@ -256,6 +256,10 @@ def _platform_card(section: settings.Section, org_id: int, rows: dict, user) -> 
     usable = [d for d in dests if d["status"] in social.PUBLISHABLE_STATUS]
     state = ("<span class=pill>manual posting</span>" if manual
              else _pill(ready.ok, "API ready", "not set up"))
+    if ready.mode and not manual:
+        # The live route (api, bot+webhook, ...) -- what the old social overview showed.
+        state += f' <span class=pill>route: {esc(ready.mode)}</span>'
+
     open_attr = "" if (ready.ok or manual) and usable else " open"
 
     oauth_html = ""
@@ -382,11 +386,7 @@ def pipeline_setup(user=Depends(require_viewer), msg: str = "", error: str = "")
 <p class=muted>For each platform: paste its keys and switch it on, connect the account, then add
 the places to post (channels, communities, subreddits). "Add, verify and enable" checks the
 credential with the platform and records your posting confirmation in one go.</p>
-{platforms}
-<p class=muted>Advanced: <a href="/admin/social/accounts">accounts</a> ·
-<a href="/admin/social/destinations">all destinations and community rules</a> ·
-<a href="/admin/social/groups">destination groups</a> · <a href="/admin/veo">Veo studio</a> ·
-<a href="/admin/creative">creative studio</a></p>"""
+{platforms}"""
     return _page("Pipeline setup", "setup", body, user, org_id)
 
 

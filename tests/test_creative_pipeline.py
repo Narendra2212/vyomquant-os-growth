@@ -739,17 +739,17 @@ class TestExistingPipelineRegression:
         for label in ("OBS recording", "Vizard clip", "Adobe Express graphic", "Veo footage"):
             assert label in response.text
 
-    def test_the_sidebar_gained_the_creative_studio_without_moving_anything(self):
-        """order_hint 13 sits between the Veo studio and the media library, so nothing a role
-        already saw moves relative to anything else."""
-        from growth_api.app import nav
+    def test_the_creative_studio_is_a_tab_of_the_create_stage(self):
+        """Content is one five-stage workspace; the creative studio is a Create tab, and the
+        Create stage is in the sidebar for every role that could see the studio before."""
+        from growth_api.app import nav, workspace
 
+        stage, tab = workspace.locate("/admin/creative")
+        assert stage.key == "create" and tab.href == "/admin/creative"
+        assert workspace.locate("/admin/creative/composer")[0].key == "create"
         groups, _active = nav.build_nav("viewer", pending=0)
         content = next(g for g in groups if g.name == "Content")
-        labels = [i.label for i in content.items]
-        assert "Creative studio" in labels
-        assert labels.index("Veo video studio") < labels.index("Creative studio")
-        assert labels.index("Creative studio") < labels.index("Media library")
+        assert stage.href in [i.href for i in content.items]
 
     def test_the_existing_jobs_page_still_renders_with_the_new_kinds(self):
         user = make_user("admin")
