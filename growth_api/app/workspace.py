@@ -61,10 +61,10 @@ STAGES: tuple[Stage, ...] = (
         Tab("Schedules", "/admin/autopilot"),
         Tab("Write a post", "/admin/social/compose"),
         Tab("Videos", "/admin/video"),
-        Tab("AI footage (Veo)", "/admin/veo"),
+        Tab("AI footage", "/admin/veo"),
         Tab("Clips & design", "/admin/creative"),
         Tab("Media library", "/admin/media"),
-        Tab("Long-form drafts", "/admin/studio", min_role="editor"),
+        Tab("Long-form", "/admin/studio", min_role="editor"),
     )),
     Stage("review", "3 · Review", "Approve what goes out", (
         Tab("Inbox", "/admin/pipeline/review", also=("/approvals",)),

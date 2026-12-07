@@ -42,6 +42,7 @@ svg text{fill:var(--muted);font-size:11px}.flash{padding:10px 14px;border-radius
 
 SIDEBAR_STYLE = """
 .shell{display:grid;grid-template-columns:248px minmax(0,1fr);gap:0;max-width:1180px;margin:auto}
+.shell>main{margin:0;align-self:start;width:100%;box-sizing:border-box}
 #sidebar{display:block;border-right:1px solid var(--line);background:var(--panel);padding:12px 8px;
          position:sticky;top:48px;align-self:start;max-height:calc(100vh - 48px);overflow-y:auto}
 #sidebar ul{list-style:none;margin:2px 0 8px;padding:0}

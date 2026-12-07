@@ -365,7 +365,7 @@ because permission belongs to the place and not to the credential.</p>
   </div>
   <button>Connect account</button>
 </form>
-<p><a href="/admin/social">&larr; Back to social publishing</a></p>""",
+<p><a href="/admin/pipeline">&larr; Content pipeline</a></p>""",
                       "social", notify.unread_count(user["id"]))
 
 
@@ -694,7 +694,7 @@ credential can post there <i>and</i> a manager has confirmed that posting there 
 {cards}
 <h2>Add a destination</h2>
 {form}
-<p><a href="/admin/social">&larr; Back to social publishing</a></p>""",
+<p><a href="/admin/pipeline">&larr; Content pipeline</a></p>""",
                       "social", notify.unread_count(user["id"]))
 
 
@@ -925,7 +925,7 @@ def groups_page(user=Depends(require_editor), msg: str = "", error: str = ""):
 {_flash(msg, error)}
 <div class=warnbox><b>No destination is configured.</b> A group is a set of places, so
 <a href="/admin/social/destinations">add some first</a>.</div>
-<p><a href="/admin/social">&larr; Back to social publishing</a></p>""",
+<p><a href="/admin/pipeline">&larr; Content pipeline</a></p>""",
                           "social", notify.unread_count(user["id"]))
 
     cards = "".join(_group_card(row, org_id, destinations) for row in groups) or (
@@ -950,7 +950,7 @@ be confirmed, permitted and within its posting frequency, and the approval queue
     placeholder="All three identities, for product launches">
   <div style="margin-top:12px"><button>Create group</button></div>
 </form>
-<p><a href="/admin/social">&larr; Back to social publishing</a></p>""",
+<p><a href="/admin/pipeline">&larr; Content pipeline</a></p>""",
                       "social", notify.unread_count(user["id"]))
 
 
@@ -1129,7 +1129,7 @@ beyond the click — registrations, trials and paid subscriptions. Tying a signu
 means writing to <code>attributions</code>, which is one row per user, first touch wins, and feeds
 commission; that is a decision about the money model rather than about analytics, so it is left
 undone rather than guessed at.</p>
-<p><a href="/admin/social">&larr; Back to social publishing</a></p>""",
+<p><a href="/admin/pipeline">&larr; Content pipeline</a></p>""",
                       "social", notify.unread_count(user["id"]))
 
 
@@ -1335,7 +1335,7 @@ is not here — it is in the <a href="/admin/publishing">approval queue</a>.</p>
     &rarr;</a>
 </div>
 {''.join(days)}
-<p><a href="/admin/social">&larr; Back to social publishing</a></p>""",
+<p><a href="/admin/pipeline">&larr; Content pipeline</a></p>""",
                       "social", notify.unread_count(user["id"]))
 
 
@@ -1434,7 +1434,7 @@ def compose_page(user=Depends(require_editor), msg: str = "", error: str = "", g
 {_flash(msg, error)}
 <div class=warnbox><b>No destination is configured.</b> A campaign goes to places, so
 <a href="/admin/social/destinations">add at least one</a> first.</div>
-<p><a href="/admin/social">&larr; Back to social publishing</a></p>""",
+<p><a href="/admin/pipeline">&larr; Content pipeline</a></p>""",
                           "social", notify.unread_count(user["id"]))
 
     # A group narrows the *default selection*, never the list. Every destination stays visible
@@ -1536,7 +1536,7 @@ destination's copy starts from this."></textarea>
 
   <div style="margin-top:14px"><button>Create and review</button></div>
 </form>
-<p><a href="/admin/social">&larr; Back to social publishing</a></p>""",
+<p><a href="/admin/pipeline">&larr; Content pipeline</a></p>""",
                       "social", notify.unread_count(user["id"]))
 
 
@@ -1811,7 +1811,7 @@ def export_page(target_id: int, user=Depends(require_viewer)):
 <div class=warnbox><b>{esc(target["platform"])} has no manual export.</b> It is only built for
 platforms that may lack an authorised automated route. Publish this from
 <a href="/admin/publishing/{target["item_id"]}">the publishing item</a>.</div>
-<p><a href="/admin/social">&larr; Back to social publishing</a></p>""",
+<p><a href="/admin/pipeline">&larr; Content pipeline</a></p>""",
                           "social", notify.unread_count(user["id"]))
 
     pack = pack_fn(target, dest)
@@ -1863,7 +1863,7 @@ nothing here changes it, and nothing is sent automatically.</p>
 <a href="/admin/publishing/{target["item_id"]}">the publishing item</a> so the history is
 complete. This page does not mark anything published, because only the platform's own
 confirmation does that.</p>
-<p><a href="/admin/social">&larr; Back to social publishing</a></p>""",
+<p><a href="/admin/pipeline">&larr; Content pipeline</a></p>""",
                       "social", notify.unread_count(user["id"]))
 
 

@@ -697,7 +697,7 @@ def autopilot_page(user=Depends(require_viewer), msg: str = "", error: str = "")
     dest_opts = "".join(
         f'<label class=chk><input type=checkbox name=destination_ids value="{d["id"]}"> '
         f'{esc(d["platform"])} · {esc(d["destination_name"])}</label><br>' for d in usable) \
-        or "<i>No active destinations yet. Connect and verify one on /admin/social.</i>"
+        or "<i>No active destinations yet. Connect and verify one in <a href=\"/admin/pipeline/setup\">Setup</a>.</i>"
     angle_opts = "".join(
         f'<label class=chk><input type=checkbox name=angles value="{a}" checked> {a}</label> '
         for a in llm.ANGLES)
@@ -717,13 +717,13 @@ def autopilot_page(user=Depends(require_viewer), msg: str = "", error: str = "")
       <input name=post_hour_utc type=number min=0 max=23 value=4 style="width:90px"></div>
   </div>
   <div style="margin-top:8px"><label>Format</label>
-    <select name=format style="width:auto">
+    <select name=format style="width:100%;max-width:100%">
       <option value="text">Text post per platform (LinkedIn, X, Threads, Telegram, Discord,
         Reddit, Bluesky, Mastodon, Dev.to, WhatsApp, TradingView)</option>
-      <option value="carousel">Image carousel (Instagram, LinkedIn-style slides, Telegram,
-        Discord, X, Threads, Facebook, Bluesky, Mastodon)</option>
+      <option value="carousel">Image carousel (Instagram, TikTok photos, Pinterest, LinkedIn-style
+        slides, Telegram, Discord, X, Threads, Facebook, Bluesky, Mastodon)</option>
       <option value="video">Narrated video: long cut to YouTube, vertical short to Shorts,
-        Reels, Threads, X, Telegram, Discord</option>
+        Reels, TikTok, Pinterest, Threads, X, Telegram, Discord</option>
     </select></div>
   <div style="margin-top:8px"><label>Destinations</label><br>{dest_opts}</div>
   <div style="margin-top:8px"><label>Angles</label><br>{angle_opts}</div>
@@ -734,21 +734,25 @@ def autopilot_page(user=Depends(require_viewer), msg: str = "", error: str = "")
   {"" if is_admin else "<span class=muted>An administrator creates plans.</span>"}
 </form>"""
 
-    from . import carousel, video
-    gaps = [f"video {k}: {why}" for k, (ok, why) in video.capabilities().items() if not ok]
-    c_ok, c_why = carousel.available()
-    if not c_ok:
-        gaps.append(f"carousel: {c_why}")
-    worker_note = ("" if not gaps else
-                   '<div class=warnbox><b>On this host:</b> ' + esc("; ".join(gaps)) +
-                   '. Video and carousel plans run on the worker; this is only a problem if the '
-                   'worker reports the same.</div>')
+    from . import settings as _settings
+    engine = _settings.video_engine()
+    caps = engine["caps"] or {}
+    # Optional extras (stock footage, AI clips) are not gaps: a plan still renders without them.
+    optional = ("pexels", "veo")
+    gaps = [f"{k}: {v[1]}" for k, v in caps.items()
+            if isinstance(v, (list, tuple)) and len(v) == 2 and not v[0]
+            and not k.startswith(optional)]
+    if engine["where"] == "none":
+        worker_note = ('<div class=warnbox><b>No video engine is running.</b> Carousel and video '
+                       'plans wait until the media worker is back.</div>')
+    elif gaps:
+        worker_note = ('<div class=warnbox><b>Video engine (' + esc(engine["where"]) + '):</b> '
+                       + esc("; ".join(gaps)) + '</div>')
+    else:
+        worker_note = ""
     body = f"""<h1>Content autopilot</h1>
 {flash}
 {worker_note}
-<p><a href="/admin/social/manual-queue">Manual posting queue</a> (WhatsApp, TradingView, Reddit
-in manual mode) &middot; <a href="/admin/video">Video projects</a> &middot;
-<a href="/admin/publishing">Approval queue</a></p>
 <p class=muted>Plans draft AI content for your destinations on a cadence and file it for review.
 Nothing publishes without approval unless the organisation owner sets a plan to auto-approve —
 and even then the compliance gate and each destination's rules still apply. Autopilot is {state}</p>
@@ -758,7 +762,7 @@ and even then the compliance gate and each destination's rules still apply. Auto
 <h2>Recent runs</h2>
 <table><tr><th>When</th><th>Plan</th><th>Result</th><th>Topic</th><th>Detail</th><th></th></tr>
 {run_rows or "<tr><td colspan=6 class=muted>Nothing has fired yet.</td></tr>"}</table>
-<p><a href="/admin/social">&larr; Social publishing</a></p>"""
+<p><a href="/admin/pipeline">&larr; Content pipeline</a></p>"""
     return admin_page("Content autopilot", body, "autopilot", notify.unread_count(user["id"]))
 
 

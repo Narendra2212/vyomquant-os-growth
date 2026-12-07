@@ -392,7 +392,17 @@ def video_overview(user=Depends(require_viewer), msg: str = "", error: str = "")
     POST behind it is `editor`, which is where the decision belongs.
     """
     org_id = require_org()
-    caps = video.capabilities()
+    # The worker's own report when one is live: the API image deliberately has no voice engine,
+    # so probing this host would flag gaps the worker does not have.
+    from . import settings as _settings
+    engine = _settings.video_engine()
+    if engine["where"] == "worker":
+        caps = {k: (bool(v[0]), str(v[1])) for k, v in (engine["caps"] or {}).items()
+                if isinstance(v, (list, tuple)) and len(v) == 2}
+        cap_where = "the media worker (from its latest heartbeat)"
+    else:
+        caps = video.capabilities()
+        cap_where = "this host (no media worker is reporting)"
     projects = list_projects(org_id)
     stalled = stalled_heavy_jobs(org_id)
 
@@ -478,10 +488,9 @@ def video_overview(user=Depends(require_viewer), msg: str = "", error: str = "")
 </div>
 
 <div class=card>
-  <h3>Render host capabilities</h3>
-  <p class=muted>Probed on every page load, on whichever host serves this request. The render
-  stages run on the media worker, so a capability missing here is only decisive if this process
-  is also the one running them.</p>
+  <h3>Video engine capabilities</h3>
+  <p class=muted>As reported by {esc(cap_where)}. Pexels and Veo are optional: without them
+  B-roll falls back to a plain background, which still renders.</p>
   <table><tr><th>Capability</th><th>State</th><th>Detail</th></tr>{cap_rows}</table>
 </div>
 """

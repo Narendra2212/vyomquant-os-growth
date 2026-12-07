@@ -44,10 +44,12 @@ QUICK_DEFAULTS = {
 }
 
 FORMATS = (("text", "Text posts", "One post written for each platform's style and limits."),
-           ("carousel", "Image carousel", "4–8 branded slides + caption (Instagram, Threads, "
-                                          "X, Telegram, Discord, Facebook, Bluesky, Mastodon)."),
+           ("carousel", "Image carousel", "4–8 branded slides + caption (Instagram, TikTok "
+                                          "photos, Pinterest, Threads, X, Telegram, Discord, "
+                                          "Facebook, Bluesky, Mastodon)."),
            ("video", "Narrated video", "Script, voice-over, b-roll, render: long cut to YouTube, "
-                                       "vertical Short to Shorts, Reels, X, Threads, Telegram…"))
+                                       "vertical Short to Shorts, Reels, TikTok, Pinterest, X, "
+                                       "Threads, Telegram…"))
 
 PENDING_TARGET = ("awaiting_review", "changes_requested", "draft")
 
@@ -262,7 +264,9 @@ def _platform_card(section: settings.Section, org_id: int, rows: dict, user) -> 
         # The live route (api, bot+webhook, ...) -- what the old social overview showed.
         state += f' <span class=pill>route: {esc(ready.mode)}</span>'
 
-    open_attr = "" if (ready.ok or manual) and usable else " open"
+    # Closed by default: a page of sixteen open forms is unreadable. A "configure" link or a
+    # save lands on #sec-<key>, and the page script opens that one section.
+    open_attr = ""
 
     oauth_html = ""
     if section.oauth:
@@ -371,15 +375,21 @@ def pipeline_setup(user=Depends(require_viewer), msg: str = "", error: str = "")
         '<code>python -c "from cryptography.fernet import Fernet; '
         'print(Fernet.generate_key().decode())"</code>) and restart. Switches, ids and '
         'handles can already be saved here.</div>')
+    def collapsible(sec, extra: str = "") -> str:
+        named = [f for f in sec.fields if f.kind != "flag"] or list(sec.fields)
+        done = sum(1 for f in named if settings.status(f.name, rows)["is_set"])
+        pill = (_pill(True, "set") if named and done == len(named) else
+                f'<span class=pill>{done} of {len(named)} set</span>' if done else
+                '<span class=pill>not set</span>')
+        return (f'<details class=card id="sec-{esc(sec.key)}" style="margin-bottom:10px">'
+                f'<summary><b>{esc(sec.title)}</b> {pill}</summary>'
+                f'<p class=muted>{esc(sec.purpose)}</p>{_steps_list(sec)}'
+                f'{_section_form(sec, rows, user)}{extra}</details>')
+
     foundation = "".join(
-        f'<div class=card id="sec-{esc(s.key)}"><h3 style="margin-top:0">{esc(s.title)}</h3>'
-        f'<p class=muted>{esc(s.purpose)}</p>{_steps_list(s)}{_section_form(s, rows, user)}'
-        f'{_postiz_panel(user) if s.key == "postiz" else ""}</div>'
+        collapsible(s, _postiz_panel(user) if s.key == "postiz" else "")
         for s in settings.SECTIONS if s.group == "foundation")
-    video = "".join(
-        f'<div class=card id="sec-{esc(s.key)}"><h3 style="margin-top:0">{esc(s.title)}</h3>'
-        f'<p class=muted>{esc(s.purpose)}</p>{_steps_list(s)}{_section_form(s, rows, user)}</div>'
-        for s in settings.SECTIONS if s.group == "video")
+    video = "".join(collapsible(s) for s in settings.SECTIONS if s.group == "video")
     platforms = "".join(_platform_card(s, org_id, rows, user)
                         for s in settings.SECTIONS if s.group == "platform")
     body = f"""{_flash(msg, error)}
@@ -389,7 +399,18 @@ def pipeline_setup(user=Depends(require_viewer), msg: str = "", error: str = "")
 <p class=muted>For each platform: paste its keys and switch it on, connect the account, then add
 the places to post (channels, communities, subreddits). "Add, verify and enable" checks the
 credential with the platform and records your posting confirmation in one go.</p>
-{platforms}"""
+{platforms}
+<script>
+(function () {{
+  function openTarget() {{
+    var id = decodeURIComponent((location.hash || "").slice(1));
+    var el = id && document.getElementById(id);
+    if (el && el.tagName === "DETAILS") {{ el.open = true; el.scrollIntoView(); }}
+  }}
+  window.addEventListener("hashchange", openTarget);
+  openTarget();
+}})();
+</script>"""
     return _page("Pipeline setup", "setup", body, user, org_id)
 
 
