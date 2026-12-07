@@ -344,7 +344,7 @@ def _developers(user, org: int, *, msg: str = "", error: str = "", reveal: str =
 scoped to the workspace you are in. Reference: <code>GET /api/v1/me</code>,
 <code>/destinations</code>, <code>/posts</code>, <code>POST /posts</code>, <code>/media</code>,
 <code>/comments</code>, <code>POST /comments/{{id}}/reply</code>, with
-<code>Authorization: Bearer vq_…</code>. Full details: <a href="/docs#/public-api">API docs</a>.</p>
+<code>Authorization: Bearer vq_…</code>. Full reference: <code>docs/engagement-api-workspaces.md</code>.</p>
 <h2>API keys</h2><div class=card><table><tr><th>Key</th><th>Last used</th><th></th></tr>
 {keys or '<tr><td colspan=3 class=muted>No keys yet.</td></tr>'}</table>
 <form method=post action="/admin/developers/keys" class=row style="gap:10px;align-items:flex-end;margin-top:10px">
