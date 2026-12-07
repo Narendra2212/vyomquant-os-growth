@@ -19,7 +19,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
 from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse
 from pydantic import BaseModel
 
-from . import (affiliates, autopilot, legal, pipeline, compliance, creative, dashboard, ingest, integrations, jobs, launch,
+from . import (affiliates, autopilot, engageui, publicapi, workspaces, legal, pipeline, compliance, creative, dashboard, ingest, integrations, jobs, launch,
                llm, linking, mailer, media, notify, obsdevice, portal, products, publishing,
                readiness, referrals, saaslink, socialui, studio, tasks, team, veostudio,
                videostudio)
@@ -196,6 +196,9 @@ app.include_router(obsdevice.router)
 # had no callers, so a `video_projects` row -- which is what every campaign dropdown in the
 # creative studio selects from -- could only be made by hand in SQL.
 app.include_router(videostudio.router)
+app.include_router(publicapi.router)
+app.include_router(engageui.router)
+app.include_router(workspaces.router)
 
 JOIN_URL = f"{affiliates.PUBLIC_URL}/join"
 
