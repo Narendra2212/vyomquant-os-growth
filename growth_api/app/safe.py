@@ -195,6 +195,8 @@ def safe_http_exception(
 FIRST_PARTY_SECRET_ENVS: tuple[str, ...] = (
     "XAI_API_KEY",
     "POSTIZ_API_KEY",
+    "TIKTOK_CLIENT_SECRET",
+    "PINTEREST_CLIENT_SECRET",
     "SMTP_PASSWORD",
     "GROWTH_SECRET",
     "GROWTH_API_KEY",

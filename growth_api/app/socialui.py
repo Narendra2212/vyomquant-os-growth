@@ -68,7 +68,7 @@ router = APIRouter(tags=["social"])
 #: destination nothing could validate.
 MANAGED: tuple[str, ...] = ("discord", "telegram", "reddit", "x", "facebook", "instagram",
                             "threads", "bluesky", "mastodon", "linkedin", "devto", "youtube",
-                            "whatsapp", "tradingview")
+                            "whatsapp", "tradingview", "tiktok", "pinterest")
 
 DESTINATION_TYPES = ("channel", "group", "subreddit", "profile", "webhook", "thread")
 
@@ -76,6 +76,11 @@ DESTINATION_TYPES = ("channel", "group", "subreddit", "profile", "webhook", "thr
 #: the connect form, because "external destination id" is not a phrase anyone has seen in the
 #: Discord client.
 PLACE_HINT = {
+    "tiktok": ("Account",
+               "Type 'me'. TikTok posts to the account connected with 'Connect account'."),
+    "pinterest": ("Board name",
+                  "The board's name exactly as it appears on Pinterest (or its numeric id). "
+                  "Verify resolves the name to the board."),
     "discord": ("Channel ID",
                 "Right-click the channel in Discord with Developer Mode on, then Copy Channel ID. "
                 "For a webhook destination this is still the channel id; the webhook URL goes in "

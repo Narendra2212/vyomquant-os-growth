@@ -55,7 +55,9 @@ router = APIRouter(tags=["autopilot"])
 
 #: Platforms that cannot be drafted from text alone, with the reason. A firing skips them by name
 #: rather than filing an item the reviewer could never approve.
-NEEDS_MEDIA = {"instagram": "Instagram has no text-only post", "youtube": "YouTube needs a video"}
+NEEDS_MEDIA = {"instagram": "Instagram has no text-only post", "youtube": "YouTube needs a video",
+               "tiktok": "TikTok needs a video or photos",
+               "pinterest": "every Pinterest pin needs an image or a video"}
 
 
 def enabled() -> bool:

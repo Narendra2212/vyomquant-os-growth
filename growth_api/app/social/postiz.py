@@ -44,7 +44,7 @@ import time
 import uuid
 from datetime import datetime, timedelta, timezone
 
-from .. import connectors, jobs
+from .. import connectors
 from ..db import one, q
 from . import (Provider, Readiness, Verdict, assets_of, destination_of, posts_of,
                pre_publish_block, record_post, rest)
@@ -73,9 +73,6 @@ IDENTIFIERS: dict[str, tuple[str, ...]] = {
 }
 PLATFORM_OF: dict[str, str] = {ident: key for key, idents in IDENTIFIERS.items()
                                for ident in idents}
-
-#: Platforms only Postiz reaches in this application (no native provider exists).
-RELAY_ONLY: frozenset[str] = frozenset({"tiktok", "pinterest"})
 
 _CACHE: dict = {"at": 0.0, "rows": None, "error": ""}
 CACHE_SECONDS = 600
@@ -441,13 +438,6 @@ def publish(target: dict, dest: dict | None = None) -> dict:
                       "re-checked automatically; nothing will be posted twice.")}
 
 
-def provider(platform: str, label: str) -> Provider:
-    """A relay-only provider, for platforms nothing else here can reach (TikTok, Pinterest)."""
-    return Provider(key=platform, label=label, publish=publish, verify=verify,
-                    readiness=lambda: readiness(platform), modes=("postiz",),
-                    many_destinations=True)
-
-
 def route(native: Provider) -> Provider:
     """Wrap a native provider so Postiz destinations, and unconfigured platforms, use Postiz."""
     from dataclasses import replace
@@ -487,35 +477,5 @@ def route(native: Provider) -> Provider:
                    modes=tuple(dict.fromkeys(native.modes + ("postiz",))))
 
 
-# ---------------------------------------------------------------------------------------------
-# the confirmation sweep
-# ---------------------------------------------------------------------------------------------
-
-def sweep_pending() -> None:
-    """Re-check targets handed to Postiz whose confirmation had not arrived. Cheap, idempotent."""
-    if not enabled():
-        return
-    rows = q("""SELECT t.id, t.org_id FROM social_platform_targets t
-                  JOIN social_platform_post_data p ON p.target_id = t.id
-                 WHERE t.status = 'failed' AND p.provider_request_id LIKE 'postiz:%%'
-                   AND p.provider_post_id = '' AND t.updated_at > now() - interval '2 days'
-                 LIMIT 50""")
-    bucket = datetime.now(timezone.utc).strftime("%Y%m%d%H") + str(
-        datetime.now(timezone.utc).minute // 15)
-    for row in rows:
-        jobs.enqueue("postiz_confirm", {"target_id": row["id"]}, org_id=row["org_id"],
-                     idempotency_key=f"postiz-confirm:{row['id']}:{bucket}", max_attempts=1)
-
-
-@jobs.handler("postiz_confirm")
-def confirm_job(job: dict) -> dict:
-    """Put a pending target back through the gate; `publish` re-checks instead of re-sending."""
-    from .. import publishing
-    target_id = int(job["payload"]["target_id"])
-    target = one("SELECT * FROM social_platform_targets WHERE id = %s", (target_id,))
-    if target is None or target["status"] != "failed" or _pending(target) is None:
-        return {"skipped": target_id}
-    publishing.release_publish_key(target_id)
-    q("""UPDATE social_platform_targets SET status = 'approved', updated_at = now()
-          WHERE id = %s AND status = 'failed'""", (target_id,))
-    return publishing.publish_target(target_id)
+# The confirmation sweep for asynchronous publishes (this relay and TikTok) lives in
+# `social/sweeps.py` as `sweep_unconfirmed`.

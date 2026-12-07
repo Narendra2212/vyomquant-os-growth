@@ -40,6 +40,7 @@ QUICK_DEFAULTS = {
     "reddit": ("subreddit", "api"), "bluesky": ("profile", "api"),
     "mastodon": ("profile", "api"), "devto": ("profile", "api"),
     "whatsapp": ("channel", "manual"), "tradingview": ("profile", "manual"),
+    "tiktok": ("profile", "api"), "pinterest": ("channel", "api"),
 }
 
 FORMATS = (("text", "Text posts", "One post written for each platform's style and limits."),
