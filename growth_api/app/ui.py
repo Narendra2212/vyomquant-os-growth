@@ -108,6 +108,21 @@ def admin_page(title: str, body: str, active: str = "", pending: int | None = No
     path = ctx.path if ctx else ""
     collapsed = ctx.nav_collapsed if ctx else frozenset()
 
+    # The content workspace: every content page belongs to one stage of one workflow, so it
+    # shows the stage bar and its stage's tabs, and the sidebar lights the stage. Pages keep
+    # passing their old `active` keys; the mapping lives in workspace, not in twelve modules.
+    from . import workspace
+    from .auth import ROLE_RANK
+
+    found = workspace.locate(path) if path else None
+    if found:
+        active = found[0].key
+        body = workspace.bar(path, ROLE_RANK.get(role, 0)) + body
+    else:
+        active = workspace.LEGACY_ACTIVE.get(active, active)
+    # The badge counts everything in the one Review inbox, whichever page is rendering.
+    pending = None
+
     groups, active_key = nav.build_nav(
         role, path=path, active=active, pending=pending, collapsed=collapsed
     )
@@ -131,7 +146,7 @@ def admin_page(title: str, body: str, active: str = "", pending: int | None = No
 
     return f"""<!doctype html><html lang=en><head><meta charset=utf-8>
 <meta name=viewport content="width=device-width,initial-scale=1"><title>{esc(title)} - VyomQuant Growth</title>
-<style>{STYLE}{SIDEBAR_STYLE}</style></head><body>
+<style>{STYLE}{SIDEBAR_STYLE}{workspace.STYLE}</style></head><body>
 <header><div class=bar><a class=brand href="/admin">Vyom<span>Quant</span> Growth</a>
 <label for=navtoggle class=menubtn>Menu</label></div></header>
 <input type=checkbox id=navtoggle class=navtoggle aria-label="Show navigation">

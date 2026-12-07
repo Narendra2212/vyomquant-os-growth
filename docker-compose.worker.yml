@@ -79,7 +79,12 @@ services:
     environment:
       # Claim only the kinds the web host must not run. `all` makes this a general worker,
       # which is what a single-host deployment would want if it ran this at all.
-      WORKER_KINDS: heavy
+      # `heavy` by default. The production worker sets WORKER_KINDS=all in its .env
+      # (scripts/worker_env_publish.sh): the web host only ticks the queue every 15 minutes
+      # (n8n workflow 16), so a video's light stages -- research, script -- would each wait up
+      # to 15 minutes; this process polls continuously. Both claim from one queue with row
+      # locks, so sharing the light kinds is safe, and the web host's tick remains a fallback.
+      WORKER_KINDS: ${WORKER_KINDS:-heavy}
       # The web host's database, over the private peering. DB_HOST is the database host's
       # private address (172.26.10.52 for vq-growth-2gb); see "DATABASE CONNECTIVITY" above.
       GROWTH_DB_URL: postgresql://growth:${POSTGRES_PASSWORD}@${DB_HOST:-postgres}:5432/growth

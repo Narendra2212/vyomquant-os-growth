@@ -6,6 +6,7 @@
 # rather than maintained by hand in a second place. Only the lines that differ are rewritten:
 #
 #   DB_HOST          this host's private address, reached over the VPC peering
+#   WORKER_KINDS     all: the worker polls continuously, the web host every 15 minutes
 #   MEDIA_BACKEND    s3, the storage both hosts share
 #   MEDIA_S3_BUCKET  the media bucket
 #   AWS_*            removed: the worker uses its EC2 instance role, never a static key
@@ -27,9 +28,10 @@ PRIVATE_IP=${PRIVATE_IP:-$(hostname -I | awk '{print $1}')}
 TMP=$(mktemp)
 trap 'rm -f "$TMP"' EXIT
 chmod 600 "$TMP"
-grep -vE '^(DB_HOST|MEDIA_BACKEND|MEDIA_S3_BUCKET|MEDIA_S3_PREFIX|AWS_ACCESS_KEY_ID|AWS_SECRET_ACCESS_KEY|AWS_SESSION_TOKEN|AWS_REGION|PG_BIND_ADDR)=' .env > "$TMP"
+grep -vE '^(WORKER_KINDS|DB_HOST|MEDIA_BACKEND|MEDIA_S3_BUCKET|MEDIA_S3_PREFIX|AWS_ACCESS_KEY_ID|AWS_SECRET_ACCESS_KEY|AWS_SESSION_TOKEN|AWS_REGION|PG_BIND_ADDR)=' .env > "$TMP"
 cat >> "$TMP" <<EOF
 DB_HOST=$PRIVATE_IP
+WORKER_KINDS=all
 MEDIA_BACKEND=s3
 MEDIA_S3_BUCKET=$MEDIA_BUCKET
 AWS_REGION=$REGION

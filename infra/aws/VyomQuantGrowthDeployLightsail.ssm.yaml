@@ -28,6 +28,15 @@ mainSteps:
       runCommand:
         - set -eu
         - sudo -u ubuntu -H /srv/vq/app/scripts/deploy.sh
+  # The media worker derives its .env from this host's. Republishing it on every deploy means a
+  # credential changed here reaches the worker on the next deploy, not whenever someone
+  # remembers. Best effort: a failure here must not fail a deploy that already succeeded.
+  - action: aws:runShellScript
+    name: publishWorkerEnv
+    inputs:
+      timeoutSeconds: "60"
+      runCommand:
+        - bash /srv/vq/app/scripts/worker_env_publish.sh || echo "worker.env not republished"
   - action: aws:runShellScript
     name: reportHealth
     inputs:

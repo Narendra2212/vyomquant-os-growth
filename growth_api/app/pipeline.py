@@ -20,7 +20,7 @@ import os
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 
-from . import autopilot, crypto, llm, media, notify, publishing, settings, social
+from . import autopilot, crypto, llm, media, notify, publishing, settings, social, socialui
 from .auth import ROLE_RANK, audit
 from .common import require_admin, require_viewer
 from .db import one, q
@@ -29,12 +29,6 @@ from .ui import admin_page, esc
 
 log = logging.getLogger(__name__)
 router = APIRouter()
-
-STEPS = (("setup", "1 · Setup", "Connect platforms, AI and video"),
-         ("create", "2 · Create", "Generate posts, carousels, videos"),
-         ("review", "3 · Review", "Approve what goes out"),
-         ("publish", "4 · Publish", "Automatic and manual posting"),
-         ("results", "5 · Results", "What went out"))
 
 #: How a quick-connected destination is recorded on each platform: (type, route).
 QUICK_DEFAULTS = {
@@ -70,21 +64,6 @@ def _flash(msg: str, error: str) -> str:
             + (f'<div class=card style="padding:8px 12px">{esc(msg)}</div>' if msg else ""))
 
 
-def _steps(active: str, counts: dict | None = None) -> str:
-    counts = counts or {}
-    parts = []
-    for key, label, sub in STEPS:
-        badge = counts.get(key)
-        badge_html = f' <span class=badge>{badge}</span>' if badge else ""
-        style = ("background:var(--accent,#2563eb);color:#fff" if key == active else "")
-        parts.append(f'<a class="btn ghost" style="{style};text-align:left;flex:1;min-width:150px"'
-                     f' href="/admin/pipeline/{key}"><b>{esc(label)}</b>{badge_html}'
-                     f'<br><span style="font-size:11px;opacity:.8">{esc(sub)}</span></a>')
-    return ('<div class=row style="gap:6px;margin:8px 0 16px;flex-wrap:wrap;'
-            'align-items:stretch">'
-            + "".join(parts) + "</div>")
-
-
 def _counts(org_id: int) -> dict:
     row = one(f"""SELECT
         count(*) FILTER (WHERE status IN {PENDING_TARGET!r}) AS review,
@@ -96,11 +75,11 @@ def _counts(org_id: int) -> dict:
 
 
 def _page(title: str, active: str, body: str, user, org_id: int) -> str:
+    """A pipeline page. The stage bar and tabs come from workspace via admin_page."""
     style = ("<style>.pipe .pill{white-space:nowrap}.pipe form label:not(.chk){display:block;"
              "margin-bottom:2px}.pipe details>summary{cursor:pointer}</style>")
-    head = f"{style}<h1>Content pipeline</h1>{_steps(active, _counts(org_id))}"
-    body = f"<div class=pipe>{body}</div>"
-    return admin_page(title, head + body, "pipeline", notify.unread_count(user["id"]))
+    body = f"{style}<h1>{esc(title)}</h1><div class=pipe>{body}</div>"
+    return admin_page(title, body, active, notify.unread_count(user["id"]))
 
 
 def _pill(ok: bool, yes: str = "ready", no: str = "not ready") -> str:
@@ -161,6 +140,10 @@ def pipeline_home(user=Depends(require_viewer)):
     if counts["review"]:
         todo.append(("Review", f"{counts['review']} post(s) are waiting for approval.",
                      "/admin/pipeline/review"))
+    drafts_waiting = one("SELECT count(*) AS n FROM drafts WHERE status = 'pending'")["n"]
+    if drafts_waiting:
+        todo.append(("Review", f"{drafts_waiting} email/outreach/long-form draft(s) are waiting.",
+                     "/admin/pipeline/review#drafts"))
     failed = one("""SELECT count(*) AS n FROM social_platform_targets
                      WHERE org_id = %s AND status = 'failed'""", (org_id,))["n"]
     if failed:
@@ -182,6 +165,7 @@ def pipeline_home(user=Depends(require_viewer)):
 videos), review it, and let it publish automatically to every connected platform. WhatsApp
 Channels and TradingView have no posting API, so they land in a one-click manual queue.</p>
 <h2>What needs attention</h2>{todo_html}
+{socialui._blocked_card(socialui.held_by_rule(org_id))}
 <div class=two style="gap:16px">
 <div class=card><h3 style="margin-top:0">Engines</h3>
 <table><tr><td>AI writing (xAI)</td><td>{_pill(ai_ok, 'ready', 'no key')}</td></tr>
@@ -555,28 +539,16 @@ def pipeline_create(user=Depends(require_viewer), msg: str = "", error: str = ""
         + f"</td><td>{esc((r['topic'] or '')[:70])}</td><td class=muted>{esc((r['detail'] or '')[:140])}</td><td>"
         + (f"<a href='/admin/publishing/{r['item_id']}'>review →</a>" if r["item_id"] else "")
         + "</td></tr>" for r in runs)
-    plans = q("""SELECT name, enabled, format, posts_per_week FROM autopilot_plans
-                  WHERE org_id = %s AND NOT one_off ORDER BY id DESC""", (org_id,))
-    plan_list = ", ".join(f"{esc(p['name'])} ({esc(p['format'])}, {p['posts_per_week']}/wk, "
-                          f"{'on' if p['enabled'] else 'paused'})" for p in plans) or "none yet"
-
     body = f"""{_flash(msg, error)}
 <div class=row style="gap:6px;margin-bottom:8px">{tabs}</div>
 {form}
-<div class=card><h3 style="margin-top:0">On a schedule</h3>
-<p>Plans generate content on a cadence (e.g. 3 posts/week, a carousel on Mondays, a video
-every Friday) and file it for review. Plans: {plan_list}. Scheduled firing is
-{_pill(autopilot.enabled(), 'on', 'off')} <a href="/admin/pipeline/setup#sec-autopilot">switch</a>.</p>
-<a class="btn ghost" href="/admin/autopilot">Manage scheduled plans →</a></div>
+<p class=muted>To generate on a cadence instead (e.g. 3 posts a week, a video every Friday), use
+the <a href="/admin/autopilot">Schedules</a> tab. Scheduled firing is
+{_pill(autopilot.enabled(), 'on', 'off')} (<a href="/admin/pipeline/setup#sec-autopilot">switch</a>).</p>
 <h2>In progress and recent</h2>
 <table><tr><th>When</th><th>Request</th><th>Status</th><th>Topic</th><th>Detail</th><th></th></tr>
 {run_rows or "<tr><td colspan=6 class=muted>Nothing generated yet.</td></tr>"}</table>
-<div class=card><b>Hands-on tools</b> (for full manual control):
-<a href="/admin/studio">Content studio</a> (pick platforms, edit drafts) ·
-<a href="/admin/video">Video pipeline</a> (every stage, retry, edit script) ·
-<a href="/admin/veo">Veo studio</a> · <a href="/admin/creative">Creative studio</a> (OBS,
-clipping) · <a href="/admin/media">Media library</a> ·
-<a href="/admin/social/compose">Compose a post</a></div>"""
+"""
     return _page("Create content", "create", body, user, org_id)
 
 
@@ -606,6 +578,9 @@ async def pipeline_create_run(request: Request, user=Depends(require_admin)):
 
 @router.get("/admin/pipeline/review", response_class=HTMLResponse)
 def pipeline_review(user=Depends(require_viewer)):
+    """The one Review inbox. Two kinds of work used to wait in two queues on two pages --
+    social posts on Publishing approvals, email/outreach/long-form drafts on Approvals. Both are
+    listed here; a social post opens its per-platform review, a draft is decided in place."""
     org_id = require_org()
     items = q(f"""SELECT i.id, i.title, i.status, i.created_at, i.asset_id, i.video_project_id,
                          array_agg(DISTINCT t.platform) AS platforms,
@@ -622,14 +597,41 @@ def pipeline_review(user=Depends(require_viewer)):
         f"<td><a class=btn href='/admin/publishing/{i['id']}'>Review</a></td></tr>"
         for i in items)
     can_decide = publishing.is_reviewer(user)
-    body = f"""<p class=muted>Every generated item has already passed the compliance check (risk
-disclaimers, no return promises). Open an item to read each platform's version, edit, then approve
-— approved items publish at their scheduled time, or immediately if none is set.
-{"" if can_decide else "<b>Approving needs the manager role.</b>"}</p>
+    can_edit = ROLE_RANK.get(user["role"], 0) >= ROLE_RANK["editor"]
+    drafts = q("""SELECT d.id, d.kind, d.channel, d.subject, d.body, d.compliance, d.created_at,
+                         c.name, c.email
+                    FROM drafts d LEFT JOIN contacts c ON c.id = d.contact_id
+                   WHERE d.status = 'pending' ORDER BY d.created_at LIMIT 100""")
+    cards = []
+    for d in drafts:
+        comp = d["compliance"] or {}
+        warn = "".join(f"<li>{esc(w.get('rule'))}: {esc(w.get('match'))}</li>"
+                       for w in comp.get("warnings", []))
+        who = (f" · to {esc(d['name'] or '')} &lt;{esc(d['email'])}&gt;" if d["email"] else "")
+        buttons = ('<button name=action value=approve class=ok>Approve</button> '
+                   '<button name=action value=reject class=bad>Reject</button>'
+                   if can_edit else '<span class=muted>An editor decides drafts.</span>')
+        cards.append(
+            f'<details class=card><summary><span class=pill>{esc(d["channel"])}</span> '
+            f'<b>{esc((d["subject"] or d["body"] or "")[:90])}</b> '
+            f'<span class=muted>#{d["id"]} · {esc(d["kind"])}{who} · '
+            f'{d["created_at"]:%m-%d %H:%M}</span></summary>'
+            f'<form method=post action="/approvals/{d["id"]}" style="margin-top:8px">'
+            f'<input name=subject value="{esc(d["subject"] or "")}" style="width:100%">'
+            f'<textarea name=body rows=8 style="width:100%">{esc(d["body"])}</textarea>'
+            + (f'<ul class=muted>{warn}</ul>' if warn else "")
+            + f'{buttons}</form></details>')
+    body = f"""<p class=muted>Everything waiting for a decision, in one place. Every item has
+already passed the compliance check (risk disclaimers, no return promises); edits are re-checked
+when approved. Approved social posts publish at their scheduled time, or straight away if none is
+set. {"" if can_decide else "<b>Approving social posts needs the manager role.</b>"}</p>
+<h2>Social posts <span class=muted>({len(items)})</span></h2>
 <table><tr><th>Created</th><th>Item</th><th>Kind</th><th>Platforms</th><th></th></tr>
-{rows or "<tr><td colspan=5 class=muted>Nothing is waiting for review.</td></tr>"}</table>
-<p><a href="/admin/publishing">Full approval queue (bulk approve, history) →</a> ·
-<a href="/approvals">Email and lifecycle drafts →</a></p>"""
+{rows or "<tr><td colspan=5 class=muted>No social posts are waiting.</td></tr>"}</table>
+<p class=muted>Approve many at once, set the approval policy, or see decided items on the
+<a href="/admin/publishing">Bulk &amp; history</a> tab.</p>
+<h2 id=drafts>Email, outreach and long-form drafts <span class=muted>({len(drafts)})</span></h2>
+{"".join(cards) or '<div class=card muted>No drafts are waiting.</div>'}"""
     return _page("Review", "review", body, user, org_id)
 
 
@@ -667,14 +669,11 @@ def pipeline_publish(user=Depends(require_viewer)):
     body = f"""<p class=muted>Approved posts go out on their own at the scheduled time. The scheduler
 runs every few minutes; X, YouTube, Instagram and the rest are posted through their APIs.
 WhatsApp Channels, TradingView, and Reddit until it grants API access, have no automated route:
-they appear in the <a href="/admin/social/manual-queue">manual queue</a> with the text copied and
-media attached, ready to paste.</p>
-<div class=two style="gap:16px"><div class=card><h3 style="margin-top:0">How each platform posts</h3>
+they appear on the <a href="/admin/social/manual-queue">Manual posting</a> tab with the text
+copied and media attached, ready to paste. Drag to reschedule on the
+<a href="/admin/social/calendar">Calendar</a> tab.</p>
+<div class=card><h3 style="margin-top:0">How each platform posts</h3>
 <table><tr><th>Platform</th><th>Mode</th><th>Destinations</th><th></th></tr>{auto_rows}</table></div>
-<div class=card><h3 style="margin-top:0">Queues</h3>
-<p><a class=btn href="/admin/social/manual-queue">Manual posting queue →</a></p>
-<p><a class="btn ghost" href="/admin/social/calendar">Calendar (drag to reschedule) →</a></p>
-<p><a class="btn ghost" href="/admin/manual">Older manual drafts →</a></p></div></div>
 <h2>Going out next</h2>
 <table><tr><th>When</th><th>Platform</th><th>Status</th><th>Item</th><th></th></tr>
 {up_rows or "<tr><td colspan=5 class=muted>Nothing approved is waiting.</td></tr>"}</table>
@@ -713,5 +712,6 @@ def pipeline_results(user=Depends(require_viewer)):
 <h2>Recent posts</h2>
 <table><tr><th>When</th><th>Platform</th><th>Item</th><th>Link</th></tr>
 {rows or "<tr><td colspan=4 class=muted>No posts yet.</td></tr>"}</table>
-<p><a href="/admin/social/analytics">Engagement and click analytics →</a></p>"""
+<p class=muted>Engagement and clicks per post are on the
+<a href="/admin/social/analytics">Analytics</a> tab.</p>"""
     return _page("Results", "results", body, user, org_id)

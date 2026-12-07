@@ -105,7 +105,7 @@ def dashboard():
          f'<span class=muted>{100 * float(k["creator_revenue_30d"]) / float(k["revenue_30d"]):.0f}% of revenue</span>' if float(k["revenue_30d"]) else ""),
         ("Active creators", f"{k['active_creators']}",
          f'<a href="/admin/affiliates">{k["creator_applications"]} new applications</a>' if k["creator_applications"] else ""),
-        ("Waiting for you", f"{k['pending']}", ('<a href="/approvals">Open approvals →</a>' if can("editor") else "")
+        ("Waiting for you", f"{k['pending']}", ('<a href="/admin/pipeline/review">Open the review inbox →</a>' if can("editor") else "")
          if k["pending"] else '<span class=muted>Inbox zero</span>'),
         ("Sent / posted (7d)", f"{k['sent_7d']}", ""),
         ("Commissions owed", inr(k["commissions_owed"]),
@@ -136,7 +136,7 @@ def dashboard():
         or f'<tr><td class=muted colspan=3>Nothing scheduled.{" <a href=/admin/studio>Create content →</a>" if can("editor") else ""}</td></tr>'
 
     body = f"""<div class=row style="justify-content:space-between"><h1>Dashboard</h1>
-{'<a class=btn href="/admin/studio">+ Create content</a>' if can("editor") else ''}</div>
+{'<a class=btn href="/admin/pipeline/create">+ Create content</a>' if can("editor") else ''}</div>
 <div class=grid>{kpi_html}</div>
 <div class=two>
  <div class=card><b>Signups per day</b> <span class=muted>last 30 days</span>{bar_chart([d['label'] for d in days], [d['n'] for d in days])}</div>

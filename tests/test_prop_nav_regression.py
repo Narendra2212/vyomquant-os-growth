@@ -7,7 +7,7 @@ Validates: Requirements 2.4, 2.5, 2.6
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-from growth_api.app import nav
+from growth_api.app import nav, workspace
 
 from nav_strategies import ROLES, registries
 
@@ -33,13 +33,26 @@ def legacy_for(role):
     return [(href, label) for href, label, need in LEGACY_NAV if RANK[role] >= RANK[need]]
 
 
+def _reachable(href, rendered_hrefs):
+    """A legacy page is reachable when it is still a sidebar entry, or when it is a tab (or
+    redirects into a tab) of a content-workspace stage whose sidebar entry the role sees.
+
+    The content pages (studio, approvals, manual posting) stopped being sidebar entries when
+    content became one five-stage workflow (workspace.py); they survive as tabs of the stage
+    that owns them, which is what this checks instead of an exact label match."""
+    if href in rendered_hrefs:
+        return True
+    found = workspace.locate(href)
+    return bool(found) and found[0].href in rendered_hrefs
+
+
 @settings(max_examples=100, deadline=None)
 @given(registry=registries(), role=st.sampled_from(ROLES))
-def test_every_legacy_entry_survives_with_its_label(registry, role):
+def test_every_legacy_entry_stays_reachable(registry, role):
     groups, _ = nav.build_nav(role, pending=0, registry=registry)
-    rendered = {(i.href, i.label) for g in groups for i in g.items}
-    for pair in legacy_for(role):
-        assert pair in rendered, (role, pair)
+    rendered = {i.href for g in groups for i in g.items}
+    for href, _label in legacy_for(role):
+        assert _reachable(href, rendered), (role, href)
 
 
 @settings(max_examples=50, deadline=None)

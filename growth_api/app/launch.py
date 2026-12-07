@@ -138,8 +138,12 @@ def comparison(competitor: str | None = None):
 
 # ---------------- manual posting queue ----------------
 
-@router.get("/admin/manual", response_class=HTMLResponse, dependencies=[Depends(require_editor)])
-def manual_queue():
+def legacy_manual_cards() -> tuple[int, str]:
+    """Approved drafts a person posts by hand (Quora, Medium, Hashnode, blog, ...), as cards.
+
+    Rendered inside the one manual-posting queue (socialui.manual_queue) beside the social
+    posts that need pasting, so there is one place to post by hand rather than two pages.
+    Returns (how many are due now, html)."""
     tz = os.getenv("DISPLAY_TZ", "Asia/Kolkata")
     rows = q(f"""SELECT d.*, c.name, c.channel_url, to_char(d.scheduled_at AT TIME ZONE '{tz}', 'DD Mon HH24:MI') sched,
                    (d.scheduled_at IS NOT NULL AND d.scheduled_at > now()) later
@@ -156,10 +160,16 @@ def manual_queue():
       <form method=post action="/admin/manual/{r['id']}"><button class=ok>Mark posted / sent</button></form></div></div>"""
     due = [r for r in rows if not r["later"]]
     later = [r for r in rows if r["later"]]
-    body = f"<h1>Post manually</h1><h2>Due now ({len(due)})</h2>" + ("".join(card(r) for r in due) or "<div class=card muted>Nothing waiting.</div>")
+    out = "".join(card(r) for r in due) or "<div class=card muted>Nothing waiting.</div>"
     if later:
-        body += f"<h2>Scheduled for later ({len(later)})</h2>" + "".join(card(r) for r in later)
-    return admin_page("Post manually", body, "manual")
+        out += f"<h3>Scheduled for later ({len(later)})</h3>" + "".join(card(r) for r in later)
+    return len(due), out
+
+
+@router.get("/admin/manual", dependencies=[Depends(require_editor)])
+def manual_queue():
+    """Merged into the one manual-posting queue."""
+    return RedirectResponse("/admin/social/manual-queue#drafts", status_code=303)
 
 
 @router.post("/admin/manual/{draft_id}", dependencies=[Depends(require_editor)])
@@ -169,4 +179,4 @@ def manual_done(draft_id: int):
     audit("marked_posted", f"draft #{draft_id} ({d['channel'] if d else '?'})")
     if d and d["kind"] == "partner" and d["contact_id"]:
         q("UPDATE contacts SET stage='contacted' WHERE id=%s", (d["contact_id"],))
-    return RedirectResponse("/admin/manual", status_code=303)
+    return RedirectResponse("/admin/social/manual-queue#drafts", status_code=303)

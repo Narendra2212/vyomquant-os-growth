@@ -215,76 +215,23 @@ def _reviewer_or_403(user) -> None:
 # overview
 # ---------------------------------------------------------------------------------------------
 
-@router.get("/admin/social", response_class=HTMLResponse)
-def overview(user=Depends(require_viewer), msg: str = "", error: str = ""):
-    """Every platform, what it still needs, and which route is live.
+@router.get("/admin/social")
+def overview(user=Depends(require_viewer)):
+    """Merged into the content pipeline. This page showed every platform's readiness, which
+    Setup now shows with the forms to fix it, and the posts held by a rule, which the pipeline
+    overview's "What needs attention" now lists."""
+    return RedirectResponse("/admin/pipeline/setup", status_code=303)
 
-    The readiness text comes from the provider rather than from this page, so a platform's setup
-    instructions live next to the code that needs them and cannot drift out of date here.
-    """
-    org_id = require_org()
-    social.register()
 
-    cards = "".join(_platform_card(org_id, key) for key in MANAGED)
-    key_note = ""
-    if not crypto.available():
-        key_note = (
-            '<div class=warnbox><b>No credential encryption key is configured.</b> '
-            + esc(crypto.unavailable_reason())
-            + ' Destinations that carry their own credential — a Discord webhook, a '
-              'per-organisation bot token — cannot be stored until it is set. Nothing is stored '
-              'unencrypted in the meantime.</div>')
-
-    # This page is `viewer` and the groups page is `editor`. Rendering the link to a viewer
-    # would offer them a 403, which is a worse answer than not offering it: the page is nothing
-    # but create and membership forms, so a viewer has nothing to do there.
-    groups_link = ('<a class="btn ghost" href="/admin/social/groups">Groups</a>'
-                   if auth.ROLE_RANK.get(user["role"], 0)
-                   >= auth.ROLE_RANK["editor"] else "")
-    held = q("""SELECT t.id, t.item_id, t.platform, t.last_error, i.title,
+def held_by_rule(org_id: int) -> list[dict]:
+    """Approved targets a rule refused: the worklist _blocked_card renders."""
+    return q("""SELECT t.id, t.item_id, t.platform, t.last_error, i.title,
                        d.destination_name
                   FROM social_platform_targets t
                   JOIN social_content_items i ON i.id = t.item_id
              LEFT JOIN social_destinations d ON d.id = t.destination_id
                  WHERE t.org_id = %s AND t.status = 'blocked'
               ORDER BY t.updated_at DESC LIMIT 10""", (org_id,))
-    counts = one("""SELECT
-                      count(*) FILTER (WHERE status = 'active')           AS active,
-                      count(*) FILTER (WHERE status = 'unverified')       AS unverified,
-                      count(*) FILTER (WHERE status = 'needs_permission') AS blocked,
-                      count(*) FILTER (WHERE posting_confirmed_at IS NULL) AS unconfirmed,
-                      count(*)                                            AS total
-                    FROM social_destinations WHERE org_id = %s""", (org_id,)) or {}
-
-    return admin_page("Social publishing", f"""
-<h1>Social publishing</h1>
-{_flash(msg, error)}{key_note}
-<p class=muted>Connecting and governing destinations. Approvals, scheduling, retry and publishing
-history stay on <a href="/admin/publishing">Publishing approvals</a> — there is one approval
-queue, not two.</p>
-
-<div class=card>
-  <div class=row>
-    <div><b>{counts.get('total') or 0}</b> <span class=muted>destinations</span></div>
-    <div><span class="pill ok">{counts.get('active') or 0} active</span></div>
-    <div><span class="pill warn">{counts.get('unverified') or 0} unverified</span></div>
-    <div><span class="pill bad">{counts.get('blocked') or 0} blocked</span></div>
-    <div><span class=pill>{counts.get('unconfirmed') or 0} awaiting confirmation</span></div>
-  </div>
-  <div class=row style="margin-top:10px">
-    <a class=btn href="/admin/social/compose">Compose a campaign</a>
-    <a class="btn ghost" href="/admin/social/calendar">Calendar</a>
-    <a class="btn ghost" href="/admin/social/analytics">Analytics</a>
-    <a class="btn ghost" href="/admin/social/destinations">Destinations</a>
-    {groups_link}
-    <a class="btn ghost" href="/admin/social/accounts">Accounts</a>
-    <a class="btn ghost" href="/admin/publishing">Approval queue</a>
-  </div>
-</div>
-
-{_blocked_card(held)}
-<h2>Platforms</h2>
-{cards}""", "social", notify.unread_count(user["id"]))
 
 
 def _blocked_card(held: list[dict]) -> str:
@@ -2090,11 +2037,17 @@ def manual_queue(user=Depends(require_viewer)):
         f'<td>{r["updated_at"]:%Y-%m-%d %H:%M}</td>'
         f'<td><a class=btn href="/admin/social/export/{r["id"]}">Open pack</a> '
         f'<a href="/admin/publishing/{r["item_id"]}">item</a></td></tr>' for r in rows)
-    return admin_page("Manual posting queue", f"""<h1>Manual posting queue</h1>
-<p class=muted>Approved content for platforms with no automated route
-({esc(', '.join(media_label(p) for p in manual_platforms) or 'none right now')}). Open a pack,
-post it, then record the post URL on the item.</p>
+    from .launch import legacy_manual_cards
+    n_drafts, draft_cards = legacy_manual_cards()
+    return admin_page("Manual posting", f"""<h1>Manual posting</h1>
+<p class=muted>Everything approved that a person has to post, in one queue. Social posts for
+platforms with no automated route
+({esc(', '.join(media_label(p) for p in manual_platforms) or 'none right now')}) come with a
+copy-and-paste pack; open it, post, then record the post URL on the item.</p>
+<h2>Social posts <span class=muted>({len(rows)})</span></h2>
 <table><tr><th>Platform</th><th>Destination</th><th>Title</th><th>Updated</th><th></th></tr>
 {body or '<tr><td colspan=5 class=muted>Nothing waiting.</td></tr>'}</table>
-<p><a href="/admin/social">&larr; Back to social publishing</a></p>""",
-                      "social", notify.unread_count(user["id"]))
+<h2 id=drafts>Long-form and other drafts <span class=muted>({n_drafts} due)</span></h2>
+<p class=muted>Approved drafts for Quora, Medium, Hashnode, the blog and similar: copy, post,
+then mark them posted.</p>
+{draft_cards}""", "social", notify.unread_count(user["id"]))

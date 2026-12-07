@@ -283,26 +283,10 @@ def draft_due_outreach(limit: int = 15):
 
 # ---------------- 3. Approval inbox (human in the loop) ----------------
 
-@app.get("/approvals", response_class=HTMLResponse, dependencies=[Depends(require_editor)])
+@app.get("/approvals", dependencies=[Depends(require_editor)])
 def approvals():
-    rows = q("""SELECT d.*, c.name, c.email, c.score FROM drafts d LEFT JOIN contacts c ON c.id=d.contact_id
-                WHERE d.status='pending' ORDER BY d.created_at LIMIT 100""")
-    cards = []
-    for r in rows:
-        comp = r["compliance"] or {}
-        warn = "".join(f"<li>{html.escape(w['rule'])}: {html.escape(w['match'])}</li>" for w in comp.get("warnings", []))
-        cards.append(f"""<div class=card><div class=muted>#{r['id']} · {r['kind']} · {r['channel']}
-          {('· to ' + html.escape(r['name'] or '') + ' &lt;' + html.escape(r['email'] or '') + '&gt; · score ' + str(r['score'])) if r['email'] else ''}</div>
-          <form method=post action="/approvals/{r['id']}">
-          <input name=subject value="{html.escape(r['subject'] or '')}">
-          <textarea name=body rows=10>{html.escape(r['body'])}</textarea>
-          {'<ul class=muted>' + warn + '</ul>' if warn else ''}
-          <button name=action value=approve class=ok>Approve</button>
-          <button name=action value=reject class=bad>Reject</button></form></div>""")
-    body = f"""<h1>Approvals <span class=muted>({len(rows)} waiting)</span></h1>
-    <p class=muted>Content drafts are easier to review with previews in the <a href="/admin/studio">content studio</a>.</p>
-    {''.join(cards) or '<div class=card>Inbox zero.</div>'}"""
-    return admin_page("Approvals", body, "approvals", len(rows))
+    """Merged into the one Review inbox, which lists these drafts beside social posts."""
+    return RedirectResponse("/admin/pipeline/review#drafts", status_code=303)
 
 
 @app.post("/approvals/{draft_id}", dependencies=[Depends(require_editor)])
@@ -319,7 +303,7 @@ async def decide(draft_id: int, request: Request):
     else:
         q("UPDATE drafts SET status='rejected', decided_at=now(), decided_by=%s WHERE id=%s", (current_user()["id"], draft_id))
     audit(f"draft_{'approved' if action == 'approve' else 'rejected'}", f"draft #{draft_id}")
-    return RedirectResponse("/approvals", status_code=303)
+    return RedirectResponse("/admin/pipeline/review#drafts", status_code=303)
 
 
 # ---------------- 4. Sending (email) ----------------

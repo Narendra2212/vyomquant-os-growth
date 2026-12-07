@@ -1,0 +1,22 @@
+# Update the media worker (EC2 i-0e56f710bca007605, "vyomquant-growth-media-worker") to
+# origin/main. Runs after VyomQuantGrowthDeployLightsail in the deploy workflow, so the worker
+# always runs the same commit as the web host it shares a database with.
+#
+# No parameters, like the web document: all it can do is run scripts/worker_host.sh from the
+# worker's own checkout, which fast-forwards to origin/main, fetches the .env the web host
+# published (scripts/worker_env_publish.sh), and rebuilds docker-compose.worker.yml.
+#
+#   aws ssm send-command --region ap-south-1 --instance-ids i-0e56f710bca007605 \
+#     --document-name VyomQuantGrowthWorkerUpdate --timeout-seconds 1800
+schemaVersion: "2.2"
+description: "Update the Growth OS media worker to origin/main and restart it."
+mainSteps:
+  - action: aws:runShellScript
+    name: updateWorker
+    inputs:
+      timeoutSeconds: "1500"
+      runCommand:
+        - set -eu
+        - git -C /opt/vq/worker fetch --quiet origin main
+        - git -C /opt/vq/worker checkout --quiet -B main origin/main
+        - bash /opt/vq/worker/scripts/worker_host.sh

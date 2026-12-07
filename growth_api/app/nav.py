@@ -67,56 +67,18 @@ FIRST_PARTY: tuple[PageEntry, ...] = (
     # dashboard and every write are gated inside tasks.py, where the rule can express "the
     # person this task is assigned to" -- which a route-level role floor cannot.
     PageEntry("tasks", "/admin/tasks", "Tasks", "viewer", "Growth", 20),
-    # The guided pipeline: Setup -> Create -> Review -> Publish -> Results. First in Content
-    # because it is the entry point; every page below it is a detail view one of its steps
-    # links to. order_hint 5 sits above everything, so nothing existing moves.
+    # The content workspace (workspace.py): one workflow in five stages. These six entries
+    # replace the eleven standalone content pages that used to sit here -- studio, video
+    # pipeline, Veo, creative studio, media library, two approval queues, social publishing,
+    # autopilot and two manual-posting pages. Every one of those pages is still reachable, as a
+    # tab of the stage it belongs to, and shows the stage bar at the top.
     PageEntry("pipeline", "/admin/pipeline", "Content pipeline", "viewer", "Content", 5),
-    PageEntry("studio", "/admin/studio", "Content studio", "editor", "Content", 10),
-    # Veo Video Studio. 'viewer' so the provider status and the spend trail are readable by
-    # anyone in the admin area -- a generation budget nobody can see is a budget nobody checks.
-    # Every billable action (generate, retry) requires 'editor' and the budget requires
-    # 'admin', gated on the routes themselves where the refusal can explain itself.
-    #
-    # order_hint 12 puts it between the content studio and the media library: it produces
-    # footage the library then holds, so that is where an operator looks for it. Nothing a role
-    # already saw moves relative to anything else, which is what test_prop_nav_regression
-    # asserts.
-    PageEntry("video", "/admin/video", "Video pipeline", "viewer", "Content", 11),
-    PageEntry("veo", "/admin/veo", "Veo video studio", "viewer", "Content", 12),
-    # Creative Production Studio: OBS recording, Vizard clipping, Adobe Express design, and the
-    # creative cost trail. 'viewer' for the same reason the Veo studio is -- provider status and
-    # spend must be readable by anyone in the admin area, because a budget nobody can see is a
-    # budget nobody checks. Every billable action requires 'editor' and budgets require 'admin',
-    # gated on the routes themselves where the refusal can explain itself.
-    #
-    # order_hint 13 puts it between the Veo studio and the media library: it produces footage
-    # and graphics the library then holds, so that is where an operator looks for it. 13 rather
-    # than 14 or 20 so that nothing a role already saw moves relative to anything else, which is
-    # what test_prop_nav_regression asserts.
-    PageEntry("creative", "/admin/creative", "Creative studio", "viewer", "Content", 13),
-    # Media library. 'viewer' so anyone who can read the admin area can see what exists;
-    # uploading and planning destinations require 'editor', gated on the routes themselves.
-    PageEntry("media", "/admin/media", "Media library", "viewer", "Content", 15),
-    PageEntry("approvals", "/approvals", "Approvals", "editor", "Content", 20),
-    # Publishing approvals. 'viewer' so the queue is readable; every decision is gated on
-    # `manager` inside publishing.py, where the refusal can explain itself.
-    PageEntry("publishing", "/admin/publishing", "Publishing approvals", "viewer",
-              "Content", 25),
-    # Social publishing: connecting and governing destinations across Reddit, X, Discord and
-    # Telegram. 'viewer' so connection health and provider status are readable by anyone in the
-    # admin area -- a credential nobody can see is a credential nobody notices has expired.
-    # Storing a credential requires 'admin' and recording a community's rules requires 'manager',
-    # both gated on the routes themselves where the refusal can explain itself.
-    #
-    # Deliberately NOT a second approval queue. order_hint 26 puts it immediately after
-    # Publishing approvals, which is where an operator looks after finding that a destination has
-    # nowhere to publish to, and 26 rather than 30 so nothing a role already saw moves relative
-    # to anything else -- the property test_prop_nav_regression asserts.
-    PageEntry("social", "/admin/social", "Social publishing", "viewer", "Content", 26),
-    # Content autopilot: scheduled AI drafting that files items into the approval queue. After
-    # Social publishing (26) and before Post manually (30), so nothing existing moves.
-    PageEntry("autopilot", "/admin/autopilot", "Content autopilot", "viewer", "Content", 27),
-    PageEntry("manual", "/admin/manual", "Post manually", "editor", "Content", 30),
+    PageEntry("setup", "/admin/pipeline/setup", "1 · Setup", "viewer", "Content", 10),
+    PageEntry("create", "/admin/pipeline/create", "2 · Create", "viewer", "Content", 20),
+    # The one Review inbox: social posts and email/outreach drafts together. Carries the badge.
+    PageEntry("review", "/admin/pipeline/review", "3 · Review", "viewer", "Content", 30),
+    PageEntry("publish", "/admin/pipeline/publish", "4 · Publish", "viewer", "Content", 40),
+    PageEntry("results", "/admin/pipeline/results", "5 · Results", "viewer", "Content", 50),
     PageEntry("creators", "/admin/affiliates", "Creators", "viewer", "Revenue", 10),
     PageEntry("payouts", "/admin/payouts", "Payouts", "admin", "Revenue", 20),
     PageEntry("launch", "/admin/launch", "Launch", "editor", "Revenue", 30),
@@ -133,23 +95,20 @@ FIRST_PARTY: tuple[PageEntry, ...] = (
     PageEntry("account", "/account", "My account", "viewer", "Operations", 40),
 )
 
-#: The approvals entry is the only one that carries a count.
-BADGE_KEY = "approvals"
+#: The Review entry is the only one that carries a count: everything waiting in its inbox.
+BADGE_KEY = "review"
 
 
 def pending_drafts() -> int | None:
-    """Count of drafts awaiting a decision, or None when the query fails.
+    """Count of items waiting in the Review inbox, or None when the query fails.
 
     Never raises. The sidebar renders on every page, so a database hiccup must cost the badge
-    and nothing else (R9.4).
+    and nothing else (R9.4). Social posts awaiting review and email/outreach drafts both count,
+    because both are decided in the same inbox.
     """
-    try:
-        from .db import one
+    from . import workspace
 
-        row = one("SELECT count(*) AS n FROM drafts WHERE status = %s", ("pending",))
-        return int(row["n"]) if row else 0
-    except Exception:
-        return None
+    return workspace.review_count()
 
 
 def sidebar_marker(entry: RegistryEntry, cached) -> tuple[str, str]:
