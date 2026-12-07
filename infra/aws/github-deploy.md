@@ -16,6 +16,16 @@ instance output, and the pre-deploy dump is in `/opt/vq/app/backups`.
 
 ## One-time setup
 
+**Shortcut:** steps 1–3, the `SOCIAL_SECRET_KEY` parameter and a new access key are all done by
+one script. Run it in AWS CloudShell (ap-south-1), which is already signed in as an administrator:
+
+```bash
+git clone https://github.com/Narendra2212/vyomquant-os-growth && cd vyomquant-os-growth
+bash scripts/aws_github_deploy_setup.sh --new-key
+```
+
+It prints the three values to paste into GitHub (step 4). The manual steps follow.
+
 Run steps 1–3 as an AWS administrator, from a shell with the AWS CLI.
 
 1. **Register the deploy document.** Do this before granting permission to run it:
