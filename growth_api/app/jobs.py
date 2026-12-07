@@ -147,7 +147,7 @@ def handler(kind: str):
 #: than by a package scan: a scan would import whatever happened to be in the directory, and the
 #: failure mode of a typo here is a missing handler, which `run_one` reports loudly.
 _HANDLER_MODULES = ("notify", "tasks", "media", "publishing", "video", "crmsync", "veostudio",
-                    "creative", "obsdevice", "social.sweeps", "social.postiz", "autopilot")
+                    "creative", "obsdevice", "social.sweeps", "autopilot")
 
 #: Recurring work that has no other producer: (module, function) called at the start of every
 #: tick. Named rather than scanned, for the same reason as `_HANDLER_MODULES`.
@@ -167,7 +167,7 @@ _HANDLER_MODULES = ("notify", "tasks", "media", "publishing", "video", "crmsync"
 _SWEEPS: tuple[tuple[str, str], ...] = (("publishing", "sweep_due"),
                                         ("social.sweeps", "sweep_health"),
                                         ("social.sweeps", "sweep_analytics"),
-                                        ("social.postiz", "sweep_pending"),
+                                        ("social.sweeps", "sweep_unconfirmed"),
                                         ("autopilot", "sweep"))
 
 

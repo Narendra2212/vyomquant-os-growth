@@ -205,3 +205,52 @@ def sweep_analytics() -> int:
                      idempotency_key=f"social_metrics:{target['id']}:{bucket}",
                      max_attempts=2)
     return len(due)
+
+
+# ---------------------------------------------------------------------------------------------
+# asynchronous publishes whose confirmation arrived late
+# ---------------------------------------------------------------------------------------------
+
+#: `provider_request_id` prefixes of platforms that publish asynchronously and record the
+#: request before the platform confirms: the Postiz relay and TikTok's Content Posting API.
+ASYNC_PREFIXES: tuple[str, ...] = ("postiz:", "tiktok:")
+
+
+def _unconfirmed(target_id: int) -> dict | None:
+    return one("""SELECT * FROM social_platform_post_data
+                    WHERE target_id = %s AND provider_post_id = ''
+                      AND split_part(provider_request_id, ':', 1) || ':' = ANY(%s)
+                    LIMIT 1""", (target_id, list(ASYNC_PREFIXES)))
+
+
+def sweep_unconfirmed() -> None:
+    """Queue a re-check for each failed target whose post was handed off but not confirmed.
+
+    Cheap and idempotent: one bounded SELECT, one job per target per 15-minute bucket. The
+    re-check goes back through `publishing.publish_target`, and each provider re-checks its
+    recorded request instead of sending again, so this can never post twice.
+    """
+    rows = q("""SELECT DISTINCT t.id, t.org_id FROM social_platform_targets t
+                  JOIN social_platform_post_data p ON p.target_id = t.id
+                 WHERE t.status = 'failed' AND p.provider_post_id = ''
+                   AND split_part(p.provider_request_id, ':', 1) || ':' = ANY(%s)
+                   AND t.updated_at > now() - interval '2 days'
+                 LIMIT 50""", (list(ASYNC_PREFIXES),))
+    now = datetime.now(timezone.utc)
+    bucket = now.strftime("%Y%m%d%H") + str(now.minute // 15)
+    for row in rows:
+        jobs.enqueue("social_confirm", {"target_id": row["id"]}, org_id=row["org_id"],
+                     idempotency_key=f"social-confirm:{row['id']}:{bucket}", max_attempts=1)
+
+
+@jobs.handler("social_confirm")
+def confirm_job(job: dict) -> dict:
+    from .. import publishing
+    target_id = int(job["payload"]["target_id"])
+    target = one("SELECT status FROM social_platform_targets WHERE id = %s", (target_id,))
+    if target is None or target["status"] != "failed" or _unconfirmed(target_id) is None:
+        return {"skipped": target_id}
+    publishing.release_publish_key(target_id)
+    q("""UPDATE social_platform_targets SET status = 'approved', updated_at = now()
+          WHERE id = %s AND status = 'failed'""", (target_id,))
+    return publishing.publish_target(target_id)

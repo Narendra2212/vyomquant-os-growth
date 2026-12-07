@@ -23,7 +23,7 @@ os.environ.setdefault("SMTP_FROM", "n@vyomquant.in")
 
 from growth_api.app import jobs, publishing, social  # noqa: E402
 from growth_api.app.db import one, q  # noqa: E402
-from growth_api.app.social import postiz, rest  # noqa: E402
+from growth_api.app.social import postiz, rest, sweeps  # noqa: E402
 
 from tests.test_social_meta import (CLEAN, approved_target, clean, make_destination,  # noqa: E402,F401
                                     manager, migrated)
@@ -108,7 +108,7 @@ def test_relay_platforms_are_registered_and_honest_without_postiz(monkeypatch):
     from growth_api.app.social import x
     assert social.PROVIDERS["x"] is x.PROVIDER
     assert "tiktok" not in publishing.CONNECTORS
-    assert "Postiz API key" in social.readiness("tiktok").detail
+    assert "TIKTOK_ENABLED" in social.readiness("tiktok").detail
 
 
 def test_connected_channels_make_their_platforms_ready(monkeypatch):
@@ -179,10 +179,10 @@ def test_unconfirmed_is_rechecked_by_the_sweep_and_never_sent_twice(monkeypatch,
     assert f.created == 1
 
     f.state = "PUBLISHED"
-    postiz.sweep_pending()
-    job = one("SELECT * FROM jobs WHERE kind = 'postiz_confirm'")
+    sweeps.sweep_unconfirmed()
+    job = one("SELECT * FROM jobs WHERE kind = 'social_confirm'")
     assert job is not None
-    postiz.confirm_job(job)
+    sweeps.confirm_job(job)
     row = one("SELECT * FROM social_platform_targets WHERE id = %s", (target["id"],))
     assert row["status"] == "published"
     assert f.created == 1, "the sweep must re-check, not re-send"
@@ -195,8 +195,8 @@ def test_a_postiz_error_releases_the_record_for_a_fresh_retry(monkeypatch, manag
     target = target_for(manager, dest, "x")
     out = publishing.publish_target(target["id"])
     assert "token expired" in out["failed"]
-    postiz.sweep_pending()
-    assert one("SELECT * FROM jobs WHERE kind = 'postiz_confirm'") is None
+    sweeps.sweep_unconfirmed()
+    assert one("SELECT * FROM jobs WHERE kind = 'social_confirm'") is None
     assert postiz._pending(target) is None
     assert f.created == 1
 
@@ -257,8 +257,8 @@ def test_a_channel_removed_in_postiz_verifies_as_revoked(monkeypatch, manager):
 
 def test_postiz_jobs_are_registered():
     jobs.register_handlers() if hasattr(jobs, "register_handlers") else None
-    assert "postiz_confirm" in jobs.HANDLERS
-    assert ("social.postiz", "sweep_pending") in jobs._SWEEPS
+    assert "social_confirm" in jobs.HANDLERS
+    assert ("social.sweeps", "sweep_unconfirmed") in jobs._SWEEPS
 
 
 # ---------------------------------------------------------------- the setup page

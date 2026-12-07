@@ -102,7 +102,45 @@ PROVIDERS = {
         "extra": {"access_type": "offline", "prompt": "consent",
                   "include_granted_scopes": "true"},
     },
+    # TikTok Login Kit v2. Three differences from the others, all documented by TikTok: the
+    # client id parameter is `client_key`, scopes are comma-separated, and the client
+    # credentials travel in the form body rather than as HTTP Basic.
+    "tiktok": {
+        "authorize": "https://www.tiktok.com/v2/auth/authorize/",
+        "token": "https://open.tiktokapis.com/v2/oauth/token/",
+        "scopes": ("user.info.basic", "video.publish", "video.upload"),
+        "pkce": False,
+        "client_id_env": "TIKTOK_CLIENT_KEY",
+        "client_secret_env": "TIKTOK_CLIENT_SECRET",
+        "redirect_env": "TIKTOK_REDIRECT_URI",
+        "identity": "https://open.tiktokapis.com/v2/user/info/?fields=open_id,display_name",
+        "client_param": "client_key",
+        "scope_sep": ",",
+        "token_auth": "body",
+    },
+    # Pinterest API v5. Comma-separated scopes; HTTP Basic at the token endpoint like X.
+    "pinterest": {
+        "authorize": "https://www.pinterest.com/oauth/",
+        "token": "https://api.pinterest.com/v5/oauth/token",
+        "scopes": ("user_accounts:read", "boards:read", "pins:read", "pins:write"),
+        "pkce": False,
+        "client_id_env": "PINTEREST_CLIENT_ID",
+        "client_secret_env": "PINTEREST_CLIENT_SECRET",
+        "redirect_env": "PINTEREST_REDIRECT_URI",
+        "identity": "https://api.pinterest.com/v5/user_account",
+        "scope_sep": ",",
+    },
 }
+
+
+def _client_fields(spec: dict) -> tuple[dict, dict]:
+    """(extra form fields, extra headers) that authenticate the client at the token endpoint."""
+    client_id = connectors._env(spec["client_id_env"])
+    secret = connectors._env(spec["client_secret_env"])
+    if spec.get("token_auth") == "body":
+        return {spec.get("client_param", "client_id"): client_id, "client_secret": secret}, {}
+    pair = f"{client_id}:{secret}".encode()
+    return {}, {"Authorization": "Basic " + base64.b64encode(pair).decode()}
 
 
 def redirect_uri(platform: str) -> str:
@@ -165,9 +203,9 @@ def begin(platform: str, *, org_id: int, user_id: int) -> str:
 
     params = {
         "response_type": "code",
-        "client_id": connectors._env(spec["client_id_env"]),
+        spec.get("client_param", "client_id"): connectors._env(spec["client_id_env"]),
         "redirect_uri": redirect_uri(platform),
-        "scope": " ".join(spec["scopes"]),
+        "scope": spec.get("scope_sep", " ").join(spec["scopes"]),
         "state": state,
     }
     if spec["pkce"]:
@@ -246,6 +284,8 @@ def complete(platform: str, *, code: str, state: str, org_id: int, user_id: int)
                "registered as a 'web app'." if platform == "reddit" else
                "Remove this app's access at myaccount.google.com/permissions and connect again "
                "so Google issues a fresh refresh token." if platform == "youtube" else
+               "Check the app has the scopes this flow asks for." if platform in (
+                   "tiktok", "pinterest") else
                "X needs the offline.access scope, which this flow requests -- check the app's "
                "allowed scopes."))
 
@@ -282,17 +322,24 @@ def _exchange(spec: dict, *, code: str, verifier: str) -> dict:
               "redirect_uri": redirect_uri(platform)}
     if spec["pkce"]:
         fields["code_verifier"] = verifier
-    pair = (f"{connectors._env(spec['client_id_env'])}:"
-            f"{connectors._env(spec['client_secret_env'])}").encode()
+    extra, auth_headers = _client_fields(spec)
+    fields.update(extra)
     try:
-        return connectors._json_request(
+        return _unwrap(connectors._json_request(
             spec["token"], method="POST",
             data=urllib.parse.urlencode(fields).encode(), platform="OAuth",
             timeout=connectors._timeout("SOCIAL_OAUTH_TIMEOUT_SECONDS", 30),
-            headers={"Content-Type": "application/x-www-form-urlencoded",
-                     "Authorization": "Basic " + base64.b64encode(pair).decode()})
+            headers={"Content-Type": "application/x-www-form-urlencoded", **auth_headers}))
     except connectors.ConnectorError as exc:
         raise OAuthError(f"The authorisation code could not be exchanged. {exc}") from None
+
+
+def _unwrap(parsed: dict) -> dict:
+    """TikTok reports a token error as HTTP 200 with an `error` field; make that an error."""
+    if isinstance(parsed, dict) and parsed.get("error") and not parsed.get("access_token"):
+        raise connectors.ConnectorError(
+            f"{parsed.get('error')}: {parsed.get('error_description') or ''}".strip())
+    return parsed
 
 
 def _identity(spec: dict, access: str) -> tuple[str, str]:
@@ -322,8 +369,11 @@ def _identity(spec: dict, access: str) -> tuple[str, str]:
         title = str((channel.get("snippet") or {}).get("title") or "")
         return str(channel.get("id") or ""), (title or str(channel.get("id") or ""))[:200]
     data = parsed.get("data") if isinstance(parsed.get("data"), dict) else parsed
-    external_id = str(data.get("id") or data.get("name") or "")
-    handle = str(data.get("username") or data.get("name") or "")
+    if isinstance(data.get("user"), dict):          # TikTok: {"data": {"user": {...}}}
+        data = data["user"]
+    external_id = str(data.get("id") or data.get("open_id") or data.get("username")
+                      or data.get("name") or "")
+    handle = str(data.get("username") or data.get("display_name") or data.get("name") or "")
     if not external_id:
         raise OAuthError(
             "The platform did not report an account id for this token, so nothing was stored.")
@@ -357,17 +407,15 @@ def access_token(account: dict) -> str:
     except crypto.CryptoUnavailable as exc:
         raise OAuthError(f"The stored token could not be read: {exc}") from None
 
-    pair = (f"{connectors._env(spec['client_id_env'])}:"
-            f"{connectors._env(spec['client_secret_env'])}").encode()
+    extra, auth_headers = _client_fields(spec)
     try:
-        parsed = connectors._json_request(
+        parsed = _unwrap(connectors._json_request(
             spec["token"], method="POST",
             data=urllib.parse.urlencode({"grant_type": "refresh_token",
-                                         "refresh_token": refresh}).encode(),
+                                         "refresh_token": refresh, **extra}).encode(),
             platform="OAuth",
             timeout=connectors._timeout("SOCIAL_OAUTH_TIMEOUT_SECONDS", 30),
-            headers={"Content-Type": "application/x-www-form-urlencoded",
-                     "Authorization": "Basic " + base64.b64encode(pair).decode()})
+            headers={"Content-Type": "application/x-www-form-urlencoded", **auth_headers}))
     except connectors.ConnectorError as exc:
         q("""UPDATE social_accounts SET status = 'needs_reauth', last_error = %s,
                                         updated_at = now()

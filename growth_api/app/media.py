@@ -263,9 +263,9 @@ PLATFORM_SPECS: dict[str, PlatformSpec] = {
         key="tiktok", label="TikTok", accepts=("video", "image"),
         text_limit=2200,  # caption
         native_draft=False,
-        api_note=("Published through the Postiz relay: TikTok only lets an audited app post "
-                  "publicly, and Postiz's hosted service is one. Direct post (not the TikTok "
-                  "inbox), public. Connect the TikTok account inside Postiz."),
+        api_note=("TikTok Content Posting API, direct post. Video is uploaded in chunks; photos "
+                  "are pulled from this app's verified domain. Until TikTok audits the app, "
+                  "posts are visible to the account owner only."),
         renditions={
             "video": (
                 Rendition("primary", size=_VERTICAL_1080, aspects=((9, 16),),
@@ -281,8 +281,8 @@ PLATFORM_SPECS: dict[str, PlatformSpec] = {
         key="pinterest", label="Pinterest", accepts=("image", "video"),
         text_limit=500,  # pin description
         native_draft=False,
-        api_note=("Published through the Postiz relay to a board (set POSTIZ_PINTEREST_BOARD or "
-                  "a board on the target). Every pin needs an image or a video."),
+        api_note=("Pinterest API v5: a pin on a board, image (sent inline) or video (Pinterest's "
+                  "media upload). Every pin needs an image or a video."),
         renditions={
             "image": (
                 Rendition("primary", size=(1000, 1500), aspects=((2, 3),),

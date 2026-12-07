@@ -319,15 +319,45 @@ SECTIONS: tuple[Section, ...] = (
     ),
     Section(
         "tiktok", "TikTok", "platform",
-        "Videos and photo posts, through the Postiz relay (TikTok only allows audited apps to "
-        "post publicly). Connect TikTok in Postiz, then import channels.",
-        provider="tiktok", destination="the TikTok account (via Postiz)",
+        "Video and photo posts through TikTok's own Content Posting API. Free. Posts are private "
+        "until TikTok audits your app; then set privacy to public.",
+        (_flag("TIKTOK_ENABLED", "Publish to TikTok"),
+         Field("TIKTOK_CLIENT_KEY", "Client key", "text"),
+         Field("TIKTOK_CLIENT_SECRET", "Client secret", "secret"),
+         Field("TIKTOK_PRIVACY", "Who sees posts", "choice",
+               "SELF_ONLY until the audit is approved, then PUBLIC_TO_EVERYONE.",
+               ("SELF_ONLY", "PUBLIC_TO_EVERYONE", "MUTUAL_FOLLOW_FRIENDS",
+                "FOLLOWER_OF_CREATOR"))),
+        ("developers.tiktok.com → Manage apps → Connect an app. Add the products 'Login Kit' and "
+         "'Content Posting API' (turn on Direct Post).",
+         "Scopes: user.info.basic, video.publish, video.upload. Redirect URI: "
+         "{public}/admin/social/oauth/tiktok/callback",
+         "URL properties → verify the domain of {public} (needed for photo posts).",
+         "Terms of service URL {public}/legal/terms, privacy policy URL {public}/legal/privacy.",
+         "Paste the client key and secret here, switch TikTok on, press 'Connect account'.",
+         "Submit the app for audit (free). When approved, set 'Who sees posts' to public."),
+        provider="tiktok", oauth="tiktok", destination="the connected TikTok account",
+        links=(("TikTok for Developers", "https://developers.tiktok.com/apps"),),
     ),
     Section(
         "pinterest", "Pinterest", "platform",
-        "Image and video pins, through the Postiz relay. Set a default board in the Postiz "
-        "section above.",
-        provider="pinterest", destination="the Pinterest account (via Postiz)",
+        "Image and video pins to your boards through Pinterest's own API. Free.",
+        (_flag("PINTEREST_ENABLED", "Publish to Pinterest"),
+         Field("PINTEREST_CLIENT_ID", "App id", "text"),
+         Field("PINTEREST_CLIENT_SECRET", "App secret key", "secret"),
+         Field("PINTEREST_LINK", "Link every pin to", "text",
+               "Optional. UTM tags are added automatically.",
+               placeholder="https://vyomquant.in"),
+         Field("PINTEREST_API_BASE", "API base", "text",
+               "Leave empty. Use https://api-sandbox.pinterest.com while on Trial access.")),
+        ("developers.pinterest.com → My apps → Connect app (needs a Pinterest business account).",
+         "Redirect URI: {public}/admin/social/oauth/pinterest/callback",
+         "Privacy policy URL: {public}/legal/privacy",
+         "Paste the app id and secret here, switch Pinterest on, press 'Connect account'.",
+         "Add each board as a destination by its name. Request Standard access (free) for "
+         "unlimited public pins."),
+        provider="pinterest", oauth="pinterest", destination="each board, by name",
+        links=(("Pinterest developers", "https://developers.pinterest.com/apps/"),),
     ),
     Section(
         "whatsapp", "WhatsApp Channel", "platform",
