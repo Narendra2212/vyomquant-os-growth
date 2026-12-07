@@ -85,3 +85,12 @@ That is tracked per platform and is deliberately not inferred from the existence
   administrator with permission to post, which is verified rather than assumed.
 
 Every one of these is off by default. Installing this feature changes no publishing behaviour.
+
+## Postiz as a relay (added later)
+
+`growth_api/app/social/postiz.py` sends approved posts to Postiz's **public HTTP API**. That is
+use of a separate program over the network, not a derivative of its code. The published `postiz`
+npm command-line client was consulted only for interface facts -- the endpoint paths
+(`/public/v1/integrations`, `/public/v1/upload`, `/public/v1/posts`), the request field names and
+the bare API key in the `Authorization` header -- and none of its code or structure was copied. The decision above
+about not adapting Postiz's provider implementations is unchanged.

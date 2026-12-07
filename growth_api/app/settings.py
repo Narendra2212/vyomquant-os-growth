@@ -113,6 +113,32 @@ SECTIONS: tuple[Section, ...] = (
          Field("AUTOPILOT_DEVTO_TAGS", "Default Dev.to tags", "text",
                "Comma-separated, up to four.", placeholder="trading,python,crypto,algotrading")),
     ),
+    Section(
+        "postiz", "Postiz relay (one connection for every platform)", "foundation",
+        "Posts to X, LinkedIn, Facebook, Instagram, Threads, YouTube, TikTok, Pinterest, Reddit, "
+        "Bluesky, Mastodon and more through Postiz, which has already passed each platform's "
+        "app review. Connect your accounts inside Postiz once; approved posts then publish "
+        "automatically. A platform with its own keys below keeps using them.",
+        (Field("POSTIZ_API_KEY", "Postiz API key", "secret",
+               "Postiz → Settings → Public API → copy the key."),
+         Field("POSTIZ_API_URL", "API URL", "text",
+               "Leave empty for Postiz Cloud. For a self-hosted Postiz, its backend URL.",
+               placeholder="https://api.postiz.com"),
+         _flag("POSTIZ_ENABLED", "Use the Postiz relay (on by default once a key is saved)"),
+         Field("POSTIZ_REDDIT_SUBREDDIT", "Default subreddit for Reddit posts", "text",
+               "Used when a Reddit post names none. Without one, Reddit posts are held.",
+               placeholder="algotrading"),
+         Field("POSTIZ_PINTEREST_BOARD", "Pinterest board id", "text",
+               "Board every pin goes to unless the post names another."),
+         Field("POSTIZ_CONFIRM_SECONDS", "Seconds to wait for confirmation", "number",
+               "Default 60. Unconfirmed posts are re-checked every 15 minutes, never re-sent."),
+         Field("POSTIZ_SETTINGS_JSON", "Advanced: per-platform Postiz settings", "text",
+               'e.g. {"youtube": {"type": "unlisted"}}')),
+        ("Create an account at postiz.com (or self-host it) and add each social account with "
+         "'Add channel'.",
+         "Settings → Public API: copy the API key, paste it here, save.",
+         "Press 'Import channels from Postiz' below: every channel becomes a ready destination."),
+    ),
     # ------------------------------------------------------------------ video and audio
     Section(
         "video", "Video and voice", "video",
@@ -290,6 +316,18 @@ SECTIONS: tuple[Section, ...] = (
         (_flag("DEVTO_ENABLED", "Publish to Dev.to"),
          Field("DEVTO_API_KEY", "API key", "secret", "dev.to → Settings → Extensions.")),
         provider="devto", destination="the account",
+    ),
+    Section(
+        "tiktok", "TikTok", "platform",
+        "Videos and photo posts, through the Postiz relay (TikTok only allows audited apps to "
+        "post publicly). Connect TikTok in Postiz, then import channels.",
+        provider="tiktok", destination="the TikTok account (via Postiz)",
+    ),
+    Section(
+        "pinterest", "Pinterest", "platform",
+        "Image and video pins, through the Postiz relay. Set a default board in the Postiz "
+        "section above.",
+        provider="pinterest", destination="the Pinterest account (via Postiz)",
     ),
     Section(
         "whatsapp", "WhatsApp Channel", "platform",

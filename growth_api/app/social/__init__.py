@@ -182,12 +182,25 @@ def register() -> list[str]:
     """
     from .. import publishing
     from . import (bluesky, devto, discord, facebook, instagram, linkedin, manual, mastodon,
-                   reddit, telegram, threads, x, youtube)
+                   postiz, reddit, telegram, threads, x, youtube)
 
-    for provider in (bluesky.PROVIDER, devto.PROVIDER, discord.PROVIDER, facebook.PROVIDER,
-                     instagram.PROVIDER, linkedin.PROVIDER, mastodon.PROVIDER, reddit.PROVIDER,
-                     telegram.PROVIDER, threads.PROVIDER, x.PROVIDER, youtube.PROVIDER,
-                     manual.WHATSAPP, manual.TRADINGVIEW):
+    # Every platform Postiz can reach is wrapped so a destination imported from Postiz -- or a
+    # platform whose own API is not configured -- publishes through the relay, while a
+    # configured native route keeps working exactly as before. See `social/postiz.py`.
+    natives = (bluesky.PROVIDER, devto.PROVIDER, discord.PROVIDER, facebook.PROVIDER,
+               instagram.PROVIDER, linkedin.PROVIDER, mastodon.PROVIDER, reddit.PROVIDER,
+               telegram.PROVIDER, threads.PROVIDER, x.PROVIDER, youtube.PROVIDER)
+    # Without a Postiz key nothing is wrapped: every native route is exactly what it was.
+    relay = bool(postiz.api_key())
+    routed = tuple(postiz.route(p) if relay and p.key in postiz.IDENTIFIERS else p
+                   for p in natives)
+    relay_only = ((postiz.provider("tiktok", "TikTok"), postiz.provider("pinterest", "Pinterest"))
+                  if relay else ())
+    for key in postiz.RELAY_ONLY:
+        if not relay:
+            PROVIDERS.pop(key, None)
+            publishing.CONNECTORS.pop(key, None)
+    for provider in routed + relay_only + (manual.WHATSAPP, manual.TRADINGVIEW):
         PROVIDERS[provider.key] = provider
         ready = provider.readiness() if provider.readiness else Readiness(ok=True, detail="")
         if ready.ok:
@@ -212,6 +225,9 @@ def readiness(platform: str) -> Readiness:
     if provider is not None and provider.readiness is not None:
         return provider.readiness()
     from .. import connectors
+    from . import postiz
+    if platform in postiz.RELAY_ONLY:
+        return postiz.readiness(platform)
     if platform in connectors.SUPPORTED:
         ok, detail = connectors.readiness(platform)
         return Readiness(ok=ok, detail=detail, mode="api" if ok else "")

@@ -259,6 +259,41 @@ PLATFORM_SPECS: dict[str, PlatformSpec] = {
                           note="Threads image."),
             ),
         }),
+    "tiktok": PlatformSpec(
+        key="tiktok", label="TikTok", accepts=("video", "image"),
+        text_limit=2200,  # caption
+        native_draft=False,
+        api_note=("Published through the Postiz relay: TikTok only lets an audited app post "
+                  "publicly, and Postiz's hosted service is one. Direct post (not the TikTok "
+                  "inbox), public. Connect the TikTok account inside Postiz."),
+        renditions={
+            "video": (
+                Rendition("primary", size=_VERTICAL_1080, aspects=((9, 16),),
+                          max_seconds=600, max_bytes=1024 * 1024 * 1024, trim_allowed=False,
+                          note="9:16 vertical video."),
+            ),
+            "image": (
+                Rendition("primary", size=_VERTICAL_1080, max_bytes=20 * 1024 * 1024,
+                          container="jpg", note="Photo post, 9:16 works best."),
+            ),
+        }),
+    "pinterest": PlatformSpec(
+        key="pinterest", label="Pinterest", accepts=("image", "video"),
+        text_limit=500,  # pin description
+        native_draft=False,
+        api_note=("Published through the Postiz relay to a board (set POSTIZ_PINTEREST_BOARD or "
+                  "a board on the target). Every pin needs an image or a video."),
+        renditions={
+            "image": (
+                Rendition("primary", size=(1000, 1500), aspects=((2, 3),),
+                          max_bytes=20 * 1024 * 1024, container="jpg", note="2:3 pin."),
+            ),
+            "video": (
+                Rendition("primary", size=_VERTICAL_1080, aspects=((9, 16), (2, 3)),
+                          max_seconds=900, max_bytes=2 * 1024 * 1024 * 1024,
+                          trim_allowed=False, note="Video pin."),
+            ),
+        }),
     "x": PlatformSpec(
         key="x", label="X", accepts=("video", "image"),
         text_limit=280,

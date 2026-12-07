@@ -194,6 +194,7 @@ def safe_http_exception(
 #: literal list because there is no registry to enumerate them: they predate it.
 FIRST_PARTY_SECRET_ENVS: tuple[str, ...] = (
     "XAI_API_KEY",
+    "POSTIZ_API_KEY",
     "SMTP_PASSWORD",
     "GROWTH_SECRET",
     "GROWTH_API_KEY",

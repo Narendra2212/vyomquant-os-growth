@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import logging
 import os
+from urllib.parse import quote_plus
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
@@ -371,7 +372,8 @@ def pipeline_setup(user=Depends(require_viewer), msg: str = "", error: str = "")
         'handles can already be saved here.</div>')
     foundation = "".join(
         f'<div class=card id="sec-{esc(s.key)}"><h3 style="margin-top:0">{esc(s.title)}</h3>'
-        f'<p class=muted>{esc(s.purpose)}</p>{_steps_list(s)}{_section_form(s, rows, user)}</div>'
+        f'<p class=muted>{esc(s.purpose)}</p>{_steps_list(s)}{_section_form(s, rows, user)}'
+        f'{_postiz_panel(user) if s.key == "postiz" else ""}</div>'
         for s in settings.SECTIONS if s.group == "foundation")
     video = "".join(
         f'<div class=card id="sec-{esc(s.key)}"><h3 style="margin-top:0">{esc(s.title)}</h3>'
@@ -388,6 +390,49 @@ the places to post (channels, communities, subreddits). "Add, verify and enable"
 credential with the platform and records your posting confirmation in one go.</p>
 {platforms}"""
     return _page("Pipeline setup", "setup", body, user, org_id)
+
+
+def _postiz_panel(user) -> str:
+    """Connected Postiz channels, and the button that turns them into destinations."""
+    from .social import postiz
+    if not postiz.api_key():
+        return ""
+    channels = postiz.integrations()
+    rows = "".join(
+        f'<tr><td>{esc(str(c.get("name") or c.get("id")))}</td>'
+        f'<td><code>{esc(str(c.get("identifier") or ""))}</code></td>'
+        f'<td>{esc(postiz.PLATFORM_OF.get(str(c.get("identifier") or ""), "not used here"))}</td>'
+        f'<td>{_pill(postiz._usable(c), "connected", "reconnect in Postiz")}</td></tr>'
+        for c in channels)
+    table = (f'<table><tr><th>Channel</th><th>Postiz type</th><th>Publishes as</th><th></th></tr>'
+             f'{rows}</table>' if channels else
+             f'<p class=muted>No channel found in Postiz yet. '
+             f'{esc(postiz.last_error() or "Add your accounts there with Add channel.")}</p>')
+    button = ('<form method=post action="/admin/pipeline/postiz/import" style="margin-top:8px">'
+              '<button>Import channels from Postiz</button> <span class=muted>Each channel '
+              'becomes a verified destination, ready for plans and the composer.</span></form>'
+              if _is_admin(user) else "")
+    return f'<h4>Channels in Postiz</h4>{table}{button}'
+
+
+@router.post("/admin/pipeline/postiz/import")
+def pipeline_postiz_import(user=Depends(require_admin)):
+    from .social import postiz
+    org_id = require_org()
+    if not postiz.enabled():
+        return RedirectResponse("/admin/pipeline/setup?error=Save+a+Postiz+API+key+first."
+                                "#sec-postiz", status_code=303)
+    try:
+        done = postiz.import_channels(org_id, user)
+    except Exception as exc:  # noqa: BLE001 - shown to the operator
+        return RedirectResponse(f"/admin/pipeline/setup?error={quote_plus(str(exc)[:300])}"
+                                "#sec-postiz", status_code=303)
+    social.register()
+    audit("postiz_import", f"{len(done)} channel(s)", ", ".join(done)[:500])
+    msg = (f"Imported {len(done)} channel(s) from Postiz: " + ", ".join(done)) if done else \
+        "Postiz returned no channel this application can publish to."
+    return RedirectResponse(f"/admin/pipeline/setup?msg={quote_plus(msg[:400])}#sec-postiz",
+                            status_code=303)
 
 
 @router.post("/admin/pipeline/settings/{section_key}")

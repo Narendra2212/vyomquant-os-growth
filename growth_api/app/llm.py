@@ -301,6 +301,8 @@ PLATFORM_SPECS = {
     "mastodon": "one post under 480 characters, plain text; hashtags in CamelCase at the end (max 3)",
     "instagram": "a 5-slide carousel: slide texts (max 20 words each) plus a caption under 1500 chars with 5 relevant hashtags",
     "youtube_short": "a 45-60 second vertical video script: hook in first 2 seconds, 4-6 beats with on-screen text and b-roll notes, CTA",
+    "tiktok": "one TikTok caption under 300 characters with a strong hook and 3-5 relevant hashtags",
+    "pinterest": "one Pinterest pin description under 450 characters, keyword-rich, with a clear benefit",
     "reels": "a 30-45 second Reel script: hook, 3-4 beats, on-screen text, CTA",
     "youtube": "a 6-10 minute YouTube video outline with title, thumbnail text, chapters and key talking points",
     "reddit": "a value-first Reddit post (title + body) for r/algotrading or r/CryptoIndia; no links, no sales pitch, disclose you build VyomQuant only if relevant",
