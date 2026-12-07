@@ -79,7 +79,7 @@ PROVIDERS = {
     "reddit": {
         "authorize": "https://www.reddit.com/api/v1/authorize",
         "token": "https://www.reddit.com/api/v1/access_token",
-        "scopes": ("identity", "submit", "read"),
+        "scopes": ("identity", "submit", "read", "mysubreddits"),
         "pkce": False,
         "client_id_env": "REDDIT_CLIENT_ID",
         "client_secret_env": "REDDIT_CLIENT_SECRET",

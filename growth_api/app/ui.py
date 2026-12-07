@@ -140,7 +140,8 @@ def admin_page(title: str, body: str, active: str = "", pending: int | None = No
     who = ""
     if user:
         who = (
-            f'<div class=whoami><a href="/account">{esc(user["name"])} · {esc(user["role"])}</a>'
+            f'<div class=whoami>{_workspace_link(user)}'
+            f'<a href="/account">{esc(user["name"])} · {esc(user["role"])}</a>'
             f'<form method=post action="/logout"><button class=ghost style="padding:5px 10px">'
             f"Sign out</button></form></div>"
         )
@@ -153,6 +154,18 @@ def admin_page(title: str, body: str, active: str = "", pending: int | None = No
 <input type=checkbox id=navtoggle class=navtoggle aria-label="Show navigation">
 <div class=shell><nav id=sidebar aria-label="Main">{"".join(rendered)}{who}</nav>
 <main>{body}</main></div>{COLLAPSE_SCRIPT}</body></html>"""
+
+def _workspace_link(user) -> str:
+    """The workspace the user is in, linking to the switcher. Never raises: a database hiccup
+    costs the label, not the page."""
+    try:
+        from .orgs import org_name
+        name = org_name(user.get("org_id") or 1)
+    except Exception:  # noqa: BLE001
+        return ""
+    return (f'<a href="/admin/workspaces" title="Switch workspace" '
+            f'style="display:block;margin-bottom:4px">&#9638; {esc(name)}</a>')
+
 
 def esc(x) -> str:
     return html.escape("" if x is None else str(x))

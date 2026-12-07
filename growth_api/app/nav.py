@@ -93,6 +93,7 @@ FIRST_PARTY: tuple[PageEntry, ...] = (
     PageEntry("notifications", "/admin/notifications", "Notifications", "viewer",
               "Operations", 35),
     PageEntry("account", "/account", "My account", "viewer", "Operations", 40),
+    PageEntry("workspaces", "/admin/workspaces", "Workspaces", "viewer", "Operations", 45),
 )
 
 #: The Review entry is the only one that carries a count: everything waiting in its inbox.

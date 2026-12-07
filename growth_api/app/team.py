@@ -194,7 +194,12 @@ def team_invite(user=Depends(require_role("owner")), name: str = Form(...), emai
         raise HTTPException(400, "Invalid email or role")
     if one("SELECT 1 FROM users WHERE email=%s", (email,)):
         return RedirectResponse("/admin/team?error=That+email+is+already+on+the+team.", status_code=303)
-    u = one("INSERT INTO users (email, name, role) VALUES (%s,%s,%s) RETURNING id", (email, name.strip()[:80], role))
+    # The new person joins the workspace the inviter is in now (see workspaces.py).
+    org_id = user.get("org_id") or 1
+    u = one("INSERT INTO users (email, name, role, org_id) VALUES (%s,%s,%s,%s) RETURNING id",
+            (email, name.strip()[:80], role, org_id))
+    q("INSERT INTO org_memberships (user_id, org_id) VALUES (%s,%s) ON CONFLICT DO NOTHING",
+      (u["id"], org_id))
     link = _invite_user(u["id"])
     audit("user_invited", email, role)
     return RedirectResponse(f"/admin/team?link={link}&for_={email}", status_code=303)

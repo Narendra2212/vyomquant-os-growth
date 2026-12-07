@@ -501,11 +501,31 @@ async def pipeline_quick_destination(platform: str, request: Request,
     if platform not in QUICK_DEFAULTS:
         raise HTTPException(404, "Unknown platform.")
     form = await request.form()
-    place = str(form.get("external_destination_id") or "").strip()
-    name = str(form.get("destination_name") or "").strip()[:200]
-    kind = str(form.get("destination_type") or QUICK_DEFAULTS[platform][0])
-    mode = str(form.get("connection_mode") or QUICK_DEFAULTS[platform][1])
-    secret = str(form.get("secret") or "").strip() or None
+    try:
+        message = add_destination(
+            org_id, user, platform,
+            place=str(form.get("external_destination_id") or "").strip(),
+            name=str(form.get("destination_name") or "").strip()[:200],
+            kind=str(form.get("destination_type") or QUICK_DEFAULTS[platform][0]),
+            mode=str(form.get("connection_mode") or QUICK_DEFAULTS[platform][1]),
+            secret=str(form.get("secret") or "").strip() or None,
+            confirm=bool(form.get("confirm_posting")), source="pipeline quick connect")
+    except (crypto.CryptoUnavailable, ValueError) as exc:
+        return RedirectResponse(back.format(f"error={esc(str(exc))}"), 303)
+    return RedirectResponse(back.format(f"msg={esc(message)}"), 303)
+
+
+def add_destination(org_id: int, user, platform: str, *, place: str, name: str = "",
+                    kind: str = "", mode: str = "", secret: str | None = None,
+                    confirm: bool = False, metadata: dict | None = None,
+                    source: str = "pipeline") -> str:
+    """Account (reused or recorded) → destination → verify → posting confirmation.
+
+    Returns a one-line outcome. Raises ValueError / CryptoUnavailable when the destination
+    cannot be created at all. Shared by the Setup form and the Communities importer.
+    """
+    kind = kind or QUICK_DEFAULTS.get(platform, ("channel", "api"))[0]
+    mode = mode or QUICK_DEFAULTS.get(platform, ("channel", "api"))[1]
     accounts = _accounts(org_id, platform)
     account = next((a for a in accounts if a["status"] == "connected"), None)
     if account is None:
@@ -517,15 +537,13 @@ async def pipeline_quick_destination(platform: str, request: Request,
                            SET status = 'connected', updated_at = now()
                          RETURNING id""",
                       (org_id, platform, f"{_platform_label(platform)} account", user["id"]))
-    try:
-        dest = social.create_destination(
-            org_id=org_id, account_id=account["id"], platform=platform,
-            external_destination_id=place, destination_name=name or place,
-            destination_type=kind, connection_mode=mode, secret=secret, created_by=user["id"])
-    except (crypto.CryptoUnavailable, ValueError) as exc:
-        return RedirectResponse(back.format(f"error={esc(str(exc))}"), 303)
+    dest = social.create_destination(
+        org_id=org_id, account_id=account["id"], platform=platform,
+        external_destination_id=place, destination_name=name or place,
+        destination_type=kind, connection_mode=mode, secret=secret, created_by=user["id"],
+        **({"metadata": metadata} if metadata else {}))
     audit("social_destination_created", f"destination #{dest['id']}",
-          f"{platform} {place} (pipeline quick connect)")
+          f"{platform} {place} ({source})")
     social.register()
     try:
         verdict = social.verify_destination(dest["id"], org_id)
@@ -533,14 +551,14 @@ async def pipeline_quick_destination(platform: str, request: Request,
     except Exception as exc:  # noqa: BLE001 - the destination exists; report the verify problem
         verdict_text = f"verification could not run: {exc}"
     note = ""
-    if form.get("confirm_posting"):
+    if confirm:
         if publishing.is_reviewer(user):
-            social.confirm_posting(dest["id"], org_id, user, note="pipeline quick connect")
+            social.confirm_posting(dest["id"], org_id, user, note=source)
             note = " Posting confirmed."
         else:
             note = " A manager still has to confirm posting is permitted."
-    return RedirectResponse(back.format(
-        f"msg={esc('Destination added. Verify → ' + verdict_text[:300] + '.' + note)}"), 303)
+    return "Destination added. Verify → " + verdict_text[:300] + "." + note
+
 
 
 # =============================================================================== 2. create

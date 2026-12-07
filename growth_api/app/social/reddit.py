@@ -235,6 +235,34 @@ def _subreddit_of(dest: dict) -> str:
 # publishing
 # ---------------------------------------------------------------------------------------------
 
+def max_subreddits_per_post() -> int:
+    """How many subreddits one post may go to in 24 hours (REDDIT_MAX_SUBREDDITS_PER_POST, 3).
+
+    Reddit's spam policy treats the same submission in many communities as spam, and accounts
+    are suspended for it, so the cap is enforced here rather than left to good intentions.
+    """
+    try:
+        return max(1, int(connectors._env("REDDIT_MAX_SUBREDDITS_PER_POST") or 3))
+    except ValueError:
+        return 3
+
+
+def fan_out_block(target: dict) -> str:
+    """A reason this item may not go to one more subreddit now, or ""."""
+    from ..db import one
+    row = one("""SELECT count(*) AS n FROM social_platform_targets
+                  WHERE item_id = %s AND platform = 'reddit' AND id <> %s
+                    AND status = 'published'
+                    AND published_at > now() - interval '24 hours'""",
+              (target.get("item_id"), target.get("id") or 0))
+    cap = max_subreddits_per_post()
+    if row and int(row["n"]) >= cap:
+        return (f"This post already went to {row['n']} subreddit(s) in the last 24 hours, the "
+                f"limit is {cap} (REDDIT_MAX_SUBREDDITS_PER_POST). Reddit treats the same post "
+                f"in many communities as spam; write a version for this community instead.")
+    return ""
+
+
 def publish(target: dict, dest: dict | None = None) -> dict:
     """Submit to a subreddit, in `api` mode only, after the community gates pass.
 
@@ -264,6 +292,10 @@ def publish(target: dict, dest: dict | None = None) -> dict:
 
     if not (target.get("title") or "").strip():
         return {"error": "Reddit requires a title and this destination has none."}
+
+    spread = fan_out_block(target)
+    if spread:
+        return {"error": spread, "blocked": True}
 
     subreddit = _subreddit_of(dest) if dest else ""
     if not subreddit:

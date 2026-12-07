@@ -55,6 +55,8 @@ STAGES: tuple[Stage, ...] = (
         Tab("Accounts", "/admin/social/accounts"),
         Tab("Destinations & rules", "/admin/social/destinations"),
         Tab("Groups", "/admin/social/groups", min_role="editor"),
+        Tab("Communities", "/admin/social/communities", min_role="editor"),
+        Tab("API & webhooks", "/admin/developers", min_role="admin"),
     )),
     Stage("create", "2 · Create", "Posts, carousels, videos", (
         Tab("Generate with AI", "/admin/pipeline/create"),
@@ -75,10 +77,12 @@ STAGES: tuple[Stage, ...] = (
         Tab("Calendar", "/admin/social/calendar"),
         Tab("Manual posting", "/admin/social/manual-queue",
             also=("/admin/social/export/", "/admin/manual")),
+        Tab("Plugs", "/admin/social/plugs"),
     )),
     Stage("results", "5 · Results", "What went out", (
         Tab("Published", "/admin/pipeline/results"),
         Tab("Analytics", "/admin/social/analytics"),
+        Tab("Comments", "/admin/social/inbox"),
     )),
 )
 
