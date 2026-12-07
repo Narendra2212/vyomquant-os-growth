@@ -292,6 +292,85 @@ def _flash(msg: str, error: str) -> str:
     return out
 
 
+def _autopilot_run(project_id: int) -> dict | None:
+    """The Generate-with-AI run that will file this video by itself, if there is one."""
+    try:
+        return one("""SELECT id, status FROM autopilot_runs WHERE video_project_id = %s
+                       ORDER BY id DESC LIMIT 1""", (project_id,))
+    except Exception:  # noqa: BLE001 - the table predates nothing here, but never break the page
+        return None
+
+
+def _filed_items(project: dict) -> list[dict]:
+    """Posts made from this project. A post links to its media asset, not to the project (an
+    item has exactly one source), so the project keeps the ids it sent."""
+    ids = [int(i) for i in ((project.get("artefacts") or {}).get("filed_item_ids") or [])]
+    if not ids:
+        return []
+    return q("""SELECT id, title, status FROM social_content_items
+                 WHERE id = ANY(%s) AND org_id = %s ORDER BY id""", (ids, project["org_id"]))
+
+
+def _file_card(project: dict, render: dict, seo: dict, user) -> str:
+    """Send a finished cut to the Review inbox, for videos started from this page.
+
+    Videos started from Generate with AI are filed by autopilot once they finish; this card says
+    so rather than offering a second, duplicate filing.
+    """
+    if project["stage"] not in ("review", "done") or project["status"] == "cancelled":
+        return ""
+    from . import social
+    filed = _filed_items(project)
+    filed_html = "".join(
+        f'<li><a href="/admin/publishing/{f["id"]}">#{f["id"]} {esc(f["title"])}</a> '
+        f'{_pill(f["status"])}</li>' for f in filed)
+    filed_html = f"<p>Already sent:</p><ul>{filed_html}</ul>" if filed_html else ""
+    run = _autopilot_run(project["id"])
+    if run and run["status"] == "rendering":
+        return (f'<div class=card><h3>Send to Review</h3><p class=muted>This video came from '
+                f'Generate with AI, which sends it to the Review inbox by itself within a few '
+                f'minutes.</p>{filed_html}</div>')
+    if (user or {}).get("role") not in ("owner", "admin", "manager", "editor"):
+        return f'<div class=card><h3>Send to Review</h3>{filed_html or "<p class=muted>Not sent yet.</p>"}</div>'
+    main_id = project.get("main_asset_id") or (render.get("main") or {}).get("asset_id")
+    shorts = project.get("short_asset_ids") or []
+    short_id = shorts[0] if shorts else (render.get("short") or {}).get("asset_id")
+    cuts = ""
+    if main_id:
+        cuts += '<option value=main>Main cut (landscape, for YouTube)</option>'
+    if short_id:
+        cuts += ('<option value=short selected>Vertical short (Shorts, Reels, TikTok, '
+                 'X, Telegram...)</option>')
+    if not cuts:
+        return ('<div class=card><h3>Send to Review</h3><p class=muted>The render produced no '
+                'video. Re-run the render stage below.</p></div>')
+    dests = [d for d in social.list_destinations(project["org_id"]) if d["status"] == "active"]
+    boxes = "".join(
+        f'<label class=chk><input type=checkbox name=destination_ids value={d["id"]}> '
+        f'{esc(d["platform"])} &middot; {esc(d["destination_name"])}</label><br>' for d in dests)
+    if not boxes:
+        boxes = ('<p class="muted">No active destinations yet. Connect YouTube, Instagram, '
+                 'TikTok or another platform in <a href="/admin/pipeline/setup">Setup</a> '
+                 'first.</p>')
+    tags = seo.get("tags") or []
+    hashtags = " ".join("#" + str(t).replace(" ", "") for t in tags[:5]
+                        if str(t).replace(" ", "").isalnum())
+    title = seo.get("title") or project.get("title") or project.get("topic") or ""
+    text = (seo.get("short_text") or seo.get("description") or "").strip()
+    if hashtags and hashtags not in text:
+        text = f"{text}\n\n{hashtags}".strip()
+    return f"""<div class=card><h3>Send to Review</h3>{filed_html}
+<p class=muted>Creates a post with this video in the Review inbox. Nothing is published until
+it is approved there, and the text goes through the compliance check like any other post.</p>
+<form method=post action="/admin/video/{project["id"]}/file" class=stack>
+ <label>Which cut</label><select name=cut>{cuts}</select>
+ <label>Title</label><input name=title maxlength=300 value="{esc(title)}" required>
+ <label>Caption / description</label><textarea name=body rows=5>{esc(text)}</textarea>
+ <label>Post to</label><div>{boxes}</div>
+ <button type=submit>Send to Review</button>
+</form></div>"""
+
+
 def _back(path: str, *, msg: str = "", error: str = "") -> RedirectResponse:
     """Redirect with one of the two flash parameters, URL-encoded exactly once."""
     query = ""
@@ -632,6 +711,8 @@ def video_detail(project_id: int, user=Depends(require_viewer), msg: str = "", e
 
 {warn_html}
 
+{_file_card(project, render, seo, user)}
+
 <div class=card>
   <h3>Operator actions</h3>
   <p class=muted>Re-running a stage clears the old job's idempotency key first, so a deliberate
@@ -757,3 +838,57 @@ def video_cancel_route(project_id: int):
     video.cancel_project(project_id)
     audit("video.project.cancel", str(project_id), "")
     return _back(f"/admin/video/{project_id}", msg="Project cancelled and queued jobs stopped.")
+
+
+@router.post("/admin/video/{project_id}/file", dependencies=[Depends(require_editor)])
+async def video_file_route(project_id: int, request: Request):
+    """Turn a finished cut into a post waiting in the Review inbox."""
+    from . import publishing
+    org_id = require_org()
+    project = get_project(project_id, org_id)
+    if project is None:
+        raise HTTPException(404, "No such video project.")
+    back = f"/admin/video/{project_id}"
+    if project["stage"] not in ("review", "done") or project["status"] == "cancelled":
+        return _back(back, error="This video has not finished rendering.")
+    run = _autopilot_run(project_id)
+    if run and run["status"] == "rendering":
+        return _back(back, error="Generate with AI is filing this video itself.")
+    form = await request.form()
+    render = (project["artefacts"] or {}).get("render") or {}
+    shorts = project["short_asset_ids"] or []
+    if str(form.get("cut")) == "main":
+        asset_id = project["main_asset_id"] or (render.get("main") or {}).get("asset_id")
+    else:
+        asset_id = (shorts[0] if shorts else None) or (render.get("short") or {}).get("asset_id")
+    if not asset_id:
+        return _back(back, error="That cut does not exist for this project.")
+    try:
+        ids = sorted({int(x) for x in form.getlist("destination_ids")})
+    except ValueError:
+        return _back(back, error="Unknown destination.")
+    if not ids:
+        return _back(back, error="Choose at least one destination to post to.")
+    dests = q("""SELECT id, platform FROM social_destinations
+                  WHERE org_id = %s AND id = ANY(%s) AND status = 'active'""", (org_id, ids))
+    if len(dests) != len(ids):
+        return _back(back, error="A chosen destination is not active in this workspace.")
+    title = str(form.get("title") or "").strip()[:300] or (project["title"] or "Video")
+    body = str(form.get("body") or "").strip()[:5000]
+    user = current_user()
+    try:
+        item = publishing.create_item(
+            org_id=org_id, creator=user, title=title, body=body, platforms=[],
+            asset_id=int(asset_id),
+            note=f"Sent to review from video project #{project_id}.",
+            destinations=[{"destination_id": d["id"], "platform": d["platform"]} for d in dests])
+    except (ValueError, HTTPException) as exc:
+        return _back(back, error=f"Could not create the post: {getattr(exc, 'detail', exc)}")
+    q("""UPDATE video_projects
+            SET stage = 'done', status = 'ready', updated_at = now(),
+                artefacts = jsonb_set(artefacts, '{filed_item_ids}',
+                                      COALESCE(artefacts->'filed_item_ids', '[]'::jsonb)
+                                      || to_jsonb(%s::bigint))
+          WHERE id = %s AND org_id = %s""", (item["id"], project_id, org_id))
+    audit("video.project.filed", str(project_id), f"item {item['id']}")
+    return RedirectResponse(f"/admin/publishing/{item['id']}", status_code=303)

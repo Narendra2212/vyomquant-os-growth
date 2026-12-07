@@ -41,6 +41,7 @@ def clean(migrated, monkeypatch):
           social_plug_runs, social_plugs, social_comments, social_post_metrics,
           social_account_health, social_platform_post_data, social_approvals,
           social_platform_targets, social_destinations, social_content_items, social_accounts,
+          video_projects, media_variants, media_assets,
           org_memberships, jobs, notifications, audit_log, users RESTART IDENTITY CASCADE""")
     q("DELETE FROM organisations WHERE id > 1")
     publishing.CONNECTORS.clear()
@@ -480,3 +481,52 @@ def test_plugs_and_developers_pages_render():
     c = client_for(owner)
     assert c.get("/admin/social/plugs").status_code == 200
     assert c.get("/admin/developers").status_code == 200
+
+
+# ------------------------------------------------------------------ video -> Review inbox
+
+def _finished_video(owner):
+    asset = one("""INSERT INTO media_assets (org_id, kind, origin, storage_key, filename, mime,
+                                             bytes, sha256)
+                   VALUES (1,'video','generated','k/short.mp4','short.mp4','video/mp4',10,
+                           repeat('a', 64))
+                   RETURNING id""")
+    return one("""INSERT INTO video_projects (org_id, title, topic, pillar, stage, status,
+                                              artefacts, short_asset_ids, created_by)
+                  VALUES (1,'Sizing','Sizing','educational','review','awaiting_review',
+                          '{"seo": {"title": "Position sizing", "tags": ["risk"]}}', %s, %s)
+                  RETURNING *""", ([asset["id"]], owner["id"]))
+
+
+def test_a_finished_video_can_be_sent_to_review(monkeypatch):
+    owner = user("own@vyomquant.in", "owner")
+    auth.CURRENT_USER.set(owner)
+    dest = destination("telegram", external="chan")
+    project = _finished_video(owner)
+    c = client_for(owner)
+    page = c.get(f"/admin/video/{project['id']}").text
+    assert "Send to Review" in page and "Position sizing" in page
+    r = c.post(f"/admin/video/{project['id']}/file",
+               data={"cut": "short", "title": "Position sizing", "body": CLEAN,
+                     "destination_ids": str(dest["id"])}, follow_redirects=False)
+    assert r.status_code == 303 and "/admin/publishing/" in r.headers["location"]
+    item = one("SELECT * FROM social_content_items ORDER BY id DESC LIMIT 1")
+    assert item["status"] != "approved"
+    after = one("SELECT status, artefacts FROM video_projects WHERE id = %s", (project["id"],))
+    assert after["status"] == "ready"
+    assert after["artefacts"]["filed_item_ids"] == [item["id"]]
+    assert f"#{item['id']}" in c.get(f"/admin/video/{project['id']}").text
+
+
+def test_sending_a_video_refuses_another_workspaces_destination():
+    owner = user("own@vyomquant.in", "owner")
+    auth.CURRENT_USER.set(owner)
+    other = new_org()
+    theirs = destination("telegram", org_id=other, external="theirs")
+    project = _finished_video(owner)
+    r = client_for(owner).post(f"/admin/video/{project['id']}/file",
+                               data={"cut": "short", "title": "t", "body": CLEAN,
+                                     "destination_ids": str(theirs["id"])},
+                               follow_redirects=False)
+    assert "error=" in r.headers["location"]
+    assert one("SELECT count(*) n FROM social_content_items")["n"] == 0
