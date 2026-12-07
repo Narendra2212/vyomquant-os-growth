@@ -86,7 +86,35 @@ PROVIDERS = {
         "redirect_env": "REDDIT_REDIRECT_URI",
         "identity": "https://oauth.reddit.com/api/v1/me",
     },
+    # Google, for YouTube uploads. `access_type=offline` and `prompt=consent` are what make
+    # Google return a refresh token (it omits one on a repeat consent otherwise). Google accepts
+    # the client credentials as HTTP Basic, so `_exchange` needs no special case.
+    "youtube": {
+        "authorize": "https://accounts.google.com/o/oauth2/v2/auth",
+        "token": "https://oauth2.googleapis.com/token",
+        "scopes": ("https://www.googleapis.com/auth/youtube.upload",
+                   "https://www.googleapis.com/auth/youtube.readonly"),
+        "pkce": True,
+        "client_id_env": "YOUTUBE_CLIENT_ID",
+        "client_secret_env": "YOUTUBE_CLIENT_SECRET",
+        "redirect_env": "YOUTUBE_REDIRECT_URI",
+        "identity": "https://www.googleapis.com/youtube/v3/channels?part=snippet&mine=true",
+        "extra": {"access_type": "offline", "prompt": "consent",
+                  "include_granted_scopes": "true"},
+    },
 }
+
+
+def redirect_uri(platform: str) -> str:
+    """The callback URL: the explicit `<PLATFORM>_REDIRECT_URI`, else derived from the public
+    address, so setting GROWTH_PUBLIC_URL once is enough for every platform."""
+    spec = PROVIDERS[platform]
+    explicit = connectors._env(spec["redirect_env"])
+    if explicit:
+        return explicit
+    from ..common import APP_URL
+    base = (connectors._env("GROWTH_PUBLIC_URL") or APP_URL or "").rstrip("/")
+    return f"{base}/admin/social/oauth/{platform}/callback" if base.startswith("https://") else ""
 
 
 class OAuthError(RuntimeError):
@@ -98,8 +126,10 @@ def configured(platform: str) -> tuple[bool, str]:
     spec = PROVIDERS.get(platform)
     if spec is None:
         return False, f"{platform} does not use OAuth in this application."
-    missing = [spec[key] for key in ("client_id_env", "client_secret_env", "redirect_env")
+    missing = [spec[key] for key in ("client_id_env", "client_secret_env")
                if not connectors._env(spec[key])]
+    if not redirect_uri(platform):
+        missing.append(f"{spec['redirect_env']} (or GROWTH_PUBLIC_URL)")
     if missing:
         return False, (f"{', '.join(missing)} not set. Register the app with {platform} and set "
                        f"its redirect URI to match exactly -- a mismatch is rejected by the "
@@ -136,7 +166,7 @@ def begin(platform: str, *, org_id: int, user_id: int) -> str:
     params = {
         "response_type": "code",
         "client_id": connectors._env(spec["client_id_env"]),
-        "redirect_uri": connectors._env(spec["redirect_env"]),
+        "redirect_uri": redirect_uri(platform),
         "scope": " ".join(spec["scopes"]),
         "state": state,
     }
@@ -149,6 +179,7 @@ def begin(platform: str, *, org_id: int, user_id: int) -> str:
         # flow succeeds and the integration stops working in an hour, which is the worst
         # combination.
         params["duration"] = "permanent"
+    params.update(spec.get("extra") or {})
 
     return f"{spec['authorize']}?{urllib.parse.urlencode(params)}"
 
@@ -213,6 +244,8 @@ def complete(platform: str, *, code: str, state: str, org_id: int, user_id: int)
             f"would stop working within the hour. "
             + ("Reddit needs duration=permanent, which this flow requests -- check the app is "
                "registered as a 'web app'." if platform == "reddit" else
+               "Remove this app's access at myaccount.google.com/permissions and connect again "
+               "so Google issues a fresh refresh token." if platform == "youtube" else
                "X needs the offline.access scope, which this flow requests -- check the app's "
                "allowed scopes."))
 
@@ -244,8 +277,9 @@ def _exchange(spec: dict, *, code: str, verifier: str) -> dict:
     Both platforms want HTTP Basic with the client id and secret, which is also why the secret
     never appears in a URL.
     """
+    platform = next(k for k, v in PROVIDERS.items() if v is spec)
     fields = {"grant_type": "authorization_code", "code": code,
-              "redirect_uri": connectors._env(spec["redirect_env"])}
+              "redirect_uri": redirect_uri(platform)}
     if spec["pkce"]:
         fields["code_verifier"] = verifier
     pair = (f"{connectors._env(spec['client_id_env'])}:"
@@ -278,7 +312,15 @@ def _identity(spec: dict, access: str) -> tuple[str, str]:
             f"The token was issued but the account it belongs to could not be read, so nothing "
             f"was stored. {exc}") from None
 
-    # X nests under `data`; Reddit returns the user object directly.
+    # X nests under `data`; Reddit returns the user object directly; YouTube returns a list of
+    # the channels the token can manage, of which the first is the one consented for.
+    if isinstance(parsed.get("items"), list):
+        if not parsed["items"]:
+            raise OAuthError("This Google account has no YouTube channel, so nothing was "
+                             "stored. Create the channel first, then connect again.")
+        channel = parsed["items"][0]
+        title = str((channel.get("snippet") or {}).get("title") or "")
+        return str(channel.get("id") or ""), (title or str(channel.get("id") or ""))[:200]
     data = parsed.get("data") if isinstance(parsed.get("data"), dict) else parsed
     external_id = str(data.get("id") or data.get("name") or "")
     handle = str(data.get("username") or data.get("name") or "")

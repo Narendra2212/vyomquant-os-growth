@@ -91,9 +91,10 @@ PLACE_HINT = {
           "choose type 'group' and paste the community id from x.com/i/communities/<id> -- one "
           "account can post to its timeline and several communities as separate destinations."),
     "youtube": ("Channel id",
-                "The channel id (starts with UC). Store the OAuth refresh token (youtube.upload "
-                "scope) in the secret field; YOUTUBE_CLIENT_ID and YOUTUBE_CLIENT_SECRET must be "
-                "set. Long videos and Shorts both publish here."),
+                "The channel id (starts with UC). Use 'Connect account' (Content pipeline → "
+                "Setup → YouTube) so the token is stored for you, or paste a refresh token with "
+                "the youtube.upload scope in the secret field. Long videos and Shorts both "
+                "publish here."),
     "whatsapp": ("Channel link",
                  "The channel's https://whatsapp.com/channel/... link. Posted by hand: WhatsApp "
                  "Channels have no publishing API. Use route 'manual export'."),

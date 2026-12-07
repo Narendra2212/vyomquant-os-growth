@@ -87,6 +87,32 @@ def _privacy(options: dict) -> str:
     return value if value in PRIVACY else "private"
 
 
+def _connected_account_token(dest: dict | None) -> str:
+    """The refresh token stored by the 'Connect account' OAuth flow (social/oauth.py), if any.
+
+    The destination's own account first, then the organisation's most recently connected
+    YouTube account, so a channel connected from the setup page works with no pasted token.
+    """
+    from ..db import one
+    row = None
+    if dest and dest.get("social_account_id"):
+        row = one("""SELECT token_ciphertext FROM social_accounts
+                      WHERE id = %s AND platform = 'youtube' AND token_ciphertext IS NOT NULL""",
+                  (dest["social_account_id"],))
+    if row is None and dest and dest.get("org_id"):
+        row = one("""SELECT token_ciphertext FROM social_accounts
+                      WHERE org_id = %s AND platform = 'youtube' AND status = 'connected'
+                        AND token_ciphertext IS NOT NULL
+                   ORDER BY updated_at DESC LIMIT 1""", (dest["org_id"],))
+    if row is None:
+        return ""
+    try:
+        return crypto.decrypt(row["token_ciphertext"])
+    except crypto.CryptoUnavailable as exc:
+        raise connectors.ConnectorError(
+            f"The connected YouTube account's token could not be read: {exc}") from None
+
+
 def _refresh_token(dest: dict | None) -> str:
     if dest and dest.get("secret_ciphertext"):
         try:
@@ -95,6 +121,9 @@ def _refresh_token(dest: dict | None) -> str:
             raise connectors.ConnectorError(
                 f"This destination has its own YouTube refresh token and it could not be read: "
                 f"{exc}") from None
+    stored = _connected_account_token(dest)
+    if stored:
+        return stored
     token = connectors._env("YOUTUBE_REFRESH_TOKEN")
     if not token:
         raise connectors.ConnectorError(

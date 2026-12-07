@@ -235,12 +235,19 @@ def _claim(plan_id: int) -> dict | None:
 
 def run_plan(plan_id: int) -> dict:
     """One firing. Returns a summary dict; never raises for an expected refusal."""
-    if not enabled():
+    head = one("SELECT one_off FROM autopilot_plans WHERE id = %s", (plan_id,))
+    one_off = bool(head and head.get("one_off"))
+    # The switch guards *scheduled* spend. A one-off run is a person pressing "generate now"
+    # on the pipeline page, which is its own authorisation.
+    if not one_off and not enabled():
         return {"skipped": "AUTOPILOT_ENABLED is false"}
     social.register()
     plan = _claim(plan_id)
     if plan is None:
         return {"skipped": "plan is disabled, gone, or already fired for this slot"}
+    if one_off:
+        q("UPDATE autopilot_plans SET enabled = false, updated_at = now() WHERE id = %s",
+          (plan_id,))
     index = plan["run_count"] - 1
 
     user = _owner_of(plan)
@@ -478,9 +485,10 @@ def _start_video(plan: dict, user: dict, topic: str, angle: str, skipped: list[s
 
 
 def sweep_videos() -> int:
-    """Queue filing for every video run whose pipeline has finished or stopped. Idempotent."""
-    if not enabled():
-        return 0
+    """Queue filing for every video run whose pipeline has finished or stopped. Idempotent.
+
+    Not gated on AUTOPILOT_ENABLED: it only finishes runs already started, including one-off
+    runs from the pipeline page."""
     rows = q("""SELECT r.id, r.org_id FROM autopilot_runs r
                   JOIN video_projects v ON v.id = r.video_project_id
                  WHERE r.status = 'rendering'
@@ -575,16 +583,18 @@ def autopilot_file_video_job(job: dict) -> dict:
 
 def sweep() -> int:
     """Queue a firing for every enabled plan that is due, and file finished videos."""
+    # Finished videos are filed whether or not scheduling is on: a one-off video from the
+    # pipeline page must reach the approval queue even while scheduled plans are paused.
+    sweep_videos()
     if not enabled():
         return 0
     due = q("""SELECT id, org_id, run_count FROM autopilot_plans
-                WHERE enabled AND next_due_at <= now()
+                WHERE enabled AND NOT one_off AND next_due_at <= now()
                 ORDER BY next_due_at LIMIT %s""", (_max_per_tick(),))
     for plan in due:
         jobs.enqueue("autopilot_generate", {"plan_id": plan["id"]}, org_id=plan["org_id"],
                      idempotency_key=f"autopilot:{plan['id']}:{plan['run_count']}",
                      max_attempts=2)
-    sweep_videos()
     return len(due)
 
 
@@ -592,10 +602,42 @@ def sweep() -> int:
 # operator surface
 # ---------------------------------------------------------------------------------------------
 
+def run_once(*, org_id: int, user: dict, fmt: str, destination_ids: list[int], topic: str = "",
+             angle: str = "educational", auto_approve: bool = False) -> dict:
+    """Generate one piece of content now, through exactly the path a scheduled plan takes.
+
+    Backed by a one-off plan row so the run, its retries and its result appear in the same run
+    history, and the carousel and video formats reuse their worker jobs unchanged. The plan
+    disables itself when it fires and is hidden from the plan list. Raises ValueError with an
+    operator-facing message for a request that cannot run.
+    """
+    if fmt not in FORMAT_KIND:
+        raise ValueError("Unknown format.")
+    valid = [d["id"] for d in social.list_destinations(org_id) if d["id"] in destination_ids]
+    if not valid:
+        raise ValueError("Choose at least one destination.")
+    angle = angle if angle in llm.ANGLES else "educational"
+    topic = (topic or "").strip()[:300]
+    auto = bool(auto_approve) and user.get("role") == "owner"
+    label = topic[:60] or "model picks a topic"
+    row = one("""INSERT INTO autopilot_plans
+                   (org_id, name, enabled, destination_ids, topics, angles, posts_per_week,
+                    post_hour_utc, auto_approve, created_by, format, one_off, next_due_at)
+                 VALUES (%s,%s,true,%s,%s,%s,1,%s,%s,%s,%s,true,now()) RETURNING *""",
+              (org_id, f"Now: {label}", valid, [topic] if topic else [], [angle],
+               datetime.now(timezone.utc).hour, auto, user["id"], fmt))
+    jobs.enqueue("autopilot_generate", {"plan_id": row["id"]}, org_id=org_id, max_attempts=2,
+                 idempotency_key=f"autopilot:{row['id']}:0")
+    audit("autopilot_run_once", f"plan #{row['id']}",
+          f"{fmt}; {len(valid)} destination(s); auto_approve={auto}")
+    return row
+
+
 def _plans(org_id: int) -> list[dict]:
     return q("""SELECT p.*, (SELECT count(*) FROM autopilot_runs r WHERE r.plan_id = p.id
                               AND r.status = 'failed') AS failures
-                  FROM autopilot_plans p WHERE p.org_id = %s ORDER BY p.id DESC""", (org_id,))
+                  FROM autopilot_plans p WHERE p.org_id = %s AND NOT p.one_off
+                 ORDER BY p.id DESC""", (org_id,))
 
 
 def _runs(org_id: int, limit: int = 25) -> list[dict]:

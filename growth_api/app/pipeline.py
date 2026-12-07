@@ -1,0 +1,717 @@
+"""The content pipeline: one guided place from setup to published post.
+
+Five steps, in the order work actually flows:
+
+  1. Setup    connect every platform, the AI model and the video engine -- keys entered here
+  2. Create   generate posts, carousels and narrated videos now, or on a schedule
+  3. Review   everything waits for approval (the compliance gate runs first)
+  4. Publish  approved items go out automatically; WhatsApp/TradingView/Reddit-manual are queued
+  5. Results  what went out, where, and the links
+
+This module owns no new workflow. Each step is a view over the systems that already do the work
+(settings, social destinations, autopilot, the video pipeline, publishing approvals), so the
+detailed pages stay where they are and are linked from the step that uses them.
+"""
+from __future__ import annotations
+
+import logging
+import os
+
+from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import HTMLResponse, RedirectResponse
+
+from . import autopilot, crypto, llm, media, notify, publishing, settings, social
+from .auth import ROLE_RANK, audit
+from .common import require_admin, require_viewer
+from .db import one, q
+from .orgs import require_org
+from .ui import admin_page, esc
+
+log = logging.getLogger(__name__)
+router = APIRouter()
+
+STEPS = (("setup", "1 · Setup", "Connect platforms, AI and video"),
+         ("create", "2 · Create", "Generate posts, carousels, videos"),
+         ("review", "3 · Review", "Approve what goes out"),
+         ("publish", "4 · Publish", "Automatic and manual posting"),
+         ("results", "5 · Results", "What went out"))
+
+#: How a quick-connected destination is recorded on each platform: (type, route).
+QUICK_DEFAULTS = {
+    "youtube": ("channel", "api"), "instagram": ("profile", "api"),
+    "facebook": ("channel", "api"), "threads": ("profile", "api"),
+    "linkedin": ("profile", "api"), "x": ("profile", "api"),
+    "telegram": ("channel", "bot"), "discord": ("channel", "webhook"),
+    "reddit": ("subreddit", "api"), "bluesky": ("profile", "api"),
+    "mastodon": ("profile", "api"), "devto": ("profile", "api"),
+    "whatsapp": ("channel", "manual"), "tradingview": ("profile", "manual"),
+}
+
+FORMATS = (("text", "Text posts", "One post written for each platform's style and limits."),
+           ("carousel", "Image carousel", "4–8 branded slides + caption (Instagram, Threads, "
+                                          "X, Telegram, Discord, Facebook, Bluesky, Mastodon)."),
+           ("video", "Narrated video", "Script, voice-over, b-roll, render: long cut to YouTube, "
+                                       "vertical Short to Shorts, Reels, X, Threads, Telegram…"))
+
+PENDING_TARGET = ("awaiting_review", "changes_requested", "draft")
+
+
+def _is_admin(user) -> bool:
+    return ROLE_RANK.get(user["role"], 0) >= ROLE_RANK["admin"]
+
+
+def _platform_label(key: str) -> str:
+    spec = media.PLATFORM_SPECS.get(key)
+    return spec.label if spec else key
+
+
+def _flash(msg: str, error: str) -> str:
+    return ((f'<div class=warnbox><b>{esc(error)}</b></div>' if error else "")
+            + (f'<div class=card style="padding:8px 12px">{esc(msg)}</div>' if msg else ""))
+
+
+def _steps(active: str, counts: dict | None = None) -> str:
+    counts = counts or {}
+    parts = []
+    for key, label, sub in STEPS:
+        badge = counts.get(key)
+        badge_html = f' <span class=badge>{badge}</span>' if badge else ""
+        style = ("background:var(--accent,#2563eb);color:#fff" if key == active else "")
+        parts.append(f'<a class="btn ghost" style="{style};text-align:left;flex:1;min-width:150px"'
+                     f' href="/admin/pipeline/{key}"><b>{esc(label)}</b>{badge_html}'
+                     f'<br><span style="font-size:11px;opacity:.8">{esc(sub)}</span></a>')
+    return ('<div class=row style="gap:6px;margin:8px 0 16px;flex-wrap:wrap;'
+            'align-items:stretch">'
+            + "".join(parts) + "</div>")
+
+
+def _counts(org_id: int) -> dict:
+    row = one(f"""SELECT
+        count(*) FILTER (WHERE status IN {PENDING_TARGET!r}) AS review,
+        count(*) FILTER (WHERE status IN ('approved','scheduled','publishing')) AS publish,
+        count(*) FILTER (WHERE status = 'failed') AS failed
+      FROM social_platform_targets WHERE org_id = %s""", (org_id,)) or {}
+    return {"review": row.get("review") or 0,
+            "publish": (row.get("publish") or 0) + (row.get("failed") or 0)}
+
+
+def _page(title: str, active: str, body: str, user, org_id: int) -> str:
+    style = ("<style>.pipe .pill{white-space:nowrap}.pipe form label:not(.chk){display:block;"
+             "margin-bottom:2px}.pipe details>summary{cursor:pointer}</style>")
+    head = f"{style}<h1>Content pipeline</h1>{_steps(active, _counts(org_id))}"
+    body = f"<div class=pipe>{body}</div>"
+    return admin_page(title, head + body, "pipeline", notify.unread_count(user["id"]))
+
+
+def _pill(ok: bool, yes: str = "ready", no: str = "not ready") -> str:
+    return f"<span class='pill {'ok' if ok else 'bad'}'>{esc(yes if ok else no)}</span>"
+
+
+# =============================================================================== overview
+
+def _readiness(key: str) -> social.Readiness:
+    social.register()
+    try:
+        return social.readiness(key)
+    except Exception as exc:  # noqa: BLE001
+        return social.Readiness(ok=False, detail=str(exc))
+
+
+def platform_states(org_id: int) -> list[dict]:
+    """One row per platform: configured?, destinations, ready-to-post destinations."""
+    dests = social.list_destinations(org_id)
+    out = []
+    for section in settings.SECTIONS:
+        if section.group != "platform":
+            continue
+        ready = _readiness(section.provider)
+        mine = [d for d in dests if d["platform"] == section.provider]
+        usable = [d for d in mine if d["status"] in social.PUBLISHABLE_STATUS
+                  and not social.destination_block(
+                      d, promotional=social.needs_promotional_clearance(d["platform"]))]
+        manual = ready.mode == "manual" or section.provider in autopilot.MANUAL_PLATFORMS
+        out.append({"key": section.provider, "label": section.title, "ready": ready.ok,
+                    "manual": manual, "detail": ready.detail, "destinations": mine,
+                    "usable": usable})
+    return out
+
+
+@router.get("/admin/pipeline", response_class=HTMLResponse)
+def pipeline_home(user=Depends(require_viewer)):
+    org_id = require_org()
+    engine = settings.video_engine()
+    ai_ok = bool(os.environ.get("XAI_API_KEY", "").strip())
+    states = platform_states(org_id)
+    live = [s for s in states if (s["ready"] or s["manual"]) and s["usable"]]
+    counts = _counts(org_id)
+
+    todo = []
+    if not crypto.available():
+        todo.append(("Setup", "Set SOCIAL_SECRET_KEY on the server once, so keys can be saved "
+                              "encrypted from this UI.", "/admin/pipeline/setup#foundation"))
+    if not ai_ok:
+        todo.append(("Setup", "Add the xAI API key — nothing can be written without it.",
+                     "/admin/pipeline/setup#sec-ai"))
+    if not engine["can_render"]:
+        todo.append(("Setup", "Start the media worker — videos and carousels render there.",
+                     "/admin/pipeline/setup#video-engine"))
+    if not live:
+        todo.append(("Setup", "Connect at least one platform and add a destination.",
+                     "/admin/pipeline/setup#platforms"))
+    if counts["review"]:
+        todo.append(("Review", f"{counts['review']} post(s) are waiting for approval.",
+                     "/admin/pipeline/review"))
+    failed = one("""SELECT count(*) AS n FROM social_platform_targets
+                     WHERE org_id = %s AND status = 'failed'""", (org_id,))["n"]
+    if failed:
+        todo.append(("Publish", f"{failed} post(s) failed to publish.",
+                     "/admin/pipeline/publish#failed"))
+    todo_html = "".join(
+        f'<div class=card style="padding:8px 12px"><span class=pill>{esc(step)}</span> '
+        f'{esc(text)} <a href="{href}">Fix →</a></div>' for step, text, href in todo) or \
+        '<div class=card style="padding:8px 12px">Nothing is blocking the pipeline.</div>'
+
+    rows = "".join(
+        f"<tr><td>{esc(s['label'])}</td>"
+        f"<td>{'<span class=pill>manual</span>' if s['manual'] else _pill(s['ready'], 'API ready', 'not set up')}</td>"
+        f"<td>{len(s['usable'])} / {len(s['destinations'])}</td>"
+        f"<td><a href='/admin/pipeline/setup#sec-{esc(s['key'])}'>configure</a></td></tr>"
+        for s in states)
+    body = f"""
+<p class=muted>One flow from idea to published post. Generate content (text, carousels, narrated
+videos), review it, and let it publish automatically to every connected platform. WhatsApp
+Channels and TradingView have no posting API, so they land in a one-click manual queue.</p>
+<h2>What needs attention</h2>{todo_html}
+<div class=two style="gap:16px">
+<div class=card><h3 style="margin-top:0">Engines</h3>
+<table><tr><td>AI writing (xAI)</td><td>{_pill(ai_ok, 'ready', 'no key')}</td></tr>
+<tr><td>Video engine</td><td>{_pill(engine['can_render'], 'online (' + engine['where'] + ')', 'offline')}</td></tr>
+<tr><td>Encrypted key storage</td><td>{_pill(crypto.available(), 'ready', 'no key')}</td></tr>
+<tr><td>Scheduled autopilot</td><td>{_pill(autopilot.enabled(), 'on', 'off')}</td></tr></table>
+<p><a class=btn href="/admin/pipeline/create">Create content now →</a></p></div>
+<div class=card><h3 style="margin-top:0">Platforms</h3>
+<table><tr><th>Platform</th><th>Posting</th><th>Destinations ready</th><th></th></tr>{rows}</table></div>
+</div>"""
+    return _page("Content pipeline", "", body, user, org_id)
+
+
+# =============================================================================== 1. setup
+
+def _field_input(fld: settings.Field, st: dict, disabled: str) -> str:
+    name = esc(fld.name)
+    if fld.kind == "flag":
+        checked = " checked" if str(st["value"]).lower() in ("1", "true", "yes", "on") else ""
+        return (f'<input type=hidden name="{name}" value="false">'
+                f'<label class=chk><input type=checkbox name="{name}" value="true"{checked}'
+                f'{disabled}> {esc(fld.label)}</label>')
+    label = f'<label>{esc(fld.label)}</label>'
+    if fld.kind == "choice":
+        opts = "<option value=''>(default)</option>" + "".join(
+            f'<option value="{esc(c)}"{" selected" if c == st["value"] else ""}>{esc(c)}</option>'
+            for c in fld.choices)
+        return f'{label}<select name="{name}" style="width:auto"{disabled}>{opts}</select>'
+    if fld.kind == "json":
+        hint = "stored — paste a new key to replace it" if st["is_set"] else "paste the JSON key"
+        return (f'{label}<textarea name="{name}" rows=3 style="width:100%" '
+                f'placeholder="{esc(hint)}"{disabled}></textarea>')
+    if fld.secret:
+        hint = (f"stored ({st['source']}) — leave empty to keep" if st["is_set"]
+                else "paste to save")
+        return (f'{label}<input type=password name="{name}" autocomplete=off '
+                f'placeholder="{esc(hint)}"{disabled}>')
+    return (f'{label}<input name="{name}" value="{esc(st["value"])}" '
+            f'placeholder="{esc(fld.placeholder)}"{disabled}>')
+
+
+def _section_form(section: settings.Section, rows: dict, user) -> str:
+    if not section.fields:
+        return ""
+    disabled = "" if _is_admin(user) else " disabled"
+    cells = []
+    for fld in section.fields:
+        st = settings.status(fld.name, rows)
+        source = {"set here": "pill ok", "server environment": "pill",
+                  "not set": "pill bad"}[st["source"]]
+        clear = ""
+        if st["source"] == "set here" and _is_admin(user):
+            clear = (f' <button class="btn ghost" style="padding:0 6px;font-size:11px" '
+                     f'name="__clear" value="{esc(fld.name)}">clear</button>')
+        help_ = f'<div class=muted style="font-size:11px">{esc(fld.help)}</div>' if fld.help else ""
+        cells.append(f'<div style="flex:1;min-width:230px;margin-bottom:8px">'
+                     f'{_field_input(fld, st, disabled)}'
+                     f'<div style="font-size:11px"><span class="{source}">{esc(st["source"])}'
+                     f'</span> <code>{esc(fld.name)}</code>{clear}</div>{help_}</div>')
+    button = ('<button>Save</button>' if _is_admin(user) else
+              '<span class=muted>An administrator saves settings.</span>')
+    return (f'<form method=post action="/admin/pipeline/settings/{esc(section.key)}">'
+            f'<div class=row style="flex-wrap:wrap;gap:12px;align-items:flex-start">'
+            f'{"".join(cells)}</div>{button}</form>')
+
+
+def _steps_list(section: settings.Section) -> str:
+    if not section.steps:
+        return ""
+    public = (os.environ.get("GROWTH_PUBLIC_URL") or "https://<your-domain>").rstrip("/")
+    items = "".join(f"<li>{esc(step.replace('{public}', public))}</li>" for step in section.steps)
+    return f'<details><summary class=muted>How to get these</summary><ol>{items}</ol></details>'
+
+
+def _accounts(org_id: int, platform: str) -> list[dict]:
+    return q("""SELECT id, external_id, display_name, connection_mode, status
+                  FROM social_accounts WHERE org_id = %s AND platform = %s
+              ORDER BY (connection_mode = 'oauth') DESC, updated_at DESC""", (org_id, platform))
+
+
+def _platform_card(section: settings.Section, org_id: int, rows: dict, user) -> str:
+    from .social import oauth
+    key = section.provider
+    ready = _readiness(key)
+    manual = ready.mode == "manual" or key in autopilot.MANUAL_PLATFORMS
+    dests = social.list_destinations(org_id, platform=key)
+    accounts = _accounts(org_id, key)
+    usable = [d for d in dests if d["status"] in social.PUBLISHABLE_STATUS]
+    state = ("<span class=pill>manual posting</span>" if manual
+             else _pill(ready.ok, "API ready", "not set up"))
+    open_attr = "" if (ready.ok or manual) and usable else " open"
+
+    oauth_html = ""
+    if section.oauth:
+        ok, why = oauth.configured(section.oauth)
+        connected = [a for a in accounts if a["connection_mode"] == "oauth"
+                     and a["status"] == "connected"]
+        who = ", ".join(esc(a["display_name"] or a["external_id"]) for a in connected)
+        button = (f'<form method=post action="/admin/social/oauth/{esc(section.oauth)}/start" '
+                  f'style="display:inline"><button {"" if ok and _is_admin(user) else "disabled"}>'
+                  f'{"Reconnect" if connected else "Connect account"}</button></form>')
+        oauth_html = (f'<div style="margin:8px 0"><b>Account:</b> '
+                      f'{who or "<i>not connected</i>"} {button}'
+                      + ("" if ok else f' <span class=muted>{esc(why)}</span>') + "</div>")
+
+    dest_rows = "".join(
+        f'<tr><td>{esc(d["destination_name"])}</td><td><code>{esc(d["external_destination_id"])}'
+        f'</code></td><td><span class=pill>{esc(d["status"])}</span></td>'
+        f'<td>{esc(social.destination_block(d, promotional=social.needs_promotional_clearance(key)) or "ready")}</td>'
+        f'<td><form method=post action="/admin/social/destinations/{d["id"]}/verify" '
+        f'style="display:inline"><button class="btn ghost">Verify</button></form></td></tr>'
+        for d in dests)
+    dest_table = (f'<table><tr><th>Destination</th><th>Id</th><th>Status</th><th>Gate</th><th></th>'
+                  f'</tr>{dest_rows}</table>' if dests else
+                  '<p class=muted>No destination yet.</p>')
+
+    kind, mode = QUICK_DEFAULTS.get(key, ("channel", "api"))
+    from .socialui import PLACE_HINT
+    hint = PLACE_HINT.get(key, ("Identifier", ""))
+    needs_oauth_first = bool(section.oauth) and not any(
+        a["connection_mode"] == "oauth" for a in accounts)
+    secret_label = {"discord": "Webhook URL", "youtube": "Refresh token (optional with Connect)",
+                    }.get(key, "Per-destination secret (optional)")
+    type_opts = "".join(f'<option{" selected" if t == kind else ""}>{t}</option>'
+                        for t in ("channel", "group", "subreddit", "profile", "webhook", "thread"))
+    quick = ""
+    if _is_admin(user):
+        quick = f"""<details{" open" if not dests else ""}><summary><b>Add a destination</b>
+ — {esc(section.destination or "where to post")}</summary>
+<form method=post action="/admin/pipeline/destinations/{esc(key)}" class=card>
+{'<div class=warnbox>Connect the account above first; the destination uses its token.</div>' if needs_oauth_first and key != "reddit" else ""}
+<div class=row style="flex-wrap:wrap;gap:10px;align-items:flex-end">
+ <div style="flex:1;min-width:200px"><label>{esc(hint[0])}</label>
+   <input name=external_destination_id required></div>
+ <div style="flex:1;min-width:160px"><label>Display name</label>
+   <input name=destination_name placeholder="Main"></div>
+ <div><label>Type</label><select name=destination_type style="width:auto">{type_opts}</select></div>
+ <div style="flex:1;min-width:200px"><label>{esc(secret_label)}</label>
+   <input type=password name=secret autocomplete=off></div>
+</div>
+<div class=muted style="font-size:11px;margin:6px 0">{esc(hint[1])}</div>
+<input type=hidden name=connection_mode value="{esc(mode)}">
+<label class=chk><input type=checkbox name=confirm_posting value=1 checked> I confirm this
+ account is allowed to post here (recorded with my name; managers and above)</label><br>
+<button>Add, verify and enable</button></form></details>"""
+
+    return f"""<details class=card id="sec-{esc(key)}"{open_attr} style="margin-bottom:10px">
+<summary><b>{esc(section.title)}</b> {state}
+ <span class=muted>{len(usable)} active destination(s)</span></summary>
+<p class=muted>{esc(section.purpose)}</p>
+{'' if ready.ok or not ready.detail else f'<div class=muted><b>Status:</b> {esc(ready.detail)}</div>'}
+{_steps_list(section)}
+{_section_form(section, rows, user)}
+{oauth_html}
+<h4 style="margin:10px 0 4px">Destinations</h4>{dest_table}
+{quick}
+</details>"""
+
+
+def _engine_card(engine: dict) -> str:
+    if engine["where"] == "none":
+        status = ('<div class=warnbox><b>Video engine offline.</b> Videos and carousels are '
+                  'rendered by the media worker (FFmpeg, voice, fonts). The web server '
+                  'deliberately has no FFmpeg, so nothing renders until a worker is running. '
+                  'Start it once on a machine with 2 vCPU / 4–8 GB RAM that can reach the '
+                  'database:<pre>docker compose -f docker-compose.worker.yml up -d --build</pre>'
+                  'It reports in here within a minute, picks up every key saved on this page, '
+                  'and the web host hands rendering to it automatically.</div>')
+    else:
+        who = ", ".join(f"{esc(w['worker_id'])} (seen {int(w['age'])}s ago)"
+                        for w in engine["workers"]) or "this host"
+        status = f'<p>{_pill(engine["can_render"], "online", "cannot render")} on {who}</p>'
+    caps = "".join(
+        f"<tr><td>{esc(k)}</td><td>{_pill(bool(v[0]), 'ok', 'missing')}</td>"
+        f"<td class=muted>{esc(str(v[1])[:220])}</td></tr>"
+        for k, v in sorted((engine.get("caps") or {}).items()))
+    table = f"<table>{caps}</table>" if caps else ""
+    return (f'<div class=card id="video-engine"><h3 style="margin-top:0">Video engine</h3>'
+            f'<p class=muted>Pipeline: research → script → compliance check → voice-over '
+            f'(edge-tts, free) → b-roll (Pexels and/or Veo) → FFmpeg render (16:9 main, 9:16 '
+            f'Short, thumbnail) → SEO → review.</p>{status}{table}</div>')
+
+
+@router.get("/admin/pipeline/setup", response_class=HTMLResponse)
+def pipeline_setup(user=Depends(require_viewer), msg: str = "", error: str = ""):
+    org_id = require_org()
+    settings.refresh()
+    rows = settings.stored_rows()
+    key_ok = crypto.available()
+    foundation_note = (
+        '<p>' + _pill(True, "encrypted key storage ready") + ' Every API key below is saved '
+        'encrypted and applied to the app and the media worker within a minute — no redeploy.</p>'
+        if key_ok else
+        '<div class=warnbox><b>One server step is needed first.</b> API keys are stored '
+        'encrypted, and the encryption key itself cannot live in the database it protects. '
+        'Add <code>SOCIAL_SECRET_KEY</code> to the server environment once (generate it with '
+        '<code>python -c "from cryptography.fernet import Fernet; '
+        'print(Fernet.generate_key().decode())"</code>) and restart. Switches, ids and '
+        'handles can already be saved here.</div>')
+    foundation = "".join(
+        f'<div class=card id="sec-{esc(s.key)}"><h3 style="margin-top:0">{esc(s.title)}</h3>'
+        f'<p class=muted>{esc(s.purpose)}</p>{_steps_list(s)}{_section_form(s, rows, user)}</div>'
+        for s in settings.SECTIONS if s.group == "foundation")
+    video = "".join(
+        f'<div class=card id="sec-{esc(s.key)}"><h3 style="margin-top:0">{esc(s.title)}</h3>'
+        f'<p class=muted>{esc(s.purpose)}</p>{_steps_list(s)}{_section_form(s, rows, user)}</div>'
+        for s in settings.SECTIONS if s.group == "video")
+    platforms = "".join(_platform_card(s, org_id, rows, user)
+                        for s in settings.SECTIONS if s.group == "platform")
+    body = f"""{_flash(msg, error)}
+<h2 id=foundation>Foundation</h2>{foundation_note}{foundation}
+<h2>Video and audio</h2>{_engine_card(settings.video_engine())}{video}
+<h2 id=platforms>Platforms</h2>
+<p class=muted>For each platform: paste its keys and switch it on, connect the account, then add
+the places to post (channels, communities, subreddits). "Add, verify and enable" checks the
+credential with the platform and records your posting confirmation in one go.</p>
+{platforms}
+<p class=muted>Advanced: <a href="/admin/social/accounts">accounts</a> ·
+<a href="/admin/social/destinations">all destinations and community rules</a> ·
+<a href="/admin/social/groups">destination groups</a> · <a href="/admin/veo">Veo studio</a> ·
+<a href="/admin/creative">creative studio</a></p>"""
+    return _page("Pipeline setup", "setup", body, user, org_id)
+
+
+@router.post("/admin/pipeline/settings/{section_key}")
+async def pipeline_save_settings(section_key: str, request: Request,
+                                 user=Depends(require_admin)):
+    section = settings.SECTION_BY_KEY.get(section_key)
+    if section is None:
+        raise HTTPException(404, "No such settings section.")
+    anchor = f"sec-{section.provider or section.key}"
+    form = await request.form()
+    names = {f.name for f in section.fields}
+    target = str(form.get("__clear") or "")
+    try:
+        if target:
+            if target not in names:
+                raise settings.SettingError("That setting is not in this section.")
+            settings.clear(target)
+            audit("setting_cleared", target, section_key)
+            message = f"{target} cleared; the server environment value (if any) applies again."
+        else:
+            changed = []
+            for fld in section.fields:
+                values = form.getlist(fld.name)
+                if not values:
+                    continue
+                raw = values[-1] if fld.kind == "flag" else values[0]
+                result = settings.save(fld.name, str(raw), user_id=user["id"])
+                if result != "unchanged":
+                    changed.append(fld.name)
+            audit("settings_saved", section_key, ", ".join(changed))
+            message = f"Saved {section.title}. Applied now; the worker picks it up within a minute."
+    except settings.SettingError as exc:
+        return RedirectResponse(f"/admin/pipeline/setup?error={esc(str(exc))}#{anchor}", 303)
+    settings.refresh(force=True)
+    return RedirectResponse(f"/admin/pipeline/setup?msg={esc(message)}#{anchor}", 303)
+
+
+@router.post("/admin/pipeline/destinations/{platform}")
+async def pipeline_quick_destination(platform: str, request: Request,
+                                     user=Depends(require_admin)):
+    """Account (reused or recorded) → destination → verify → posting confirmation, in one go."""
+    org_id = require_org()
+    back = f"/admin/pipeline/setup?{{}}#sec-{platform}"
+    if platform not in QUICK_DEFAULTS:
+        raise HTTPException(404, "Unknown platform.")
+    form = await request.form()
+    place = str(form.get("external_destination_id") or "").strip()
+    name = str(form.get("destination_name") or "").strip()[:200]
+    kind = str(form.get("destination_type") or QUICK_DEFAULTS[platform][0])
+    mode = str(form.get("connection_mode") or QUICK_DEFAULTS[platform][1])
+    secret = str(form.get("secret") or "").strip() or None
+    accounts = _accounts(org_id, platform)
+    account = next((a for a in accounts if a["status"] == "connected"), None)
+    if account is None:
+        account = one("""INSERT INTO social_accounts
+                           (org_id, platform, external_id, display_name, status, connected_by,
+                            connection_mode)
+                         VALUES (%s,%s,'main',%s,'connected',%s,'api')
+                         ON CONFLICT (org_id, platform, external_id) DO UPDATE
+                           SET status = 'connected', updated_at = now()
+                         RETURNING id""",
+                      (org_id, platform, f"{_platform_label(platform)} account", user["id"]))
+    try:
+        dest = social.create_destination(
+            org_id=org_id, account_id=account["id"], platform=platform,
+            external_destination_id=place, destination_name=name or place,
+            destination_type=kind, connection_mode=mode, secret=secret, created_by=user["id"])
+    except (crypto.CryptoUnavailable, ValueError) as exc:
+        return RedirectResponse(back.format(f"error={esc(str(exc))}"), 303)
+    audit("social_destination_created", f"destination #{dest['id']}",
+          f"{platform} {place} (pipeline quick connect)")
+    social.register()
+    try:
+        verdict = social.verify_destination(dest["id"], org_id)
+        verdict_text = f"{verdict.status}: {verdict.detail}"
+    except Exception as exc:  # noqa: BLE001 - the destination exists; report the verify problem
+        verdict_text = f"verification could not run: {exc}"
+    note = ""
+    if form.get("confirm_posting"):
+        if publishing.is_reviewer(user):
+            social.confirm_posting(dest["id"], org_id, user, note="pipeline quick connect")
+            note = " Posting confirmed."
+        else:
+            note = " A manager still has to confirm posting is permitted."
+    return RedirectResponse(back.format(
+        f"msg={esc('Destination added. Verify → ' + verdict_text[:300] + '.' + note)}"), 303)
+
+
+# =============================================================================== 2. create
+
+@router.get("/admin/pipeline/create", response_class=HTMLResponse)
+def pipeline_create(user=Depends(require_viewer), msg: str = "", error: str = "",
+                    fmt: str = "text"):
+    org_id = require_org()
+    fmt = fmt if fmt in autopilot.FORMAT_KIND else "text"
+    engine = settings.video_engine()
+    dests = [d for d in social.list_destinations(org_id)
+             if d["status"] in social.PUBLISHABLE_STATUS]
+
+    tabs = " ".join(
+        f'<a class="btn {"" if k == fmt else "ghost"}" href="/admin/pipeline/create?fmt={k}">'
+        f'{esc(label)}</a>' for k, label, _ in FORMATS)
+    describe = next(d for k, _, d in FORMATS if k == fmt)
+    boxes = []
+    for d in dests:
+        ok, why = autopilot.accepts(d["platform"], fmt)
+        label = f'{esc(_platform_label(d["platform"]))} · {esc(d["destination_name"])}'
+        if ok:
+            boxes.append(f'<label class=chk><input type=checkbox name=destination_ids '
+                         f'value="{d["id"]}" checked> {label}</label><br>')
+        else:
+            boxes.append(f'<label class="chk muted"><input type=checkbox disabled> {label} '
+                         f'<span style="font-size:11px">({esc(why)})</span></label><br>')
+    dest_html = "".join(boxes) or ('<div class=warnbox>No active destination yet. '
+                                   '<a href="/admin/pipeline/setup#platforms">Connect a platform'
+                                   '</a> first.</div>')
+    warn = ""
+    if fmt in ("video", "carousel") and not engine["can_render"]:
+        warn = ('<div class=warnbox><b>The video engine is offline</b>, so this will queue and '
+                'wait. <a href="/admin/pipeline/setup#video-engine">Start the media worker</a>.'
+                '</div>')
+    angles = "".join(f'<option value="{a}">{a.replace("_", " ")}</option>' for a in llm.ANGLES)
+    owner_box = ('<label class=chk><input type=checkbox name=auto_approve value=1> Approve and '
+                 'schedule automatically (owner; compliance gate and destination rules still '
+                 'apply)</label>' if user["role"] == "owner" else "")
+    can = _is_admin(user)
+    form = f"""<form method=post action="/admin/pipeline/create/run" class=card>
+<input type=hidden name=format value="{fmt}">
+<p class=muted>{esc(describe)}</p>{warn}
+<label>Topic (leave empty and the model picks one from VyomQuant's features and pillars)</label>
+<textarea name=topic rows=2 style="width:100%" placeholder="e.g. Why most crypto backtests lie: overfitting in one example"></textarea>
+<div style="margin-top:8px"><label>Angle</label>
+<select name=angle style="width:auto">{angles}</select></div>
+<div style="margin-top:8px"><label>Post to</label><br>{dest_html}</div>
+<div style="margin:8px 0">{owner_box}</div>
+<button {"" if can else "disabled"}>Generate now</button>
+<span class=muted>{"Text: ~1 minute. Carousel: ~2 minutes. Video: 10–30 minutes on the worker." if can else "An administrator starts generation."}</span>
+</form>"""
+
+    runs = q("""SELECT r.*, p.name AS plan_name, v.stage AS v_stage, v.status AS v_status
+                  FROM autopilot_runs r JOIN autopilot_plans p ON p.id = r.plan_id
+                  LEFT JOIN video_projects v ON v.id = r.video_project_id
+                 WHERE r.org_id = %s ORDER BY r.created_at DESC LIMIT 15""", (org_id,))
+    run_rows = "".join(
+        f"<tr><td>{r['created_at']:%m-%d %H:%M}</td><td>{esc(r['plan_name'][:40])}</td>"
+        f"<td><span class=pill>{esc(r['status'])}</span>"
+        + (f" <a href='/admin/video/{r['video_project_id']}'>video: {esc(r['v_stage'] or '')} "
+           f"/ {esc(r['v_status'] or '')}</a>" if r.get("video_project_id") else "")
+        + f"</td><td>{esc((r['topic'] or '')[:70])}</td><td class=muted>{esc((r['detail'] or '')[:140])}</td><td>"
+        + (f"<a href='/admin/publishing/{r['item_id']}'>review →</a>" if r["item_id"] else "")
+        + "</td></tr>" for r in runs)
+    plans = q("""SELECT name, enabled, format, posts_per_week FROM autopilot_plans
+                  WHERE org_id = %s AND NOT one_off ORDER BY id DESC""", (org_id,))
+    plan_list = ", ".join(f"{esc(p['name'])} ({esc(p['format'])}, {p['posts_per_week']}/wk, "
+                          f"{'on' if p['enabled'] else 'paused'})" for p in plans) or "none yet"
+
+    body = f"""{_flash(msg, error)}
+<div class=row style="gap:6px;margin-bottom:8px">{tabs}</div>
+{form}
+<div class=card><h3 style="margin-top:0">On a schedule</h3>
+<p>Plans generate content on a cadence (e.g. 3 posts/week, a carousel on Mondays, a video
+every Friday) and file it for review. Plans: {plan_list}. Scheduled firing is
+{_pill(autopilot.enabled(), 'on', 'off')} <a href="/admin/pipeline/setup#sec-autopilot">switch</a>.</p>
+<a class="btn ghost" href="/admin/autopilot">Manage scheduled plans →</a></div>
+<h2>In progress and recent</h2>
+<table><tr><th>When</th><th>Request</th><th>Status</th><th>Topic</th><th>Detail</th><th></th></tr>
+{run_rows or "<tr><td colspan=6 class=muted>Nothing generated yet.</td></tr>"}</table>
+<div class=card><b>Hands-on tools</b> (for full manual control):
+<a href="/admin/studio">Content studio</a> (pick platforms, edit drafts) ·
+<a href="/admin/video">Video pipeline</a> (every stage, retry, edit script) ·
+<a href="/admin/veo">Veo studio</a> · <a href="/admin/creative">Creative studio</a> (OBS,
+clipping) · <a href="/admin/media">Media library</a> ·
+<a href="/admin/social/compose">Compose a post</a></div>"""
+    return _page("Create content", "create", body, user, org_id)
+
+
+@router.post("/admin/pipeline/create/run")
+async def pipeline_create_run(request: Request, user=Depends(require_admin)):
+    org_id = require_org()
+    form = await request.form()
+    fmt = str(form.get("format") or "text")
+    ids = [int(v) for v in form.getlist("destination_ids") if str(v).isdigit()]
+    try:
+        autopilot.run_once(org_id=org_id, user=user, fmt=fmt, destination_ids=ids,
+                           topic=str(form.get("topic") or ""),
+                           angle=str(form.get("angle") or "educational"),
+                           auto_approve=bool(form.get("auto_approve")))
+    except ValueError as exc:
+        return RedirectResponse(f"/admin/pipeline/create?fmt={esc(fmt)}&error={esc(str(exc))}",
+                                303)
+    where = {"text": "The drafts reach Review in about a minute.",
+             "carousel": "Slides render on the worker, then reach Review.",
+             "video": "The video pipeline has started; progress shows below. The long cut and "
+                      "the Short reach Review when rendering finishes."}[fmt]
+    return RedirectResponse(f"/admin/pipeline/create?fmt={esc(fmt)}&msg={esc('Started. ' + where)}",
+                            303)
+
+
+# =============================================================================== 3. review
+
+@router.get("/admin/pipeline/review", response_class=HTMLResponse)
+def pipeline_review(user=Depends(require_viewer)):
+    org_id = require_org()
+    items = q(f"""SELECT i.id, i.title, i.status, i.created_at, i.asset_id, i.video_project_id,
+                         array_agg(DISTINCT t.platform) AS platforms,
+                         count(t.id) AS targets
+                    FROM social_content_items i
+                    JOIN social_platform_targets t ON t.item_id = i.id
+                   WHERE i.org_id = %s AND t.status IN {PENDING_TARGET!r}
+                GROUP BY i.id ORDER BY i.created_at DESC LIMIT 60""", (org_id,))
+    rows = "".join(
+        f"<tr><td>{i['created_at']:%m-%d %H:%M}</td>"
+        f"<td><a href='/admin/publishing/{i['id']}'>{esc((i['title'] or '(untitled)')[:90])}</a></td>"
+        f"<td>{'video' if i['video_project_id'] else ('media' if i['asset_id'] else 'text')}</td>"
+        f"<td>{esc(', '.join(_platform_label(p) for p in (i['platforms'] or [])))}</td>"
+        f"<td><a class=btn href='/admin/publishing/{i['id']}'>Review</a></td></tr>"
+        for i in items)
+    can_decide = publishing.is_reviewer(user)
+    body = f"""<p class=muted>Every generated item has already passed the compliance check (risk
+disclaimers, no return promises). Open an item to read each platform's version, edit, then approve
+— approved items publish at their scheduled time, or immediately if none is set.
+{"" if can_decide else "<b>Approving needs the manager role.</b>"}</p>
+<table><tr><th>Created</th><th>Item</th><th>Kind</th><th>Platforms</th><th></th></tr>
+{rows or "<tr><td colspan=5 class=muted>Nothing is waiting for review.</td></tr>"}</table>
+<p><a href="/admin/publishing">Full approval queue (bulk approve, history) →</a> ·
+<a href="/approvals">Email and lifecycle drafts →</a></p>"""
+    return _page("Review", "review", body, user, org_id)
+
+
+# =============================================================================== 4. publish
+
+@router.get("/admin/pipeline/publish", response_class=HTMLResponse)
+def pipeline_publish(user=Depends(require_viewer)):
+    org_id = require_org()
+    states = platform_states(org_id)
+    auto_rows = "".join(
+        f"<tr><td>{esc(s['label'])}</td><td>"
+        + ("<span class=pill>manual queue</span>" if s["manual"] else
+           _pill(s["ready"], "automatic", "off"))
+        + f"</td><td>{len(s['usable'])}</td><td class=muted>"
+        + esc("" if s["ready"] else (s["detail"] or "")[:160]) + "</td></tr>" for s in states)
+    upcoming = q("""SELECT t.id, t.item_id, t.platform, t.status, t.scheduled_at, i.title
+                      FROM social_platform_targets t JOIN social_content_items i ON i.id = t.item_id
+                     WHERE t.org_id = %s AND t.status IN ('approved','scheduled','publishing')
+                  ORDER BY t.scheduled_at NULLS FIRST LIMIT 50""", (org_id,))
+    up_rows = "".join(
+        f"<tr><td>{(t['scheduled_at'].strftime('%m-%d %H:%M') + ' UTC') if t['scheduled_at'] else 'not scheduled'}</td>"
+        f"<td>{esc(_platform_label(t['platform']))}</td><td><span class=pill>{esc(t['status'])}</span></td>"
+        f"<td><a href='/admin/publishing/{t['item_id']}'>{esc((t['title'] or '')[:80])}</a></td>"
+        + (f"<td><a href='/admin/social/export/{t['id']}'>manual pack →</a></td>"
+           if t["platform"] not in publishing.CONNECTORS else "<td>automatic</td>") + "</tr>"
+        for t in upcoming)
+    failed = q("""SELECT t.id, t.item_id, t.platform, t.last_error, t.updated_at, i.title
+                    FROM social_platform_targets t JOIN social_content_items i ON i.id = t.item_id
+                   WHERE t.org_id = %s AND t.status = 'failed'
+                ORDER BY t.updated_at DESC LIMIT 30""", (org_id,))
+    fail_rows = "".join(
+        f"<tr><td>{t['updated_at']:%m-%d %H:%M}</td><td>{esc(_platform_label(t['platform']))}</td>"
+        f"<td><a href='/admin/publishing/{t['item_id']}'>{esc((t['title'] or '')[:60])}</a></td>"
+        f"<td class=muted>{esc((t['last_error'] or '')[:220])}</td></tr>" for t in failed)
+    body = f"""<p class=muted>Approved posts go out on their own at the scheduled time. The scheduler
+runs every few minutes; X, YouTube, Instagram and the rest are posted through their APIs.
+WhatsApp Channels, TradingView, and Reddit until it grants API access, have no automated route:
+they appear in the <a href="/admin/social/manual-queue">manual queue</a> with the text copied and
+media attached, ready to paste.</p>
+<div class=two style="gap:16px"><div class=card><h3 style="margin-top:0">How each platform posts</h3>
+<table><tr><th>Platform</th><th>Mode</th><th>Destinations</th><th></th></tr>{auto_rows}</table></div>
+<div class=card><h3 style="margin-top:0">Queues</h3>
+<p><a class=btn href="/admin/social/manual-queue">Manual posting queue →</a></p>
+<p><a class="btn ghost" href="/admin/social/calendar">Calendar (drag to reschedule) →</a></p>
+<p><a class="btn ghost" href="/admin/manual">Older manual drafts →</a></p></div></div>
+<h2>Going out next</h2>
+<table><tr><th>When</th><th>Platform</th><th>Status</th><th>Item</th><th></th></tr>
+{up_rows or "<tr><td colspan=5 class=muted>Nothing approved is waiting.</td></tr>"}</table>
+<h2 id=failed>Failed</h2>
+<table><tr><th>When</th><th>Platform</th><th>Item</th><th>Error</th></tr>
+{fail_rows or "<tr><td colspan=4 class=muted>No failures.</td></tr>"}</table>
+<p class=muted>Retry a failure from the item page after fixing what the error names (often a
+credential on the <a href="/admin/pipeline/setup">Setup</a> step).</p>"""
+    return _page("Publish", "publish", body, user, org_id)
+
+
+# =============================================================================== 5. results
+
+@router.get("/admin/pipeline/results", response_class=HTMLResponse)
+def pipeline_results(user=Depends(require_viewer)):
+    org_id = require_org()
+    per = q("""SELECT platform, count(*) AS n FROM social_platform_targets
+                WHERE org_id = %s AND status = 'published'
+                  AND published_at > now() - interval '30 days'
+             GROUP BY platform ORDER BY n DESC""", (org_id,))
+    tiles = "".join(f'<div class=card style="min-width:130px"><div class=muted>'
+                    f'{esc(_platform_label(r["platform"]))}</div><b style="font-size:22px">'
+                    f'{r["n"]}</b></div>' for r in per) or \
+        '<div class=card><span class=muted>Nothing published in the last 30 days.</span></div>'
+    recent = q("""SELECT t.platform, t.published_at, t.external_url, t.item_id, i.title
+                    FROM social_platform_targets t JOIN social_content_items i ON i.id = t.item_id
+                   WHERE t.org_id = %s AND t.status = 'published'
+                ORDER BY t.published_at DESC NULLS LAST LIMIT 50""", (org_id,))
+    rows = "".join(
+        f"<tr><td>{(t['published_at'].strftime('%m-%d %H:%M')) if t['published_at'] else ''}</td>"
+        f"<td>{esc(_platform_label(t['platform']))}</td>"
+        f"<td><a href='/admin/publishing/{t['item_id']}'>{esc((t['title'] or '')[:80])}</a></td>"
+        f"<td>" + (f"<a href='{esc(t['external_url'])}' target=_blank rel=noopener>view post ↗</a>"
+                   if t["external_url"] else "") + "</td></tr>" for t in recent)
+    body = f"""<h2>Published, last 30 days</h2><div class=row style="gap:10px;flex-wrap:wrap">{tiles}</div>
+<h2>Recent posts</h2>
+<table><tr><th>When</th><th>Platform</th><th>Item</th><th>Link</th></tr>
+{rows or "<tr><td colspan=4 class=muted>No posts yet.</td></tr>"}</table>
+<p><a href="/admin/social/analytics">Engagement and click analytics →</a></p>"""
+    return _page("Results", "results", body, user, org_id)

@@ -430,3 +430,17 @@ testing only that profile is how the mistake was made. Deploy runs through
   Manual destinations are approved but never scheduled.
 - [ ] **11.7 Not built.** TikTok (Content Posting API requires an app audit before posts are
   public) and Pinterest. LinkedIn image/video upload is still refused rather than dropped.
+
+## Stage 12 — One guided pipeline, configured from the UI
+
+- [x] **12.1 Settings from the UI.** `settings.py` + `sql/034_settings_pipeline.sql`. An allowlisted
+  catalogue of the existing environment variables; secrets stored with `crypto.encrypt`; applied
+  to `os.environ` at boot, on a 20-second refresh in the web process and every worker tick;
+  connectors re-registered on change. Clearing restores the server environment's value.
+- [x] **12.2 Media worker heartbeat** (`worker_heartbeats`) with capabilities, and automatic
+  routing of heavy jobs to a live worker when the web host has no FFmpeg and
+  `JOB_EXCLUDE_KINDS` is unset.
+- [x] **12.3 YouTube "Connect account"** through `social/oauth.py` (offline access, PKCE);
+  redirect URIs default from `GROWTH_PUBLIC_URL` for X, Reddit and YouTube.
+- [x] **12.4 `/admin/pipeline`**: Setup, Create (one-off runs via `autopilot.run_once`), Review,
+  Publish, Results. Tests: `tests/test_pipeline_setup.py`.

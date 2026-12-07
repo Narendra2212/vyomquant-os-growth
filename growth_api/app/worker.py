@@ -56,6 +56,9 @@ BUSY_SLEEP = int(os.getenv("WORKER_BUSY_SECONDS", "2"))
 #: would delay the reaper and the Veo polls behind it.
 TICK_LIMIT = int(os.getenv("WORKER_TICK_LIMIT", "4"))
 
+#: Seconds between heartbeats written to `worker_heartbeats`.
+HEARTBEAT_SECONDS = 60
+
 #: Which kinds this process claims. Defaults to the heavy set; `WORKER_KINDS=all` makes this a
 #: general worker, which is what a single-host deployment wants if it ever runs this at all.
 def _kinds() -> tuple[str, ...] | None:
@@ -97,7 +100,15 @@ def main() -> int:
     signal.signal(signal.SIGINT, _handle_signal)
 
     kinds = _kinds()
+    jobs.IS_WORKER = True
     jobs.register_handlers()
+    # Settings entered on /admin/pipeline/setup (API keys, Veo project, voice) before anything
+    # reads them. `jobs.tick` re-checks every tick, so later changes arrive without a restart.
+    from . import settings
+    try:
+        settings.refresh(force=True)
+    except Exception:  # noqa: BLE001
+        log.exception("worker: could not load settings")
     log.info("worker %s starting; kinds=%s limit=%s", jobs.WORKER_ID,
              ",".join(kinds) if kinds else "all", TICK_LIMIT)
 
@@ -108,7 +119,17 @@ def main() -> int:
     for name, (ok, why) in {**video.capabilities(), **veo.capabilities()}.items():
         log.info("capability %-12s %-13s %s", name, "ok" if ok else "MISSING", why)
 
+    last_beat = 0.0
+    kinds_label = ",".join(kinds) if kinds else "all"
     while not _stop:
+        # Heartbeat with capabilities, so the setup page can say "video engine online" and the
+        # web host routes rendering here. Once a minute, recomputed so a fixed key shows up.
+        if time.monotonic() - last_beat >= HEARTBEAT_SECONDS:
+            try:
+                settings.beat(jobs.WORKER_ID, kinds_label, settings.worker_capabilities())
+                last_beat = time.monotonic()
+            except Exception:  # noqa: BLE001
+                log.exception("worker: heartbeat failed")
         try:
             result = jobs.tick(TICK_LIMIT, kinds=kinds)
         except Exception:  # noqa: BLE001 - a worker that exits on a transient error is worse

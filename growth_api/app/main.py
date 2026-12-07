@@ -19,7 +19,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
 from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse
 from pydantic import BaseModel
 
-from . import (affiliates, autopilot, compliance, creative, dashboard, ingest, integrations, jobs, launch,
+from . import (affiliates, autopilot, pipeline, compliance, creative, dashboard, ingest, integrations, jobs, launch,
                llm, linking, mailer, media, notify, obsdevice, portal, products, publishing,
                readiness, referrals, saaslink, socialui, studio, tasks, team, veostudio,
                videostudio)
@@ -96,6 +96,13 @@ async def lifespan(_app):
     logging.getLogger().addFilter(RedactingFilter())
     init_sentry()
     migrate.run()
+    # Settings entered in the UI (/admin/pipeline/setup) override the environment. Applied
+    # before connectors register, so a platform switched on in the UI is live from boot.
+    from . import settings as ui_settings
+    try:
+        ui_settings.refresh(force=True)
+    except Exception:  # noqa: BLE001 - a settings problem must not stop the app booting
+        log.exception("settings: could not apply stored settings")
     bootstrap_owner()
     # Populate jobs.HANDLERS at start rather than on the first tick, so an import error in a
     # handler module appears in the startup log where a deploy is being watched, instead of
@@ -129,6 +136,29 @@ app = FastAPI(
     redoc_url="/redoc" if _EXPOSE_DOCS else None,
     openapi_url="/openapi.json" if _EXPOSE_DOCS else None,
 )
+
+
+@app.middleware("http")
+async def _apply_ui_settings(request: Request, call_next):
+    """Pick up settings saved in the UI. At most one indexed query per REFRESH_SECONDS."""
+    from starlette.concurrency import run_in_threadpool
+
+    from . import settings as ui_settings
+    if time_since_settings_check() >= ui_settings.REFRESH_SECONDS:
+        try:
+            await run_in_threadpool(ui_settings.refresh)
+        except Exception:  # noqa: BLE001
+            log.exception("settings refresh failed")
+    return await call_next(request)
+
+
+def time_since_settings_check() -> float:
+    import time as _time
+
+    from . import settings as ui_settings
+    return _time.monotonic() - ui_settings._checked_at
+
+
 app.include_router(affiliates.router)
 app.include_router(portal.router)
 app.include_router(referrals.router)
@@ -150,6 +180,7 @@ app.include_router(publishing.router)
 # different jobs.
 app.include_router(socialui.router)
 app.include_router(autopilot.router)
+app.include_router(pipeline.router)
 app.include_router(linking.router)
 app.include_router(saaslink.router)
 app.include_router(veostudio.router)

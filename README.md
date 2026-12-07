@@ -265,6 +265,22 @@ containers return under `restart: unless-stopped`, and `/health` answers. A real
 been taken and uploaded end to end, not simulated.
 ## Social publishing and content autopilot
 
+**Start at `/admin/pipeline`** (sidebar: Content → Content pipeline). It walks the whole flow in
+five steps: **Setup** (every platform key, the AI key, Veo, Pexels and carousel branding are
+entered here, stored encrypted in `app_settings` and applied to the web app and the media worker
+within a minute, no redeploy; YouTube, X and Reddit have a *Connect account* OAuth button; "Add,
+verify and enable" creates a destination, checks it with the platform and records the posting
+confirmation in one step), **Create** (generate text posts, a carousel or a narrated video now,
+or manage scheduled plans), **Review**, **Publish** (automatic posting status, what goes out next,
+the manual queue, failures) and **Results**. The one value that cannot be set in the UI is
+`SOCIAL_SECRET_KEY`, because it is what encrypts the others. A value saved in the UI overrides the
+server environment; clearing it restores the environment's value.
+
+**Video engine.** Rendering (FFmpeg, edge-tts voice, fonts, Veo) runs on the media worker
+(`docker compose -f docker-compose.worker.yml up -d --build`); the web host has no FFmpeg on
+purpose. A running worker reports a heartbeat with its capabilities, which the Setup page shows,
+and when `JOB_EXCLUDE_KINDS` is unset the web host automatically leaves render jobs to it.
+
 **Automated publishing** (`growth_api/app/social/`): YouTube (long videos and Shorts), Instagram
 (images, carousels, Reels), Facebook, Threads, X (timeline and Communities), Reddit (subreddits;
 API mode needs Reddit's commercial approval, otherwise manual), Telegram, Discord, LinkedIn,

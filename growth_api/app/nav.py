@@ -67,6 +67,10 @@ FIRST_PARTY: tuple[PageEntry, ...] = (
     # dashboard and every write are gated inside tasks.py, where the rule can express "the
     # person this task is assigned to" -- which a route-level role floor cannot.
     PageEntry("tasks", "/admin/tasks", "Tasks", "viewer", "Growth", 20),
+    # The guided pipeline: Setup -> Create -> Review -> Publish -> Results. First in Content
+    # because it is the entry point; every page below it is a detail view one of its steps
+    # links to. order_hint 5 sits above everything, so nothing existing moves.
+    PageEntry("pipeline", "/admin/pipeline", "Content pipeline", "viewer", "Content", 5),
     PageEntry("studio", "/admin/studio", "Content studio", "editor", "Content", 10),
     # Veo Video Studio. 'viewer' so the provider status and the spend trail are readable by
     # anyone in the admin area -- a generation budget nobody can see is a budget nobody checks.

@@ -104,6 +104,10 @@ HEAVY_KINDS: tuple[str, ...] = (
 )
 
 
+#: Set by `worker.main`. The media worker claims heavy kinds itself, so it never defers them.
+IS_WORKER = False
+
+
 def _exclusions() -> tuple[str, ...]:
     """Kinds this process refuses to claim, from `JOB_EXCLUDE_KINDS`.
 
@@ -112,7 +116,16 @@ def _exclusions() -> tuple[str, ...]:
     """
     raw = os.getenv("JOB_EXCLUDE_KINDS", "").strip()
     if not raw:
-        return ()
+        # Unset means automatic: a web host without FFmpeg leaves heavy work to a live media
+        # worker when one is reporting in, so deploying a worker needs no change here. The
+        # worker itself never defers to itself.
+        if IS_WORKER:
+            return ()
+        try:
+            from . import settings
+            return HEAVY_KINDS if settings.defer_heavy_to_worker() else ()
+        except Exception:  # noqa: BLE001 - routing must never stop a tick
+            return ()
     if raw.lower() == "heavy":
         return HEAVY_KINDS
     return tuple(part.strip() for part in raw.split(",") if part.strip())
@@ -384,6 +397,11 @@ def tick(limit: int = TICK_LIMIT, *, kinds: tuple[str, ...] | None = None,
     does not change until someone deploys a worker and says so.
     """
     register_handlers()
+    try:
+        from . import settings
+        settings.refresh()
+    except Exception:  # noqa: BLE001 - a settings problem must not stop the queue
+        log.exception("settings refresh failed")
     recovered = reap()
     # Before claiming, so work a sweep produces is eligible in this same pass rather than
     # waiting for the next one: a destination that came due is queued and published by one tick.
