@@ -1,5 +1,7 @@
-"""Content studio: create posts on demand for any platform, preview them as they will look,
-edit, regenerate with an instruction, approve or schedule. Everything still passes the compliance gate."""
+"""Long-form drafts: articles and posts for channels without automatic posting (Dev.to, Medium,
+Hashnode, blog, TradingView, Quora, WhatsApp). Preview, edit, regenerate with an instruction, approve
+or schedule; everything passes the compliance gate. Short posts, carousels and videos for connected
+platforms are made on the content pipeline's Generate with AI."""
 import json
 import os
 import re
@@ -30,7 +32,14 @@ PLATFORMS = [  # (key, label, group)
     ("blog", "Blog", "Long-form"), ("tradingview", "TradingView idea", "Long-form"),
 ]
 LABEL = {k: v for k, v, _ in PLATFORMS}
-DEFAULT_PLATFORMS = ["x", "linkedin", "telegram", "instagram", "youtube_short", "reddit"]
+#: The channels this page offers. Short posts, carousels and videos for every connected platform
+#: (X, LinkedIn, Instagram, TikTok, Pinterest, YouTube, ...) are made on Create -> Generate with
+#: AI, which writes per destination and routes to automatic posting; offering them here too made
+#: two forms for one job. What remains is what only this page does: long-form articles and the
+#: channels with no posting API, which land in the manual queue. `generate` still accepts every
+#: key in LABEL, so older batches and any caller that posts a short-form channel keep working.
+FORM_CHANNELS = ("devto", "medium", "hashnode", "blog", "tradingview", "quora", "whatsapp")
+DEFAULT_PLATFORMS = ["devto", "medium", "blog"]
 ANGLE_LABELS = [("educational", "Educational"), ("feature", "Feature spotlight"), ("myth", "Myth-busting"),
                 ("founder", "Founder / build in public"), ("howto", "How-to"), ("india_tax", "India crypto tax"),
                 ("comparison", "Comparison")]
@@ -168,6 +177,8 @@ def studio_home(msg: str = ""):
     edu = "".join(f'<span class=chip data-topic="{esc(t)}" data-angle="educational">{esc(t)}</span>' for t in EDU_TOPICS)
     groups = {}
     for k, label, g in PLATFORMS:
+        if k not in FORM_CHANNELS:
+            continue
         groups.setdefault(g, []).append(
             f'<label class=chk><input type=checkbox name=platforms value="{k}" {"checked" if k in DEFAULT_PLATFORMS else ""}>{label}</label>')
     plat_html = "".join(f'<div style="margin:6px 0"><span class=muted style="display:inline-block;width:90px">{g}</span>{"".join(v)}</div>'
@@ -182,10 +193,15 @@ def studio_home(msg: str = ""):
 <td>{b['at']}</td><td>{b['total']}</td><td>{b['pending']}</td><td>{b['done']}</td></tr>""" for b in batches) \
         or "<tr><td colspan=5 class=muted>Nothing yet. Create your first batch above.</td></tr>"
     flash = f"<div class=flash>{esc(msg)}</div>" if msg else ""
-    body = f"""<h1>Content studio</h1>{flash}
+    body = f"""<h1>Long-form drafts</h1>{flash}
+<p class=muted>Articles and posts for channels without automatic posting: Dev.to, Medium,
+Hashnode, the blog, TradingView ideas, Quora and the WhatsApp channel. Approved drafts go to
+<a href="/admin/social/manual-queue">Manual posting</a> (Dev.to posts automatically).
+Short posts, carousels and videos for X, LinkedIn, Instagram, Facebook, Threads, TikTok,
+Pinterest, YouTube and the rest are made on <a href="/admin/pipeline/create">Generate with AI</a>.</p>
 <form method=post action="/admin/studio/generate" class=card id=gen>
   <label>Topic: what should the posts be about?</label>
-  <textarea name=topic id=topic rows=2 required placeholder="e.g. How our live security log shows every API-key action"></textarea>
+  <textarea name=topic id=topic rows=2 required placeholder="e.g. A walk-through of walk-forward testing, with one worked example"></textarea>
   <div style="margin:8px 0"><span class=muted>Feature ideas:</span> {feats}</div>
   <div style="margin:4px 0 12px"><span class=muted>Educational ideas:</span> {edu}</div>
   <div class=row><div style="flex:1;min-width:220px"><label>Angle</label><select name=angle id=angle>{angles}</select></div></div>
@@ -203,7 +219,7 @@ document.getElementById('gen').onsubmit = e => {{
   if (!document.querySelector('[name=platforms]:checked')) {{ alert('Pick at least one platform'); e.preventDefault(); return; }}
   const b = document.getElementById('go'); b.disabled = true; b.textContent = 'Generating…'; }};
 </script>"""
-    return admin_page("Content studio", body, "studio", pending_count())
+    return admin_page("Long-form drafts", body, "studio", pending_count())
 
 
 def _generate_one(topic, angle, ch, instruction=None):
@@ -243,7 +259,7 @@ def batch_page(batch_id: int, failed: str = ""):
                (batch_id, [k for k, _, _ in PLATFORMS]))
     pend = [d for d in drafts if d["status"] == "pending" and not (d["compliance"] or {}).get("blocking")]
     fail_html = f"<div class=badbox>Could not generate: {esc(failed)}. Try again from the studio.</div>" if failed else ""
-    body = f"""<div class=row style="justify-content:space-between"><div><a href="/admin/studio" class=muted>← Content studio</a>
+    body = f"""<div class=row style="justify-content:space-between"><div><a href="/admin/studio" class=muted>← Long-form drafts</a>
 <h1 style="margin-top:6px">{esc(b['topic'])}</h1><div class=muted>{esc(dict(ANGLE_LABELS).get(b['angle'], b['angle']))} · {len(drafts)} drafts</div></div>
 <form method=post action="/admin/studio/{batch_id}/approve-all"><button class=ok {'disabled' if not pend else ''}>Approve all {len(pend)} ready</button></form></div>
 {fail_html}{''.join(card(d, b) for d in drafts) or '<div class=card muted>No drafts in this batch.</div>'}"""
