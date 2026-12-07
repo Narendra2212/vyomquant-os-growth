@@ -59,9 +59,23 @@ echo "bucket $BUCKET"
 
 echo "== 3. permissions for IAM user $USER_NAME"
 aws iam get-user --user-name "$USER_NAME" >/dev/null 2>&1 || aws iam create-user --user-name "$USER_NAME" >/dev/null
+# Customer-managed policies, not inline ones: inline policies on a user share a 2,048-byte
+# budget, which these three exceed together. Each managed policy may be 6,144 bytes.
 put() {  # name file [sed expression]
-  local doc; doc=$(sed -e "${3:-s/^//}" "$ROOT/infra/aws/$2")
-  aws iam put-user-policy --user-name "$USER_NAME" --policy-name "$1" --policy-document "$doc"
+  local doc arn
+  doc=$(sed -e "${3:-s/^//}" "$ROOT/infra/aws/$2" | python3 -c 'import json,sys;print(json.dumps(json.load(sys.stdin),separators=(",",":")))')
+  arn="arn:aws:iam::$ACCOUNT:policy/$1"
+  if aws iam get-policy --policy-arn "$arn" >/dev/null 2>&1; then
+    # Keep at most five versions: drop the oldest non-default one before adding a new one.
+    old=$(aws iam list-policy-versions --policy-arn "$arn" \
+            --query 'Versions[?!IsDefaultVersion].VersionId' --output text | awk '{print $NF}')
+    n=$(aws iam list-policy-versions --policy-arn "$arn" --query 'length(Versions)' --output text)
+    [ "$n" -ge 5 ] && [ -n "$old" ] && aws iam delete-policy-version --policy-arn "$arn" --version-id "$old"
+    aws iam create-policy-version --policy-arn "$arn" --policy-document "$doc" --set-as-default >/dev/null
+  else
+    aws iam create-policy --policy-name "$1" --policy-document "$doc" >/dev/null
+  fi
+  aws iam attach-user-policy --user-name "$USER_NAME" --policy-arn "$arn"
   echo "attached $1"
 }
 put growth-least-privilege least-privilege-proposal.policy.json
