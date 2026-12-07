@@ -19,7 +19,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
 from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse
 from pydantic import BaseModel
 
-from . import (affiliates, compliance, creative, dashboard, ingest, integrations, jobs, launch,
+from . import (affiliates, autopilot, compliance, creative, dashboard, ingest, integrations, jobs, launch,
                llm, linking, mailer, media, notify, obsdevice, portal, products, publishing,
                readiness, referrals, saaslink, socialui, studio, tasks, team, veostudio,
                videostudio)
@@ -149,6 +149,7 @@ app.include_router(publishing.router)
 # one owns accounts, destinations and community rules. One approval queue, two screens that do
 # different jobs.
 app.include_router(socialui.router)
+app.include_router(autopilot.router)
 app.include_router(linking.router)
 app.include_router(saaslink.router)
 app.include_router(veostudio.router)

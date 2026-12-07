@@ -128,6 +128,46 @@ PLATFORM_SPECS: dict[str, PlatformSpec] = {
                           note="Subtitle track, uploaded separately from the video."),
             ),
         }),
+    "bluesky": PlatformSpec(
+        key="bluesky", label="Bluesky", accepts=("image",),
+        text_limit=300,
+        native_draft=False,
+        api_note=("AT Protocol with an app password (never the account password). Links are made "
+                  "clickable with facets. One image up to 1 MB per post; no video here. Replies "
+                  "carry no per-post cost."),
+        renditions={
+            "image": (
+                Rendition("primary", max_bytes=1_000_000, container="jpg",
+                          note="Bluesky's blob ceiling is 1 MB."),
+            ),
+        }),
+    "mastodon": PlatformSpec(
+        key="mastodon", label="Mastodon", accepts=("image", "video"),
+        text_limit=500,  # the default; an instance may raise it and verify records the real one
+        native_draft=False,
+        api_note=("Mastodon API on the destination's own instance. Posts are idempotent per "
+                  "target, so a retry cannot double-post. The character limit is per instance."),
+        renditions={
+            "image": (Rendition("primary", max_bytes=16 * 1024 * 1024, container="jpg"),),
+            "video": (Rendition("primary", max_bytes=16 * 1024 * 1024,
+                                note="Instance upload limits vary; 16 MB is a safe floor."),),
+        }),
+    "linkedin": PlatformSpec(
+        key="linkedin", label="LinkedIn", accepts=(),
+        text_limit=3000,
+        native_draft=False,
+        api_note=("Posts API with a member or organisation token (60-day member tokens). Text "
+                  "posts only: image upload is not implemented, so a target carrying media is "
+                  "refused rather than published without it. Reserved characters are escaped."),
+        renditions={}),
+    "devto": PlatformSpec(
+        key="devto", label="Dev.to", accepts=(),
+        text_limit=None,
+        native_draft=False,
+        api_note=("Forem API with a per-user API key. Markdown article with a required title; "
+                  "tags, canonical_url and draft come from the target options. options.draft "
+                  "stages an unpublished draft on Dev.to itself."),
+        renditions={}),
     "instagram": PlatformSpec(
         key="instagram", label="Instagram", accepts=("video", "image"),
         text_limit=2200,  # caption
@@ -308,7 +348,7 @@ def plan_for_asset(asset, platforms) -> list[PlannedVariant]:
             decisions.append(PlannedVariant(
                 platform, "primary", "skipped",
                 f"{spec.label} does not accept {asset['kind']} content through its API. "
-                f"It accepts: {', '.join(spec.accepts)}.", {}))
+                f"It accepts: {', '.join(spec.accepts) or 'text only'}.", {}))
             continue
         for rendition in spec.renditions.get(asset["kind"], ()):
             decisions.append(_decide(asset, spec, rendition))

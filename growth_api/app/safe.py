@@ -254,6 +254,12 @@ FIRST_PARTY_SECRET_ENVS: tuple[str, ...] = (
     "FB_APP_SECRET",
     "THREADS_ACCESS_TOKEN",
     "INSTAGRAM_ACCESS_TOKEN",
+    # Bluesky, Mastodon, LinkedIn and Dev.to (social/bluesky.py and siblings). BLUESKY_HANDLE,
+    # MASTODON_INSTANCE and LINKEDIN_AUTHOR_URN name an account rather than authenticate it, so
+    # they are deliberately absent, for the reason FB_PAGE_ID is.
+    "BLUESKY_APP_PASSWORD",
+    "MASTODON_ACCESS_TOKEN",
+    "LINKEDIN_ACCESS_TOKEN",
     # Not secrets. Declared anyway because _secret_values() skips any value shorter than
     # _MIN_REDACTABLE = 6, and their real values ("INR", "20") are three and two characters, so
     # neither is redactable at its real value. Membership only bites if a deployment sets

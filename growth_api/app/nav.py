@@ -109,6 +109,9 @@ FIRST_PARTY: tuple[PageEntry, ...] = (
     # nowhere to publish to, and 26 rather than 30 so nothing a role already saw moves relative
     # to anything else -- the property test_prop_nav_regression asserts.
     PageEntry("social", "/admin/social", "Social publishing", "viewer", "Content", 26),
+    # Content autopilot: scheduled AI drafting that files items into the approval queue. After
+    # Social publishing (26) and before Post manually (30), so nothing existing moves.
+    PageEntry("autopilot", "/admin/autopilot", "Content autopilot", "viewer", "Content", 27),
     PageEntry("manual", "/admin/manual", "Post manually", "editor", "Content", 30),
     PageEntry("creators", "/admin/affiliates", "Creators", "viewer", "Revenue", 10),
     PageEntry("payouts", "/admin/payouts", "Payouts", "admin", "Revenue", 20),

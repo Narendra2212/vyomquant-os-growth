@@ -297,6 +297,8 @@ PLATFORM_SPECS = {
     "threads": "one post under 450 characters, conversational",
     "linkedin": "one post under 1300 characters, founder voice, short paragraphs",
     "facebook": "one page post under 600 characters",
+    "bluesky": "one post under 280 characters, plain text, conversational, one idea",
+    "mastodon": "one post under 480 characters, plain text; hashtags in CamelCase at the end (max 3)",
     "instagram": "a 5-slide carousel: slide texts (max 20 words each) plus a caption under 1500 chars with 5 relevant hashtags",
     "youtube_short": "a 45-60 second vertical video script: hook in first 2 seconds, 4-6 beats with on-screen text and b-roll notes, CTA",
     "reels": "a 30-45 second Reel script: hook, 3-4 beats, on-screen text, CTA",

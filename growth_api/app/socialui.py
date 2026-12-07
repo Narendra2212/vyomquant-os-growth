@@ -66,7 +66,8 @@ router = APIRouter(tags=["social"])
 #: platform cannot appear here with no limits recorded for it -- the metadata editor and every
 #: validator read those limits, and a destination for a platform that has none would be a
 #: destination nothing could validate.
-MANAGED: tuple[str, ...] = ("discord", "telegram", "reddit", "x")
+MANAGED: tuple[str, ...] = ("discord", "telegram", "reddit", "x", "facebook", "instagram",
+                            "threads", "bluesky", "mastodon", "linkedin", "devto")
 
 DESTINATION_TYPES = ("channel", "group", "subreddit", "profile", "webhook", "thread")
 
@@ -87,6 +88,28 @@ PLACE_HINT = {
     "x": ("Account handle",
           "The handle this account posts as. X publishes as itself, so there is one destination "
           "per account rather than many."),
+    "facebook": ("Page id",
+                 "The numeric Facebook Page id. Store the long-lived Page token in the secret "
+                 "field below -- an Explorer token lasts about an hour."),
+    "instagram": ("Instagram user id",
+                  "The Instagram professional account id. Needs an image or video: there is no "
+                  "text-only Instagram post."),
+    "threads": ("Threads user id",
+                "GET /me on graph.threads.net returns it for a token. Add the account as a "
+                "tester on your Meta app; App Review is only for posting as other people."),
+    "bluesky": ("Handle",
+                "For example vyomquant.bsky.social. Store an app password (bsky.app/settings/"
+                "app-passwords) in the secret field -- never the account password."),
+    "mastodon": ("Instance",
+                 "The server, for example mastodon.social. Store an access token with "
+                 "write:statuses (and write:media) created on that same instance."),
+    "linkedin": ("Author URN",
+                 "urn:li:person:<id> to post as a member, or urn:li:organization:<id> for a Page. "
+                 "Store the OAuth token (w_member_social / w_organization_social, 60-day life) in "
+                 "the secret field."),
+    "devto": ("Username",
+              "Your Dev.to username. Store the API key from dev.to/settings/extensions in the "
+              "secret field."),
 }
 
 STATUS_PILL = {
@@ -735,7 +758,7 @@ def _destination_form(accounts) -> str:
     </select></div>
     <div style="flex:1;min-width:220px"><label>Per-destination secret (optional)</label>
       <input name=secret type=password autocomplete=off
-             placeholder="Discord webhook URL, if this is a webhook destination"></div>
+             placeholder="Webhook URL, bot/app token, app password or API key"></div>
   </div>
   <div class=muted style="margin:8px 0">{hints}</div>
   <div class=warnbox>A secret entered here is encrypted before it is stored and is never shown

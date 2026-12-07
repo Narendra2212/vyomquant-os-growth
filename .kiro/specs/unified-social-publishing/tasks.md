@@ -378,3 +378,31 @@ account 273709947018, `ap-south-1`, and `ssm:SendCommand` is allowed on instance
 result. The `default` profile is `user/github-actions`, which **is** denied `ssm:SendCommand`, and
 testing only that profile is how the mistake was made. Deploy runs through
 `infra/powershell/Deploy-GrowthOS.ps1` with `-ProfileName vq-admin`; there is no SSH by policy.
+
+## Stage 10 — More networks, and content on a clock
+
+- [x] **10.1 Four more providers.** `done, unverified against the live platform`. `social/bluesky.py`
+  (AT Protocol, app password, byte-offset link facets, one image), `social/mastodon.py` (any
+  instance, `https` only, native `Idempotency-Key`, media upload with 202 polling),
+  `social/linkedin.py` (Posts API, little-text-format escaping, post id read from `x-restli-id`,
+  media refused rather than dropped) and `social/devto.py` (Markdown article, tags/canonical/draft
+  from target options). Shared HTTP in `social/rest.py`, mapping 401 → `TokenExpired` and
+  429 → `RateLimited` so the existing verify/job paths handle them unchanged. Each is off until
+  `<PLATFORM>_ENABLED=true`.
+- [x] **10.2 The connect UI listed four of eleven platforms.** `done`. `socialui.MANAGED` only
+  named Discord, Telegram, Reddit and X, so Facebook, Instagram and Threads — whose providers
+  existed and were tested — could not be given a destination from the interface. All eleven are
+  now manageable, each with a place-identifier hint.
+- [x] **10.3 Content autopilot.** `done`. `autopilot.py` + migration 032. A *plan* (destinations,
+  cadence, angles, optional topic pool) is swept on every jobs tick; each firing generates one
+  draft per destination with `llm.draft_content` and files it through `publishing.create_item`.
+  Nothing publishes without approval unless the plan was created by the organisation **owner** and
+  set to auto-approve, in which case it still goes through `publishing.approve` (compliance gate,
+  limits, destination rules) and is then scheduled at the plan's post hour. Off unless
+  `AUTOPILOT_ENABLED=true`; bounded by `AUTOPILOT_MAX_PER_TICK`; each slot is claimed with a
+  guarded UPDATE so it cannot fire twice. `/admin/autopilot` manages plans and shows run history,
+  including failures and the destinations that were skipped and why.
+- [ ] **10.4 Not built.** YouTube (resumable video upload and an API audit for public uploads),
+  TikTok (Content Posting API requires app audit before posts are public), Pinterest (requires
+  trial/standard API access approval) and WhatsApp channels have no public self-serve posting
+  route that does not need platform approval. They are left out rather than stubbed.

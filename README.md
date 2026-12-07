@@ -263,3 +263,17 @@ Seven of the seventeen workflows are inactive.
 The stack survives a reboot with no operator action: swap remounts from `fstab`, all
 containers return under `restart: unless-stopped`, and `/health` answers. A real `pg_dump` has
 been taken and uploaded end to end, not simulated.
+## Social publishing and content autopilot
+
+Approved content is published natively to **X, Reddit, Telegram, Discord, Facebook, Instagram,
+Threads, Bluesky, Mastodon, LinkedIn and Dev.to** (`growth_api/app/social/`). Each platform is off
+until its `<PLATFORM>_ENABLED` switch is `true` and a credential is stored encrypted against a
+destination at `/admin/social` (needs `SOCIAL_SECRET_KEY`). Every post still passes the compliance
+and approval gate in `publishing.py`.
+
+**Autopilot** (`/admin/autopilot`, `AUTOPILOT_ENABLED=true`) generates AI drafts for chosen
+destinations on a weekly cadence and files them in the approval queue. Only an organisation
+owner can mark a plan *auto-approve*, which approves through the same gate and schedules the post
+at the plan's hour. Deployment-wide variables are listed in `.env.example`; set them with
+`scripts/aws_set_secrets.sh`. YouTube, TikTok and Pinterest are not implemented: each needs a
+platform audit or approval before API posts are public.

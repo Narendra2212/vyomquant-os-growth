@@ -110,8 +110,14 @@ class TestSpecTable:
 class TestPlannerBasics:
     def test_a_short_landscape_video_is_planned_for_every_platform(self):
         plans = decisions(asset(duration=45))
-        for platform in media.PLATFORMS:
-            assert primary(plans, platform).status == "planned", platform
+        # Every platform whose spec accepts video. Facebook (image only until Meta's resumable
+        # upload is implemented), Bluesky, LinkedIn and Dev.to are text/image destinations and
+        # are skipped with a reason rather than planned.
+        for platform, spec in media.PLATFORM_SPECS.items():
+            if "video" in spec.accepts:
+                assert primary(plans, platform).status == "planned", platform
+            else:
+                assert primary(plans, platform).status == "skipped", platform
 
     def test_youtube_gets_a_video_a_thumbnail_and_a_caption(self):
         plans = by_platform(decisions(asset()), "youtube")
@@ -147,7 +153,8 @@ class TestPlannerBasics:
     def test_an_image_is_planned_for_the_platforms_that_take_images(self):
         plans = decisions(asset(kind="image", duration=None, width=1080, height=1080))
         planned = {p.platform for p in plans if p.status == "planned"}
-        assert planned == {"instagram", "x", "reddit", "telegram", "discord"}
+        assert planned == {"instagram", "x", "reddit", "telegram", "discord", "facebook",
+                           "threads", "bluesky", "mastodon"}
 
 
 class TestDurationCaps:
