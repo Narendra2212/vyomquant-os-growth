@@ -59,28 +59,56 @@ echo "bucket $BUCKET"
 
 echo "== 3. permissions for IAM user $USER_NAME"
 aws iam get-user --user-name "$USER_NAME" >/dev/null 2>&1 || aws iam create-user --user-name "$USER_NAME" >/dev/null
-# Customer-managed policies, not inline ones: inline policies on a user share a 2,048-byte
-# budget, which these three exceed together. Each managed policy may be 6,144 bytes.
-put() {  # name file [sed expression]
-  local doc arn
-  doc=$(sed -e "${3:-s/^//}" "$ROOT/infra/aws/$2" | python3 -c 'import json,sys;print(json.dumps(json.load(sys.stdin),separators=(",",":")))')
-  arn="arn:aws:iam::$ACCOUNT:policy/$1"
-  if aws iam get-policy --policy-arn "$arn" >/dev/null 2>&1; then
-    # Keep at most five versions: drop the oldest non-default one before adding a new one.
-    old=$(aws iam list-policy-versions --policy-arn "$arn" \
+# ONE customer-managed policy, attached through a GROUP. Two AWS limits shaped this:
+#   * inline policies on a user share a 2,048-byte budget, which these statements exceed;
+#   * a user can have at most 10 managed policies attached, and github-actions already has 10.
+# A group has its own 10-policy allowance, so the user's existing attachments are untouched.
+POLICY=growth-github-deploy
+GROUP=growth-deployers
+ARN="arn:aws:iam::$ACCOUNT:policy/$POLICY"
+DOCJSON=$(ACCOUNT="$ACCOUNT" INSTANCE="$INSTANCE" BUCKET="$BUCKET" DIR="$ROOT/infra/aws" python3 - <<'PY'
+import json, os
+d = os.environ["DIR"]
+statements = []
+for name in ("least-privilege-proposal", "deploy-document", "release-upload"):
+    text = open(f"{d}/{name}.policy.json").read()
+    text = (text.replace("273709947018", os.environ["ACCOUNT"])
+                .replace("i-0e56f710bca007605", os.environ["INSTANCE"])
+                .replace("REPLACE_WITH_DEPLOY_BUCKET", os.environ["BUCKET"]))
+    statements += json.loads(text)["Statement"]
+print(json.dumps({"Version": "2012-10-17", "Statement": statements}, separators=(",", ":")))
+PY
+)
+if aws iam get-policy --policy-arn "$ARN" >/dev/null 2>&1; then
+  # A managed policy keeps at most five versions: drop the oldest non-default one first.
+  N=$(aws iam list-policy-versions --policy-arn "$ARN" --query 'length(Versions)' --output text)
+  if [ "$N" -ge 5 ]; then
+    OLD=$(aws iam list-policy-versions --policy-arn "$ARN" \
             --query 'Versions[?!IsDefaultVersion].VersionId' --output text | awk '{print $NF}')
-    n=$(aws iam list-policy-versions --policy-arn "$arn" --query 'length(Versions)' --output text)
-    [ "$n" -ge 5 ] && [ -n "$old" ] && aws iam delete-policy-version --policy-arn "$arn" --version-id "$old"
-    aws iam create-policy-version --policy-arn "$arn" --policy-document "$doc" --set-as-default >/dev/null
-  else
-    aws iam create-policy --policy-name "$1" --policy-document "$doc" >/dev/null
+    aws iam delete-policy-version --policy-arn "$ARN" --version-id "$OLD"
   fi
-  aws iam attach-user-policy --user-name "$USER_NAME" --policy-arn "$arn"
-  echo "attached $1"
-}
-put growth-least-privilege least-privilege-proposal.policy.json
-put growth-deploy-document deploy-document.policy.json "s/273709947018/$ACCOUNT/g; s/i-0e56f710bca007605/$INSTANCE/g"
-put growth-release-upload release-upload.policy.json "s/REPLACE_WITH_DEPLOY_BUCKET/$BUCKET/"
+  aws iam create-policy-version --policy-arn "$ARN" --policy-document "$DOCJSON" \
+    --set-as-default >/dev/null
+  echo "policy $POLICY updated"
+else
+  aws iam create-policy --policy-name "$POLICY" --policy-document "$DOCJSON" >/dev/null
+  echo "policy $POLICY created"
+fi
+aws iam get-group --group-name "$GROUP" >/dev/null 2>&1 || aws iam create-group --group-name "$GROUP" >/dev/null
+aws iam attach-group-policy --group-name "$GROUP" --policy-arn "$ARN"
+aws iam add-user-to-group --group-name "$GROUP" --user-name "$USER_NAME"
+echo "$USER_NAME is in $GROUP, which has $POLICY"
+# Leftovers from an earlier version of this script, which made three separate policies.
+for leftover in growth-least-privilege growth-deploy-document growth-release-upload; do
+  L="arn:aws:iam::$ACCOUNT:policy/$leftover"
+  aws iam get-policy --policy-arn "$L" >/dev/null 2>&1 || continue
+  aws iam detach-user-policy --user-name "$USER_NAME" --policy-arn "$L" 2>/dev/null || true
+  for v in $(aws iam list-policy-versions --policy-arn "$L" \
+               --query 'Versions[?!IsDefaultVersion].VersionId' --output text); do
+    aws iam delete-policy-version --policy-arn "$L" --version-id "$v"
+  done
+  aws iam delete-policy --policy-arn "$L" && echo "removed leftover $leftover"
+done
 
 echo "== 4. SOCIAL_SECRET_KEY"
 if aws ssm get-parameter --name "$SSM_PATH/SOCIAL_SECRET_KEY" >/dev/null 2>&1; then
