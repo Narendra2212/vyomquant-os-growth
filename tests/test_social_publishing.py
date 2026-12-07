@@ -726,15 +726,15 @@ class TestDiscordVerify:
     def test_a_platform_without_a_verifier_is_not_claimed_as_verified(self, manager):
         """An honest no-op: status stays as recorded rather than becoming 'active'.
 
-        Pinterest is the example: it is not built (no provider in `social/`). This test used
-        Telegram, then Reddit, then YouTube, and each started failing as that platform gained a
+        Quora is the example: it has no posting API, so no provider in `social/`. This test used
+        Telegram, then Reddit, then YouTube, then Pinterest, and each started failing as that platform gained a
         verifier -- failing for the right reason each time.
         """
-        acct = account(platform="pinterest", external_id="vyomquant")
-        dest = social.create_destination(org_id=1, account_id=acct["id"], platform="pinterest",
+        acct = account(platform="quora", external_id="vyomquant")
+        dest = social.create_destination(org_id=1, account_id=acct["id"], platform="quora",
                                          external_destination_id="vyomquant")
         social.register()
-        assert social.provider_for("pinterest") is None
+        assert social.provider_for("quora") is None
         verdict = social.verify_destination(dest["id"], 1)
         assert verdict.status == "unverified"
         assert "cannot check" in verdict.detail

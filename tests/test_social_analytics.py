@@ -508,11 +508,11 @@ class TestHealthSweep:
     def test_a_platform_with_no_verifier_is_not_swept(self, manager):
         """Otherwise the health history fills with honest 'cannot check' noise."""
         social.register()
-        # Pinterest has no provider (not built), so nothing can verify it. YouTube was the
-        # example until it gained one.
+        # Quora has no provider (it has no posting API), so nothing can verify it. YouTube and
+        # then Pinterest were the example until each gained one.
         acct = one("""INSERT INTO social_accounts (org_id, platform, external_id, display_name)
-                      VALUES (1,'pinterest','P1','PIN') RETURNING *""")
-        dest = social.create_destination(org_id=1, account_id=acct["id"], platform="pinterest",
+                      VALUES (1,'quora','P1','PIN') RETURNING *""")
+        dest = social.create_destination(org_id=1, account_id=acct["id"], platform="quora",
                                          external_destination_id="P1")
         q("UPDATE social_destinations SET status = 'active' WHERE id = %s", (dest["id"],))
         assert sweeps.sweep_health() == 0

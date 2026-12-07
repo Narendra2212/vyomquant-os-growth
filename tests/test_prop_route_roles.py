@@ -81,6 +81,11 @@ PUBLIC = {
     # power to the S3 presigned URL it stands in for when S3 is not the media backend.
     "/media/grant/{asset_id}": "a signed, expiring, single-asset media grant; the signature is "
                                "the authorisation (creative.media_grant)",
+    # Policy pages every platform's app review opens without signing in (legal.py). Static
+    # text: they read nothing and write nothing.
+    "/legal/privacy": "public privacy policy for platform app reviews (legal.privacy)",
+    "/legal/terms": "public terms of service for platform app reviews (legal.terms)",
+    "/legal/data-deletion": "public data-deletion instructions (legal.data_deletion)",
 }
 
 
