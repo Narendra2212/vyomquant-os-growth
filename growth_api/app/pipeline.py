@@ -665,6 +665,21 @@ def pipeline_create(user=Depends(require_viewer), msg: str = "", error: str = ""
         + f"</td><td>{esc((r['topic'] or '')[:70])}</td><td class=muted>{esc((r['detail'] or '')[:140])}</td><td>"
         + (f"<a href='/admin/publishing/{r['item_id']}'>review →</a>" if r["item_id"] else "")
         + "</td></tr>" for r in runs)
+    batches = q("""SELECT b.id, b.topic, b.created_at, count(d.id) AS n,
+                          string_agg(DISTINCT d.channel, ', ') AS channels
+                     FROM content_batches b LEFT JOIN drafts d ON d.batch_id = b.id
+                    WHERE b.created_at > now() - interval '14 days'
+                 GROUP BY b.id ORDER BY b.created_at DESC LIMIT 8""")
+    batch_rows = "".join(
+        f"<tr><td>{b['created_at']:%m-%d %H:%M}</td><td>{esc((b['topic'] or '')[:70])}</td>"
+        f"<td>{b['n']} draft(s)</td><td class=muted>{esc((b['channels'] or 'still writing…')[:140])}</td>"
+        f"<td><a href='/admin/pipeline/review#batch-{b['id']}'>review →</a></td></tr>"
+        for b in batches)
+    batch_html = (f"""<h2>Copy drafts for unconnected platforms</h2>
+<p class=muted>Written for you to copy and post by hand. They are listed first on Review,
+grouped under their request.</p>
+<table><tr><th>When</th><th>Topic</th><th>Drafts</th><th>Platforms</th><th></th></tr>
+{batch_rows}</table>""" if batch_rows else "")
     body = f"""{_flash(msg, error)}
 <div class=row style="gap:6px;margin-bottom:8px">{tabs}</div>
 {form}
@@ -674,7 +689,7 @@ the <a href="/admin/autopilot">Schedules</a> tab. Scheduled firing is
 <h2>In progress and recent</h2>
 <table><tr><th>When</th><th>Request</th><th>Status</th><th>Topic</th><th>Detail</th><th></th></tr>
 {run_rows or "<tr><td colspan=6 class=muted>Nothing generated yet.</td></tr>"}</table>
-"""
+{batch_html}"""
     return _page("Create content", "create", body, user, org_id)
 
 
@@ -794,12 +809,27 @@ def pipeline_review(user=Depends(require_viewer)):
         for i in items)
     can_decide = publishing.is_reviewer(user)
     can_edit = ROLE_RANK.get(user["role"], 0) >= ROLE_RANK["editor"]
+    # Newest first, grouped under the request that made them: the oldest-first list hid a fresh
+    # request's drafts behind the first 100 old ones.
     drafts = q("""SELECT d.id, d.kind, d.channel, d.subject, d.body, d.compliance, d.created_at,
+                         d.batch_id, b.topic AS batch_topic, b.created_at AS batch_at,
                          c.name, c.email
                     FROM drafts d LEFT JOIN contacts c ON c.id = d.contact_id
-                   WHERE d.status = 'pending' ORDER BY d.created_at LIMIT 100""")
+                    LEFT JOIN content_batches b ON b.id = d.batch_id
+                   WHERE d.status = 'pending'
+                ORDER BY COALESCE(b.created_at, d.created_at) DESC, d.batch_id, d.created_at DESC
+                   LIMIT 200""")
+    drafts_total = one("SELECT count(*) AS n FROM drafts WHERE status = 'pending'")["n"]
     cards = []
+    group = object()
     for d in drafts:
+        key = d["batch_id"] or ("single", d["created_at"].date())
+        if key != group:
+            group = key
+            head = (f'Request: {esc((d["batch_topic"] or "")[:100])} · {d["batch_at"]:%m-%d %H:%M}'
+                    if d["batch_id"] else f'Other drafts · {d["created_at"]:%Y-%m-%d}')
+            anchor = f' id="batch-{d["batch_id"]}"' if d["batch_id"] else ""
+            cards.append(f'<h3{anchor} style="margin:14px 0 6px">{head}</h3>')
         comp = d["compliance"] or {}
         warn = "".join(f"<li>{esc(w.get('rule'))}: {esc(w.get('match'))}</li>"
                        for w in comp.get("warnings", []))
@@ -826,7 +856,8 @@ set. {"" if can_decide else "<b>Approving social posts needs the manager role.</
 {rows or "<tr><td colspan=5 class=muted>No social posts are waiting.</td></tr>"}</table>
 <p class=muted>Approve many at once, set the approval policy, or see decided items on the
 <a href="/admin/publishing">Bulk &amp; history</a> tab.</p>
-<h2 id=drafts>Email, outreach and long-form drafts <span class=muted>({len(drafts)})</span></h2>
+<h2 id=drafts>Copy, email, outreach and long-form drafts <span class=muted>({drafts_total}{f", newest {len(drafts)} shown" if drafts_total > len(drafts) else ""})</span></h2>
+<p class=muted>Newest first, grouped by the request that made them.</p>
 {"".join(cards) or '<div class=card muted>No drafts are waiting.</div>'}"""
     return _page("Review", "review", body, user, org_id)
 

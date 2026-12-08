@@ -335,3 +335,27 @@ def test_unconnected_platforms_are_offered_and_get_copy_drafts(owner, monkeypatc
     channels = {r["channel"] for r in q("SELECT channel FROM drafts WHERE batch_id IS NOT NULL")}
     assert channels == {"x", "linkedin", "tiktok"}
     assert not one("SELECT 1 AS x FROM autopilot_plans WHERE one_off")  # nothing to auto-post
+
+
+def test_review_lists_newest_copy_drafts_first_grouped_by_request(owner):
+    """With more than a page of old drafts pending, a fresh request's drafts must still show,
+    at the top, under their request, and the Create page links to them."""
+    from growth_api.app.common import save_draft
+
+    q("TRUNCATE drafts, content_batches RESTART IDENTITY CASCADE")
+    for i in range(120):
+        row = save_draft("content", "x", f"old post {i}", f"Old body {i}.")
+        q("UPDATE drafts SET created_at = now() - interval '30 days' WHERE id = %s", (row["id"],))
+    batch = one("INSERT INTO content_batches (topic, angle) VALUES (%s,'educational') RETURNING id",
+                ("drag and drop strategy builder",))
+    for ch in ("linkedin", "instagram"):
+        row = save_draft("content", ch, f"Fresh {ch} post", "Build a strategy without code.")
+        q("UPDATE drafts SET batch_id = %s WHERE id = %s", (batch["id"], row["id"]))
+
+    page = client_for(owner).get("/admin/pipeline/review").text
+    assert f'id="batch-{batch["id"]}"' in page
+    assert "Request: drag and drop strategy builder" in page
+    assert "(122" in page  # the real total, not the page size
+    assert page.index("Fresh linkedin post") < page.index("old post")
+    create = client_for(owner).get("/admin/pipeline/create").text
+    assert f"/admin/pipeline/review#batch-{batch['id']}" in create
