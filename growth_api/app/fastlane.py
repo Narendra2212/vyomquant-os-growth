@@ -11,7 +11,8 @@ waiting -- and a "Generate now" request waited up to 15 minutes to start.
 WHAT IT DOES. One daemon thread in the API process claims only the kinds below, the same way
 `jobs.tick` does (`jobs.claim` is one atomic `FOR UPDATE SKIP LOCKED` statement, so this thread,
 the n8n tick and the worker can never take the same row), and every 30 seconds files finished
-videos (`autopilot.sweep_videos`) instead of waiting for the tick's sweep. Heavy kinds (FFmpeg,
+videos (`autopilot.sweep_videos`) and plans renditions for posts waiting on them
+(`media.sweep_unplanned`) instead of waiting for the tick's sweeps. Heavy kinds (FFmpeg,
 Veo, variant builds) are never claimed here: they stay on the media worker.
 
 It costs nothing when idle: one indexed UPDATE every few seconds that matches no rows.
@@ -86,8 +87,9 @@ def _loop() -> None:
         ran = 0
         try:
             if time.monotonic() - last_sweep >= SWEEP_EVERY_SECONDS:
-                from . import autopilot
+                from . import autopilot, media
                 autopilot.sweep_videos()
+                media.sweep_unplanned()
                 last_sweep = time.monotonic()
             ran = tick_once()
         except Exception:  # noqa: BLE001 - the lane must outlive a DB blip

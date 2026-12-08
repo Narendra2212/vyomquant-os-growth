@@ -400,6 +400,15 @@ def verify_destination(destination_id: int, org_id: int) -> Verdict:
     dest = destination(destination_id, org_id)
     if dest is None:
         raise ValueError("That destination does not belong to this organisation.")
+    if dest.get("connection_mode") == "manual":
+        # Posted by hand: there is no credential, so there is nothing to check and nothing that
+        # can expire. Checking it anyway marked every post-by-hand destination disabled, which
+        # silently dropped those platforms from carousels and videos.
+        verdict = Verdict(status="active",
+                          detail="Posted by hand from the manual queue; there is no account "
+                                 "login to check.")
+        _record_verdict(dest, verdict)
+        return verdict
     provider = PROVIDERS.get(dest["platform"])
     if provider is None or provider.verify is None:
         verdict = Verdict(

@@ -121,6 +121,7 @@ def sweep_health() -> int:
     due = q("""SELECT id, org_id FROM social_destinations
                 WHERE platform = ANY(%s)
                   AND status <> 'disabled'
+                  AND connection_mode <> 'manual'
                   AND (last_reviewed_at IS NULL
                        OR last_reviewed_at < now() - make_interval(hours => %s))
                 ORDER BY last_reviewed_at NULLS FIRST

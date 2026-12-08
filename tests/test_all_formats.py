@@ -293,3 +293,51 @@ def test_video_page_accepts_a_pasted_script(owner, monkeypatch):
     row = one("SELECT artefacts FROM video_projects ORDER BY id DESC LIMIT 1")
     assert row["artefacts"]["user_script"] == SCRIPT.strip()
     assert row["artefacts"]["direction"] == "calm"
+
+
+def test_health_checks_never_disable_a_post_by_hand_destination(owner):
+    """The account check runs on every destination; one posted by hand has no login to check,
+    and checking it anyway disabled it, which dropped the platform from carousels and videos."""
+    from growth_api.app.social import sweeps
+
+    ids = manualpost.destinations_for(1, ["tiktok", "x"], "carousel", owner)
+    q("DELETE FROM jobs WHERE kind = 'social_account_health_check'")
+    sweeps.sweep_health()
+    queued = {r["payload"]["destination_id"] for r in q(
+        "SELECT payload FROM jobs WHERE kind = 'social_account_health_check'")}
+    assert not queued & set(ids)
+    for i in ids:  # even a check that was queued anyway leaves it active
+        sweeps.health_check_job({"payload": {"destination_id": i}})
+        assert social.destination(i, 1)["status"] == "active"
+
+
+def test_a_filed_carousel_gets_its_renditions_planned_and_rechecked(owner, monkeypatch):
+    """Autopilot files a carousel with its slides; nothing used to ask the worker for each
+    platform's rendition, so the targets waited in `processing` forever."""
+    from growth_api.app import carousel, jobs
+
+    slides = [asset(name=f"p{i}.png") for i in range(2)]
+    q("""UPDATE media_assets SET width = 1080, height = 1350,
+                probe = '{"width": 1080, "height": 1350}'::jsonb WHERE id = ANY(%s)""",
+      ([s["id"] for s in slides],))
+    monkeypatch.setattr(autopilot, "carousel_copy", lambda topic, angle: {
+        "slides": [{"heading": "h", "text": "t"}] * 2, "caption": SAFE})
+    monkeypatch.setattr(carousel, "render", lambda slides_, **kw: slides)
+    tg = make_destination(owner, platform="telegram", external="@vq", name="VQ")
+    hand = manualpost.destinations_for(1, ["instagram"], "carousel", owner)
+    p = plan_row(owner, "carousel", [tg["id"], *hand])
+    out = autopilot.run_plan(p["id"])
+    item_id = autopilot.autopilot_carousel_job(
+        {"payload": {"run_id": out["run_id"]}, "attempts": 1})["item_id"]
+    assert {t["status"] for t in publishing.targets_of(item_id)} == {"processing"}
+
+    q("DELETE FROM jobs WHERE kind IN ('publish_attach_variants', 'media_build_variant')")
+    assert media.sweep_unplanned() == 1
+    planned = {r["platform"] for r in q(
+        "SELECT platform FROM media_variants WHERE asset_id = %s AND purpose = 'primary'",
+        (slides[0]["id"],))}
+    assert planned == {"telegram", "instagram"}
+    assert one("SELECT 1 AS x FROM jobs WHERE kind = 'publish_attach_variants' "
+               "AND payload->>'item_id' = %s", (str(item_id),))
+    assert media.sweep_unplanned() == 0  # planned once, not on every pass
+    assert ("media", "sweep_unplanned") in jobs._SWEEPS
