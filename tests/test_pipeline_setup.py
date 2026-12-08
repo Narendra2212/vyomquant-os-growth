@@ -309,3 +309,29 @@ def test_pipeline_is_first_in_the_content_nav():
     groups, _ = nav.build_nav("owner", path="/admin/pipeline")
     content = next(g for g in groups if g.name == "Content")
     assert content.items[0].key == "pipeline"
+
+
+def test_unconnected_platforms_are_offered_and_get_copy_drafts(owner, monkeypatch):
+    from growth_api.app import pipeline
+
+    make_destination(owner, platform="telegram", external="@vq", name="VQ")
+    page = client_for(owner).get("/admin/pipeline/create").text
+    assert 'name=draft_platforms value="x"' in page
+    assert 'name=draft_platforms value="tiktok"' in page
+    assert 'name=draft_platforms value="telegram"' not in page  # connected: posts automatically
+
+    q("TRUNCATE drafts, content_batches RESTART IDENTITY CASCADE")
+    monkeypatch.setattr(pipeline, "_in_background", lambda fn, name: fn())  # run inline
+    monkeypatch.setattr(llm, "draft_content",
+                        lambda topic, ch, angle=None, instruction=None:
+                        {"title": f"{ch} title", "body": f"Walk-forward testing for {ch}."})
+    response = client_for(owner).post(
+        "/admin/pipeline/create/run",
+        data={"format": "text", "topic": "walk-forward testing", "angle": "educational",
+              "draft_platforms": ["x", "linkedin", "tiktok", "not-a-platform"]},
+        follow_redirects=False)
+    assert response.status_code == 303
+    assert response.headers["location"].startswith("/admin/studio/")
+    channels = {r["channel"] for r in q("SELECT channel FROM drafts WHERE batch_id IS NOT NULL")}
+    assert channels == {"x", "linkedin", "tiktok"}
+    assert not one("SELECT 1 AS x FROM autopilot_plans WHERE one_off")  # nothing to auto-post

@@ -586,9 +586,27 @@ def pipeline_create(user=Depends(require_viewer), msg: str = "", error: str = ""
         else:
             boxes.append(f'<label class="chk muted"><input type=checkbox disabled> {label} '
                          f'<span style="font-size:11px">({esc(why)})</span></label><br>')
-    dest_html = "".join(boxes) or ('<div class=warnbox>No active destination yet. '
-                                   '<a href="/admin/pipeline/setup#platforms">Connect a platform'
-                                   '</a> first.</div>')
+    dest_html = "".join(boxes) or ('<div class=muted>No platform is connected yet. '
+                                   '<a href="/admin/pipeline/setup#platforms">Connect one</a> to '
+                                   'post automatically.</div>')
+    copy_html = ""
+    if fmt == "text":
+        connected = {d["platform"] for d in dests}
+        extra = [k for k in DRAFT_ONLY_CHANNELS if k not in connected]
+        if extra:
+            copy_html = (
+                '<div style="margin-top:10px"><label>Also write drafts for platforms not '
+                'connected yet</label><div class=muted style="font-size:12px">Each gets copy '
+                'written for its own style and rules, checked for compliance, and waits in Review '
+                'for you to copy and post by hand. Connecting a platform moves it to the list '
+                'above, where it posts automatically.</div>'
+                + "".join(f'<label class=chk><input type=checkbox name=draft_platforms '
+                          f'value="{k}" checked> {esc(_draft_label(k))}</label> ' for k in extra)
+                + '<div class=muted style="font-size:12px"><a href="#" onclick="document.'
+                  'querySelectorAll(\'[name=draft_platforms]\').forEach(c=>c.checked=true);'
+                  'return false">all</a> · <a href="#" onclick="document.querySelectorAll('
+                  '\'[name=draft_platforms]\').forEach(c=>c.checked=false);return false">none'
+                  '</a></div></div>')
     warn = ""
     if fmt in ("video", "carousel") and not engine["can_render"]:
         warn = ('<div class=warnbox><b>The video engine is offline</b>, so this will queue and '
@@ -606,7 +624,7 @@ def pipeline_create(user=Depends(require_viewer), msg: str = "", error: str = ""
 <textarea name=topic rows=2 style="width:100%" placeholder="e.g. Why most crypto backtests lie: overfitting in one example"></textarea>
 <div style="margin-top:8px"><label>Angle</label>
 <select name=angle style="width:auto">{angles}</select></div>
-<div style="margin-top:8px"><label>Post to</label><br>{dest_html}</div>
+<div style="margin-top:8px"><label>Post to</label><br>{dest_html}</div>{copy_html}
 <div style="margin:8px 0">{owner_box}</div>
 <button {"" if can else "disabled"}>Generate now</button>
 <span class=muted>{"Text: ~1 minute. Carousel: ~2 minutes. Video: 10–30 minutes on the worker." if can else "An administrator starts generation."}</span>
@@ -643,10 +661,21 @@ async def pipeline_create_run(request: Request, user=Depends(require_admin)):
     form = await request.form()
     fmt = str(form.get("format") or "text")
     ids = [int(v) for v in form.getlist("destination_ids") if str(v).isdigit()]
+    drafts_for = [k for k in dict.fromkeys(form.getlist("draft_platforms"))
+                  if k in DRAFT_ONLY_CHANNELS] if fmt == "text" else []
+    topic = str(form.get("topic") or "")
+    angle = str(form.get("angle") or "educational")
+    angle = angle if angle in llm.ANGLES else "educational"
+    batch_note = ""
+    if drafts_for:
+        batch_id = start_copy_drafts(topic, angle, drafts_for)
+        batch_note = (f" Drafts for {len(drafts_for)} unconnected platform(s) are being written: "
+                      f"/admin/studio/{batch_id}")
+        if not ids:
+            return RedirectResponse(f"/admin/studio/{batch_id}", 303)
     try:
         autopilot.run_once(org_id=org_id, user=user, fmt=fmt, destination_ids=ids,
-                           topic=str(form.get("topic") or ""),
-                           angle=str(form.get("angle") or "educational"),
+                           topic=topic, angle=angle,
                            auto_approve=bool(form.get("auto_approve")))
     except ValueError as exc:
         return RedirectResponse(f"/admin/pipeline/create?fmt={esc(fmt)}&error={esc(str(exc))}",
@@ -655,8 +684,64 @@ async def pipeline_create_run(request: Request, user=Depends(require_admin)):
              "carousel": "Slides render on the worker, then reach Review.",
              "video": "The video pipeline has started; progress shows below. The long cut and "
                       "the Short reach Review when rendering finishes."}[fmt]
-    return RedirectResponse(f"/admin/pipeline/create?fmt={esc(fmt)}&msg={esc('Started. ' + where)}",
-                            303)
+    return RedirectResponse(
+        f"/admin/pipeline/create?fmt={esc(fmt)}&msg={esc('Started. ' + where + batch_note)}", 303)
+
+
+#: Channels the model can write for (llm.PLATFORM_SPECS) that are offered as copy-and-post
+#: drafts when no destination for them is connected. Long-form article channels stay on the
+#: Long-form tab, which is where an article is edited.
+DRAFT_ONLY_CHANNELS = ("x", "linkedin", "instagram", "facebook", "threads", "tiktok",
+                       "youtube_short", "reels", "youtube", "pinterest", "reddit", "telegram",
+                       "discord", "whatsapp", "bluesky", "mastodon", "quora", "tradingview")
+
+
+def _draft_label(key: str) -> str:
+    from . import studio
+    return studio.LABEL.get(key) or {"tiktok": "TikTok", "pinterest": "Pinterest",
+                                     "bluesky": "Bluesky", "mastodon": "Mastodon"}.get(
+        key, _platform_label(key))
+
+
+def start_copy_drafts(topic: str, angle: str, channels: list[str]) -> int:
+    """Write one draft per channel in the background and return the batch id at once.
+
+    Drafts land in Review (the `drafts` table, the same path as the Long-form tab) after the
+    compliance check; nothing is posted. A failure on one channel costs that channel only."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from . import studio
+    from .common import save_draft
+
+    topic = (topic or "").strip()[:500]
+    batch = one("INSERT INTO content_batches (topic, angle) VALUES (%s,%s) RETURNING id",
+                (topic or "(the model is choosing a topic)", angle))
+
+    def work():
+        nonlocal topic
+        try:
+            if not topic:
+                topic = autopilot.pick_topic({"id": 0, "topics": []}, 0)
+                q("UPDATE content_batches SET topic = %s WHERE id = %s", (topic, batch["id"]))
+            with ThreadPoolExecutor(max_workers=min(6, len(channels))) as pool:
+                results = list(pool.map(lambda ch: studio._generate_one(topic, angle, ch),
+                                        channels))
+            for ch, d, err in results:
+                if err or not d or not d.get("body"):
+                    log.warning("copy draft for %s failed: %s", ch, err)
+                    continue
+                row = save_draft("content", ch, d.get("title"), d["body"])
+                q("UPDATE drafts SET batch_id = %s WHERE id = %s", (batch["id"], row["id"]))
+        except Exception:  # noqa: BLE001 - a background thread has nowhere to raise to
+            log.exception("copy drafts for batch %s failed", batch["id"])
+
+    _in_background(work, f"copy-drafts-{batch['id']}")
+    return batch["id"]
+
+
+def _in_background(fn, name: str) -> None:
+    import threading
+    threading.Thread(target=fn, name=name, daemon=True).start()
 
 
 # =============================================================================== 3. review
