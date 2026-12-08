@@ -657,12 +657,16 @@ def pipeline_create(user=Depends(require_viewer), msg: str = "", error: str = ""
                   FROM autopilot_runs r JOIN autopilot_plans p ON p.id = r.plan_id
                   LEFT JOIN video_projects v ON v.id = r.video_project_id
                  WHERE r.org_id = %s ORDER BY r.created_at DESC LIMIT 15""", (org_id,))
+    run_pics = _images_by_item([r["item_id"] for r in runs if r["item_id"]])
     run_rows = "".join(
         f"<tr><td>{r['created_at']:%m-%d %H:%M}</td><td>{esc(r['plan_name'][:40])}</td>"
         f"<td><span class=pill>{esc(r['status'])}</span>"
         + (f" <a href='/admin/video/{r['video_project_id']}'>video: {esc(r['v_stage'] or '')} "
            f"/ {esc(r['v_status'] or '')}</a>" if r.get("video_project_id") else "")
-        + f"</td><td>{esc((r['topic'] or '')[:70])}</td><td class=muted>{esc((r['detail'] or '')[:140])}</td><td>"
+        + f"</td><td>{esc((r['topic'] or '')[:70])}"
+        + (f"<div style='margin-top:4px'>{_thumbs(run_pics[r['item_id']], r['item_id'], 40)}</div>"
+           if r["item_id"] and run_pics.get(r["item_id"]) else "")
+        + f"</td><td class=muted>{esc((r['detail'] or '')[:140])}</td><td>"
         + (f"<a href='/admin/publishing/{r['item_id']}'>review →</a>" if r["item_id"] else "")
         + "</td></tr>" for r in runs)
     batches = q("""SELECT b.id, b.topic, b.created_at, count(d.id) AS n,
@@ -785,6 +789,70 @@ def _in_background(fn, name: str) -> None:
     threading.Thread(target=fn, name=name, daemon=True).start()
 
 
+# =============================================================================== slide previews
+
+def _images_by_item(item_ids: list[int]) -> dict[int, list[dict]]:
+    """The image files on each item, in album order. The per-item review page lists only text,
+    so a carousel looked like a text post; these previews are what show the slides."""
+    if not item_ids:
+        return {}
+    rows = q("""SELECT x.item_id, x.id, x.filename, x.mime FROM (
+                  SELECT ia.item_id, a.id, a.filename, a.mime, ia.ordinal AS o, ia.id AS j
+                    FROM social_content_item_assets ia JOIN media_assets a ON a.id = ia.asset_id
+                   WHERE ia.item_id = ANY(%s)
+                  UNION ALL
+                  SELECT i.id, a.id, a.filename, a.mime, 0, 0
+                    FROM social_content_items i JOIN media_assets a ON a.id = i.asset_id
+                   WHERE i.id = ANY(%s) AND NOT EXISTS (
+                         SELECT 1 FROM social_content_item_assets ia WHERE ia.item_id = i.id)
+                ) x WHERE x.mime LIKE 'image/%%' ORDER BY x.item_id, x.o, x.j""",
+             (list(item_ids), list(item_ids)))
+    out: dict[int, list[dict]] = {}
+    for r in rows:
+        out.setdefault(r["item_id"], []).append(r)
+    return out
+
+
+def _thumbs(images: list[dict], item_id: int, size: int = 56) -> str:
+    if not images:
+        return ""
+    return (f"<a href='/admin/pipeline/item/{item_id}' title='See the slides' "
+            f"style='display:inline-flex;gap:3px;vertical-align:middle'>"
+            + "".join(f"<img src='/admin/media/{a['id']}/download' alt='slide {n}' loading=lazy "
+                      f"style='height:{size}px;width:auto;border-radius:4px;border:1px solid #ddd'>"
+                      for n, a in enumerate(images[:10], 1)) + "</a>")
+
+
+@router.get("/admin/pipeline/item/{item_id}", response_class=HTMLResponse)
+def pipeline_item_slides(item_id: int, user=Depends(require_viewer)):
+    """A carousel as people will see it: the slides in order, then each platform's caption."""
+    org_id = require_org()
+    item = one("SELECT id, title, body FROM social_content_items WHERE id = %s AND org_id = %s",
+               (item_id, org_id))
+    if item is None:
+        raise HTTPException(404, "No such item.")
+    images = _images_by_item([item_id]).get(item_id, [])
+    targets = q("""SELECT platform, status, body FROM social_platform_targets
+                    WHERE item_id = %s ORDER BY id""", (item_id,))
+    slides = "".join(
+        f"<figure style='margin:0'><img src='/admin/media/{a['id']}/download' alt='slide {n}' "
+        f"style='width:100%;border-radius:8px;border:1px solid #ddd'>"
+        f"<figcaption class=muted>Slide {n} · <a href='/admin/media/{a['id']}/download'>"
+        f"download</a></figcaption></figure>" for n, a in enumerate(images, 1))
+    captions = "".join(
+        f"<details class=card><summary><b>{esc(_platform_label(t['platform']))}</b> "
+        f"<span class=pill>{esc(t['status'])}</span></summary>"
+        f"<div style='white-space:pre-wrap;margin-top:6px'>{esc(t['body'] or item['body'] or '')}"
+        f"</div></details>" for t in targets)
+    body = f"""<p><a href="/admin/pipeline/review">&larr; Review</a></p>
+<h2>{esc(item['title'] or '(untitled)')}</h2>
+<p><a class=btn href="/admin/publishing/{item_id}">Approve or edit →</a></p>
+<h3>Slides <span class=muted>({len(images)})</span></h3>
+{f"<div style='display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:12px'>{slides}</div>" if images else "<div class=card muted>This item has no images. A carousel's slides are drawn on the media worker; if the worker was offline the run waits or fails on 2 · Create.</div>"}
+<h3>Captions</h3>{captions}"""
+    return _page("Slides", "review", body, user, org_id)
+
+
 # =============================================================================== 3. review
 
 @router.get("/admin/pipeline/review", response_class=HTMLResponse)
@@ -795,16 +863,27 @@ def pipeline_review(user=Depends(require_viewer)):
     org_id = require_org()
     items = q(f"""SELECT i.id, i.title, i.status, i.created_at, i.asset_id, i.video_project_id,
                          array_agg(DISTINCT t.platform) AS platforms,
-                         count(t.id) AS targets
+                         count(t.id) AS targets,
+                         count(*) FILTER (WHERE t.status = 'processing') AS preparing,
+                         count(*) FILTER (WHERE t.status = 'conversion_failed') AS conv_failed
                     FROM social_content_items i
                     JOIN social_platform_targets t ON t.item_id = i.id
-                   WHERE i.org_id = %s AND t.status IN {PENDING_TARGET!r}
+                   WHERE i.org_id = %s
+                     AND t.status IN {PENDING_TARGET + ("processing", "conversion_failed")!r}
                 GROUP BY i.id ORDER BY i.created_at DESC LIMIT 60""", (org_id,))
+    pics = _images_by_item([i["id"] for i in items])
     rows = "".join(
         f"<tr><td>{i['created_at']:%m-%d %H:%M}</td>"
-        f"<td><a href='/admin/publishing/{i['id']}'>{esc((i['title'] or '(untitled)')[:90])}</a></td>"
-        f"<td>{'video' if i['video_project_id'] else ('media' if i['asset_id'] else 'text')}</td>"
-        f"<td>{esc(', '.join(_platform_label(p) for p in (i['platforms'] or [])))}</td>"
+        f"<td><a href='/admin/publishing/{i['id']}'>{esc((i['title'] or '(untitled)')[:90])}</a>"
+        + (f"<div style='margin-top:4px'>{_thumbs(pics[i['id']], i['id'])}</div>"
+           if pics.get(i["id"]) else "") + "</td>"
+        f"<td>{'video' if i['video_project_id'] else (('carousel · ' + str(len(pics[i['id']])) + ' slides') if len(pics.get(i['id']) or []) > 1 else ('image' if pics.get(i['id']) else ('media' if i['asset_id'] else 'text')))}</td>"
+        f"<td>{esc(', '.join(_platform_label(p) for p in (i['platforms'] or [])))}"
+        + (" <span class=pill title='The worker is making each platform&#39;s size of the "
+           "images or video; approval opens when it finishes'>preparing media</span>"
+           if i["preparing"] else "")
+        + (" <span class='pill bad'>media conversion failed</span>" if i["conv_failed"] else "")
+        + "</td>"
         f"<td><a class=btn href='/admin/publishing/{i['id']}'>Review</a></td></tr>"
         for i in items)
     can_decide = publishing.is_reviewer(user)

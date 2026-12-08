@@ -165,6 +165,12 @@ def test_carousel_is_filed_for_connected_and_hand_platforms_and_only_connected_i
     assert set(targets) == {"telegram", "instagram", "tiktok", "x"}
     assert [a["id"] for a in social.assets_of(item_id)] == [s["id"] for s in slides]
 
+    # While waiting, Review shows the slides themselves, not only the caption.
+    review = client_for(owner).get("/admin/pipeline/review").text
+    assert "carousel · 3 slides" in review
+    for s in slides:
+        assert f"/admin/media/{s['id']}/download" in review
+
     # The worker builds each platform's rendition; then the owner's pre-authorised release runs.
     for platform in targets:
         q("""INSERT INTO media_variants (org_id, asset_id, platform, purpose, status, note,
@@ -185,6 +191,13 @@ def test_carousel_is_filed_for_connected_and_hand_platforms_and_only_connected_i
     pack = c.get(f"/admin/social/export/{targets['instagram']['id']}").text
     assert "Post on Instagram by hand" in pack
     assert pack.count("/download") == 3 and SAFE in pack
+
+    # The slides page shows the images, not only the caption.
+    page = c.get(f"/admin/pipeline/item/{item_id}").text
+    assert "Slides <span class=muted>(3)" in page and SAFE in page
+    assert page.index(f"/admin/media/{slides[0]['id']}/download") < page.index(
+        f"/admin/media/{slides[2]['id']}/download")
+    assert f"/admin/pipeline/item/{item_id}" in c.get("/admin/pipeline/create").text
 
 
 # ------------------------------------------------------------------ video end to end
