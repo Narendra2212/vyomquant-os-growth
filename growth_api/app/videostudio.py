@@ -74,7 +74,7 @@ router = APIRouter()
 #: `blocked` project looks the same here as a `blocked` clip project does under `/admin/creative`.
 STATUS_PILL = {
     "queued": "", "running": "warn", "blocked": "bad", "failed": "bad",
-    "awaiting_review": "warn", "ready": "ok", "cancelled": "",
+    "awaiting_review": "warn", "awaiting_script": "warn", "ready": "ok", "cancelled": "",
 }
 
 #: What each status means for the person reading it, in terms of who acts next. Written out
@@ -86,6 +86,9 @@ STATUS_HELP = {
     "blocked": "Stopped for a reason a retry will not fix: a compliance finding, a missing "
                "binary or an absent credential. Read the error, then edit or re-run.",
     "failed": "A stage raised an unexpected error. The job retries with backoff on its own.",
+    "awaiting_script": "The script is written and passed compliance. Read it, edit it if you "
+                       "like, and approve it: the voiceover, footage and render then run "
+                       "straight away.",
     "awaiting_review": "Every stage finished. A person reviews the cut and the SEO package.",
     "ready": "Reviewed and done.",
     "cancelled": "Stopped by an operator. Artefacts and events are kept.",
@@ -489,6 +492,7 @@ def video_overview(user=Depends(require_viewer), msg: str = "", error: str = "")
                            count(*) FILTER (WHERE status IN ('queued', 'running')) AS active,
                            count(*) FILTER (WHERE status = 'blocked') AS blocked,
                            count(*) FILTER (WHERE status = 'awaiting_review') AS review,
+                           count(*) FILTER (WHERE status = 'awaiting_script') AS scripts,
                            count(*) FILTER (WHERE status = 'ready') AS ready
                       FROM video_projects WHERE org_id = %s""", (org_id,)) or {}
 
@@ -503,6 +507,7 @@ def video_overview(user=Depends(require_viewer), msg: str = "", error: str = "")
         for label, value in (
             ("Projects", int(counts.get("total") or 0)),
             ("In flight", int(counts.get("active") or 0)),
+            ("Scripts to approve", int(counts.get("scripts") or 0)),
             ("Blocked", int(counts.get("blocked") or 0)),
             ("Awaiting review", int(counts.get("review") or 0)),
             ("Ready", int(counts.get("ready") or 0)),
@@ -559,6 +564,9 @@ def video_overview(user=Depends(require_viewer), msg: str = "", error: str = "")
     <label>Direction for the AI (optional): tone, visuals, audience
       <textarea name=direction rows=3 maxlength=2000 style="width:100%"
         placeholder="e.g. calm explainer for Indian beginners; dark trading-desk visuals; keep the Short on the fees example"></textarea></label>
+    <label class=chk><input type=checkbox name=approve_script value=1 checked> Show me the
+      AI-written script first; the video is made as soon as I approve it (not needed for a
+      pasted script)</label>
     <button type=submit>Start project</button>
   </form>
 </div>
@@ -597,7 +605,8 @@ async def video_new_route(request: Request):
     try:
         project = video.create_project(org_id=org_id, topic=topic, pillar=pillar,
                                        created_by=current_user()["id"], script=script,
-                                       direction=str(form.get("direction") or ""))
+                                       direction=str(form.get("direction") or ""),
+                                       approve_script=bool(form.get("approve_script")))
     except ValueError as exc:
         return _back("/admin/video", error=str(exc))
     except Exception as exc:                                     # pragma: no cover - defensive
@@ -720,6 +729,8 @@ def video_detail(project_id: int, user=Depends(require_viewer), msg: str = "", e
   <p><a href="/admin/video">&larr; all projects</a></p>
 </div>
 
+{_script_approval_card(project, script, warnings)}
+
 {warn_html}
 
 {_file_card(project, render, seo, user)}
@@ -798,6 +809,48 @@ def video_detail(project_id: int, user=Depends(require_viewer), msg: str = "", e
 </div>
 """
     return HTMLResponse(admin_page(f"Video project #{project['id']}", body, active="video"))
+
+
+def _script_approval_card(project: dict, script: dict, warnings: list) -> str:
+    """The one decision a paused project needs: approve (or edit and approve) its script."""
+    if project["status"] != "awaiting_script":
+        return ""
+    narration = str(script.get("narration") or "")
+    words = len(narration.split())
+    hook = str(script.get("short_hook") or "")
+    warn = ("<p class=muted>Compliance notes: " + esc("; ".join(str(w) for w in warnings))
+            + "</p>") if warnings else ""
+    return f"""<div class="card" style="border:2px solid #4F8CFF">
+  <h3>Approve the script, then the video is made</h3>
+  <p class=muted>{words} words, about {round(words / 145, 1)} minutes spoken. Edit anything
+  below; your edit is re-checked for compliance and the video then starts without asking
+  again.</p>{warn}
+  <form method=post action="/admin/video/{project["id"]}/approve-script" class=stack>
+    <textarea name=narration rows=16 style="width:100%">{esc(narration)}</textarea>
+    {f'<p class=muted><b>The Short (vertical) uses:</b> {esc(hook)}</p>' if hook else ""}
+    <button type=submit class=ok>Approve script and make the video</button>
+  </form>
+</div>"""
+
+
+@router.post("/admin/video/{project_id}/approve-script", dependencies=[Depends(require_editor)])
+async def video_approve_script_route(project_id: int, request: Request):
+    """Approve the paused script and start the voiceover, footage and render."""
+    org_id = require_org()
+    if get_project(project_id, org_id) is None:
+        raise HTTPException(404, "No such video project.")
+    form = await request.form()
+    try:
+        outcome = video.approve_script(project_id, actor_id=current_user()["id"],
+                                       narration=str(form.get("narration") or ""))
+    except ValueError as exc:
+        return _back(f"/admin/video/{project_id}", error=str(exc))
+    audit("video.script.approve", str(project_id), outcome)
+    return _back(f"/admin/video/{project_id}", msg=(
+        "Script approved. The voiceover, footage and render are running now."
+        if outcome == "started" else
+        "Edited script approved. It is being re-checked for compliance, then the video is "
+        "made straight away."))
 
 
 @router.post("/admin/video/{project_id}/retry", dependencies=[Depends(require_editor)])

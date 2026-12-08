@@ -639,6 +639,10 @@ def pipeline_create(user=Depends(require_viewer), msg: str = "", error: str = ""
     owner_box = ('<label class=chk><input type=checkbox name=auto_approve value=1> Approve and '
                  'schedule automatically (owner; compliance gate and destination rules still '
                  'apply)</label>' if user["role"] == "owner" else "")
+    script_box = ('<div style="margin-top:8px"><label class=chk><input type=checkbox '
+                  'name=approve_script value=1 checked> Show me the script first: the video is '
+                  'made as soon as I approve it on the video page</label></div>'
+                  if fmt == "video" else "")
     can = _is_admin(user)
     form = f"""<form method=post action="/admin/pipeline/create/run" class=card>
 <input type=hidden name=format value="{fmt}">
@@ -648,7 +652,7 @@ def pipeline_create(user=Depends(require_viewer), msg: str = "", error: str = ""
 <div style="margin-top:8px"><label>Angle</label>
 <select name=angle style="width:auto">{angles}</select></div>
 <div style="margin-top:8px"><label>Post to</label><br>{dest_html}</div>{copy_html}
-<div style="margin:8px 0">{owner_box}</div>
+{script_box}<div style="margin:8px 0">{owner_box}</div>
 <button {"" if can else "disabled"}>Generate now</button>
 <span class=muted>{"Text: ~1 minute. Carousel: ~2 minutes. Video: 10–30 minutes on the worker." if can else "An administrator starts generation."}</span>
 </form>"""
@@ -661,8 +665,10 @@ def pipeline_create(user=Depends(require_viewer), msg: str = "", error: str = ""
     run_rows = "".join(
         f"<tr><td>{r['created_at']:%m-%d %H:%M}</td><td>{esc(r['plan_name'][:40])}</td>"
         f"<td><span class=pill>{esc(r['status'])}</span>"
-        + (f" <a href='/admin/video/{r['video_project_id']}'>video: {esc(r['v_stage'] or '')} "
-           f"/ {esc(r['v_status'] or '')}</a>" if r.get("video_project_id") else "")
+        + ((f" <a class=btn href='/admin/video/{r['video_project_id']}'>Script ready: approve →</a>"
+            if r.get("v_status") == "awaiting_script" else
+            f" <a href='/admin/video/{r['video_project_id']}'>video: {esc(r['v_stage'] or '')} "
+            f"/ {esc(r['v_status'] or '')}</a>") if r.get("video_project_id") else "")
         + f"</td><td>{esc((r['topic'] or '')[:70])}"
         + (f"<div style='margin-top:4px'>{_thumbs(run_pics[r['item_id']], r['item_id'], 40)}</div>"
            if r["item_id"] and run_pics.get(r["item_id"]) else "")
@@ -721,14 +727,18 @@ async def pipeline_create_run(request: Request, user=Depends(require_admin)):
     try:
         autopilot.run_once(org_id=org_id, user=user, fmt=fmt, destination_ids=ids,
                            topic=topic, angle=angle,
-                           auto_approve=bool(form.get("auto_approve")))
+                           auto_approve=bool(form.get("auto_approve")),
+                           approve_script=bool(form.get("approve_script")))
     except ValueError as exc:
         return RedirectResponse(f"/admin/pipeline/create?fmt={esc(fmt)}&error={esc(str(exc))}",
                                 303)
     where = {"text": "The drafts reach Review in about a minute.",
              "carousel": "Slides render on the worker, then reach Review.",
-             "video": "The video pipeline has started; progress shows below. The long cut and "
-                      "the Short reach Review when rendering finishes."}[fmt]
+             "video": ("The script is being written (about a minute). Open the video link "
+                       "below to approve it; the video is then made straight away."
+                       if form.get("approve_script") else
+                       "The video pipeline has started; progress shows below. The long cut and "
+                       "the Short reach Review when rendering finishes.")}[fmt]
     return RedirectResponse(
         f"/admin/pipeline/create?fmt={esc(fmt)}&msg={esc('Started. ' + where + batch_note)}", 303)
 
@@ -737,8 +747,13 @@ async def pipeline_create_run(request: Request, user=Depends(require_admin)):
 #: drafts when no destination for them is connected. Long-form article channels stay on the
 #: Long-form tab, which is where an article is edited.
 DRAFT_ONLY_CHANNELS = ("x", "linkedin", "instagram", "facebook", "threads", "tiktok",
-                       "youtube_short", "reels", "youtube", "pinterest", "reddit", "telegram",
-                       "discord", "whatsapp", "bluesky", "mastodon", "quora", "tradingview")
+                       "pinterest", "reddit", "telegram", "discord", "whatsapp", "bluesky",
+                       "mastodon", "quora", "tradingview")
+
+#: Draft channels whose text is a video script or outline. They are not offered as text drafts
+#: (a script on its own is not something to post); a pending one on Review can be turned into a
+#: video project, whose script is approved on the video page before the video is made.
+VIDEO_SCRIPT_CHANNELS = ("youtube", "youtube_short", "reels")
 
 
 def _draft_label(key: str) -> str:
@@ -916,6 +931,9 @@ def pipeline_review(user=Depends(require_viewer)):
         buttons = ('<button name=action value=approve class=ok>Approve</button> '
                    '<button name=action value=reject class=bad>Reject</button>'
                    if can_edit else '<span class=muted>An editor decides drafts.</span>')
+        if can_edit and d["channel"] in VIDEO_SCRIPT_CHANNELS:
+            buttons += (f' <button formaction="/admin/pipeline/draft/{d["id"]}/video" '
+                        f'class=ok>Make the video from this script →</button>')
         cards.append(
             f'<details class=card><summary><span class=pill>{esc(d["channel"])}</span> '
             f'<b>{esc((d["subject"] or d["body"] or "")[:90])}</b> '
@@ -939,6 +957,41 @@ set. {"" if can_decide else "<b>Approving social posts needs the manager role.</
 <p class=muted>Newest first, grouped by the request that made them.</p>
 {"".join(cards) or '<div class=card muted>No drafts are waiting.</div>'}"""
     return _page("Review", "review", body, user, org_id)
+
+
+@router.post("/admin/pipeline/draft/{draft_id}/video")
+async def pipeline_draft_to_video(draft_id: int, request: Request,
+                                  user=Depends(require_viewer)):
+    """Turn a video-script draft into a video project. The draft (as edited in the form) becomes
+    the brief; the narration written from it waits on the video page for approval, and approving
+    it makes the video."""
+    from . import video
+
+    org_id = require_org()
+    if ROLE_RANK.get(user["role"], 0) < ROLE_RANK["editor"]:
+        raise HTTPException(403, "An editor turns drafts into videos.")
+    d = one("SELECT id, channel, subject, body, status FROM drafts WHERE id = %s", (draft_id,))
+    if d is None or d["channel"] not in VIDEO_SCRIPT_CHANNELS or d["status"] != "pending":
+        raise HTTPException(404, "No pending video-script draft with that id.")
+    form = await request.form()
+    body = str(form.get("body") or d["body"] or "").strip()
+    title = str(form.get("subject") or d["subject"] or "").strip()
+    kind = {"youtube": "YouTube video outline", "youtube_short": "Short script",
+            "reels": "Reel script"}[d["channel"]]
+    project = video.create_project(
+        org_id=org_id, topic=title[:300], pillar="educational", created_by=user["id"],
+        direction=f"Base this video on the approved {kind} below. Keep its hook, beats and "
+                  f"examples; expand it into the full narration and make the Short from its "
+                  f"strongest moment.\n\n{body}"[:video.MAX_DIRECTION_CHARS],
+        approve_script=True)
+    q("""UPDATE drafts SET status = 'approved', body = %s, subject = %s, decided_at = now(),
+                           decided_by = %s, reviewer_note = %s WHERE id = %s""",
+      (body, title, user["id"], f"Made into video project #{project['id']}", draft_id))
+    audit("draft_to_video", f"draft #{draft_id}", f"video project #{project['id']}")
+    return RedirectResponse(
+        f"/admin/video/{project['id']}?msg=" + quote_plus(
+            "Video project started from the draft. The script is being written (about a "
+            "minute); approve it here and the video is made straight away."), 303)
 
 
 # =============================================================================== 4. publish

@@ -121,7 +121,12 @@ async def lifespan(_app):
     from . import connectors, social
     log.info("platform connectors live: %s", connectors.register() or "none")
     log.info("social providers registered: %s", social.register() or "none")
+    # Light content steps (video research/script/SEO, carousel, filing) within seconds rather
+    # than on n8n's 15-minute tick. See fastlane.py.
+    from . import fastlane
+    fastlane.start()
     yield
+    fastlane.stop()
 
 
 #: The interactive docs publish every route name and payload shape. Harmless on a laptop,
