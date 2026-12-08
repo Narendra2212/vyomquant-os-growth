@@ -170,6 +170,7 @@ _SWEEPS: tuple[tuple[str, str], ...] = (("publishing", "sweep_due"),
                                         ("social.sweeps", "sweep_analytics"),
                                         ("social.sweeps", "sweep_unconfirmed"),
                                         ("autopilot", "sweep"),
+                                        ("media", "sweep_unplanned"),
                                         ("social.inbox", "sweep_comments"),
                                         ("social.plugs", "sweep_plugs"),
                                         ("webhooks", "sweep_events"))

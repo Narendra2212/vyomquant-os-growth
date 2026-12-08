@@ -1082,6 +1082,42 @@ async def upload(request: Request, user=Depends(require_editor)):
     return RedirectResponse(f"/admin/media?msg={message}", status_code=303)
 
 
+def sweep_unplanned(limit: int = 20) -> int:
+    """Plan the renditions a waiting post needs when nobody asked for them, and keep re-checking
+    the post until they are built.
+
+    A post with media starts with every target in `processing`, and `publishing.attach_variants`
+    moves a target on only once a primary rendition for its platform exists. Uploads plan theirs
+    (`media_plan`), but posts filed by autopilot (carousels, videos), the video page and the
+    creative tools did not, so their targets waited forever. This finds those targets and plans
+    for them; a platform that cannot take the media gets a `skipped` decision, which
+    `attach_variants` turns into an explanation rather than another wait. Idempotent: a target
+    with any primary decision is not picked again.
+    """
+    rows = q("""SELECT t.item_id, i.org_id, i.asset_id,
+                       array_agg(DISTINCT t.platform) AS platforms
+                  FROM social_platform_targets t
+                  JOIN social_content_items i ON i.id = t.item_id
+                  JOIN media_assets a ON a.id = i.asset_id
+                 WHERE t.status = 'processing' AND a.probe IS NOT NULL
+                   AND t.updated_at > now() - interval '14 days'
+                   AND NOT EXISTS (SELECT 1 FROM media_variants v
+                                    WHERE v.asset_id = i.asset_id AND v.platform = t.platform
+                                      AND v.purpose = 'primary')
+              GROUP BY t.item_id, i.org_id, i.asset_id
+                 LIMIT %s""", (limit,))
+    for row in rows:
+        try:
+            plan_variants(row["asset_id"], row["org_id"], list(row["platforms"]))
+        except Exception:  # noqa: BLE001 - one bad asset must not stop the others
+            log.exception("could not plan renditions for item %s", row["item_id"])
+            continue
+        jobs.enqueue("publish_attach_variants", {"item_id": row["item_id"]},
+                     org_id=row["org_id"], run_after_seconds=15,
+                     idempotency_key=f"attach:{row['item_id']}:planned", max_attempts=12)
+    return len(rows)
+
+
 @jobs.handler("media_plan")
 def plan_job(job: dict) -> dict:
     """Plan destinations once the probe has landed.
