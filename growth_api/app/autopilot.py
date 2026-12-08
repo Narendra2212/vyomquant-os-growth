@@ -182,7 +182,14 @@ def _usable_destinations(plan: dict) -> tuple[list[dict], list[str]]:
         if dest is None:
             skipped.append(f"destination #{dest_id} no longer exists")
             continue
-        ok, why = accepts(dest["platform"], plan.get("format") or "text")
+        fmt = plan.get("format") or "text"
+        if dest.get("connection_mode") == "manual":
+            # Posted by hand: the platform's API limits do not apply, the format list does.
+            from . import manualpost
+            ok = dest["platform"] in manualpost.FORMAT_PLATFORMS.get(fmt, ())
+            why = f"{fmt} is not made for {dest['platform']}"
+        else:
+            ok, why = accepts(dest["platform"], fmt)
         if not ok:
             skipped.append(f"{dest['destination_name']}: {why}")
         elif dest["status"] not in social.PUBLISHABLE_STATUS:
@@ -348,15 +355,19 @@ def _auto_release(plan: dict, user: dict, item: dict, detail: str) -> tuple[str,
     if not result["approved"]:
         why = "; ".join(f"{r['platform']}: {r['reason']}" for r in result["refused"])
         return "drafted", f"{detail} Not auto-approved: {why or 'no destination was approvable'}"
+    from . import manualpost
+    by_hand = manualpost.manual_target_ids(item["id"])
     manual = [t for t in publishing.targets_of(item["id"])
-              if t["platform"] in MANUAL_PLATFORMS and t["status"] == "approved"]
+              if (t["platform"] in MANUAL_PLATFORMS or t["id"] in by_hand)
+              and t["status"] == "approved"]
     if manual:
         _tell_reviewers(plan, item, f"manual post ready ({', '.join(t['platform'] for t in manual)})")
     if result["auto_published"]:
         return "approved", (f"{detail} Approved; organisation auto-publish queued "
                             f"{len(result['auto_published'])} destination(s).")
     automatic = [t["id"] for t in publishing.targets_of(item["id"])
-                 if t["status"] == "approved" and t["platform"] not in MANUAL_PLATFORMS]
+                 if t["status"] == "approved" and t["platform"] not in MANUAL_PLATFORMS
+                 and t["id"] not in by_hand]
     if not automatic:
         return "approved", f"{detail} Approved; every destination is posted by hand."
     when = next_slot(plan["post_hour_utc"])

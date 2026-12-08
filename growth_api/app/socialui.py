@@ -1804,6 +1804,9 @@ def export_page(target_id: int, user=Depends(require_viewer)):
         raise HTTPException(404, "That destination does not belong to this organisation.")
 
     dest = social.destination_of(target)
+    from . import manualpost
+    if manualpost.is_manual(dest):
+        return _hand_post_page(target, dest, org_id, user)
     pack_fn = MANUAL_PACKS.get(target["platform"])
 
     if pack_fn is None:
@@ -1864,6 +1867,43 @@ nothing here changes it, and nothing is sent automatically.</p>
 complete. This page does not mark anything published, because only the platform's own
 confirmation does that.</p>
 <p><a href="/admin/pipeline">&larr; Content pipeline</a></p>""",
+                      "social", notify.unread_count(user["id"]))
+
+
+def _hand_post_page(target: dict, dest: dict, org_id: int, user: dict) -> HTMLResponse:
+    """The pack for a platform posted by hand because it is not connected: the approved text,
+    every media file in order with a download link, and the platform's posting page."""
+    from . import manualpost
+    pack = manualpost.pack(target, dest)
+    files = "".join(
+        f'<li>{esc(f["kind"])}: <a href="/admin/media/{int(f["id"])}/download">'
+        f'{esc(f["filename"] or ("file " + str(i)))}</a></li>'
+        for i, f in enumerate(pack["files"], 1))
+    files_html = (f'<div style="margin-top:10px"><b>Media to attach, in this order</b><ol>'
+                  f'{files}</ol></div>' if files else '<div class=muted>No media.</div>')
+    submit = (f'<a class=btn href="{esc(pack["submit_url"])}" rel=noreferrer target=_blank>'
+              f'Open {esc(pack["label"])}</a>' if pack["submit_url"] else "")
+    approved = target["status"] in ("approved", "scheduled", "failed", "published")
+    state = ("" if approved else
+             '<div class=warnbox>This is not approved yet. Approve it in Review before posting.'
+             '</div>')
+    return admin_page("Post by hand", f"""
+<h1>Post on {esc(pack["label"])} by hand</h1>
+<p class=muted>{esc(pack["label"])} is not connected, so this approved content is posted by a
+person. Connect the platform in Setup to post automatically next time.</p>{state}
+<div class=card>
+  <div class=row style="justify-content:space-between"><b>{esc(pack["label"])}</b>
+  <div class=row>{submit}</div></div>
+  <label style="margin-top:10px">Title</label>
+  <textarea rows=2 readonly onclick="this.select()">{esc(pack["title"])}</textarea>
+  <label style="margin-top:10px">Text / caption</label>
+  <textarea rows=14 readonly onclick="this.select()">{esc(pack["body"])}</textarea>
+  {files_html}
+</div>
+{_tracked_link_card(target, org_id)}
+<p class=muted>After posting, record the post URL on
+<a href="/admin/publishing/{target["item_id"]}">the publishing item</a>.</p>
+<p><a href="/admin/social/manual-queue">&larr; Manual posting queue</a></p>""",
                       "social", notify.unread_count(user["id"]))
 
 
@@ -2033,7 +2073,8 @@ def manual_queue(user=Depends(require_viewer)):
                        d.destination_name
                   FROM social_platform_targets t
                   LEFT JOIN social_destinations d ON d.id = t.destination_id
-                 WHERE t.org_id = %s AND t.platform = ANY(%s)
+                 WHERE t.org_id = %s
+                   AND (t.platform = ANY(%s) OR d.connection_mode = 'manual')
                    AND t.status IN ('approved', 'scheduled', 'failed')
                  ORDER BY t.updated_at DESC LIMIT 100""", (org_id, manual_platforms))
     body = "".join(
@@ -2048,7 +2089,8 @@ def manual_queue(user=Depends(require_viewer)):
 <p class=muted>Everything approved that a person has to post, in one queue. Social posts for
 platforms with no automated route
 ({esc(', '.join(media_label(p) for p in manual_platforms) or 'none right now')}) come with a
-copy-and-paste pack; open it, post, then record the post URL on the item.</p>
+copy-and-paste pack, and so does every platform that is not connected yet (its content is
+made all the same); open it, post, then record the post URL on the item.</p>
 <h2>Social posts <span class=muted>({len(rows)})</span></h2>
 <table><tr><th>Platform</th><th>Destination</th><th>Title</th><th>Updated</th><th></th></tr>
 {body or '<tr><td colspan=5 class=muted>Nothing waiting.</td></tr>'}</table>

@@ -21,7 +21,8 @@ from urllib.parse import quote_plus
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 
-from . import autopilot, crypto, llm, media, notify, publishing, settings, social, socialui
+from . import (autopilot, crypto, llm, manualpost, media, notify, publishing, settings, social,
+               socialui)
 from .auth import ROLE_RANK, audit
 from .common import require_admin, require_viewer
 from .db import one, q
@@ -101,8 +102,11 @@ def _readiness(key: str) -> social.Readiness:
 
 
 def platform_states(org_id: int) -> list[dict]:
-    """One row per platform: configured?, destinations, ready-to-post destinations."""
-    dests = social.list_destinations(org_id)
+    """One row per platform: configured?, destinations, ready-to-post destinations.
+
+    Post-by-hand destinations (manualpost) are left out: they exist so content is made for an
+    unconnected platform, and counting them would show that platform as connected."""
+    dests = [d for d in social.list_destinations(org_id) if d["connection_mode"] != "manual"]
     out = []
     for section in settings.SECTIONS:
         if section.group != "platform":
@@ -570,7 +574,7 @@ def pipeline_create(user=Depends(require_viewer), msg: str = "", error: str = ""
     fmt = fmt if fmt in autopilot.FORMAT_KIND else "text"
     engine = settings.video_engine()
     dests = [d for d in social.list_destinations(org_id)
-             if d["status"] in social.PUBLISHABLE_STATUS]
+             if d["status"] in social.PUBLISHABLE_STATUS and d["connection_mode"] != "manual"]
 
     tabs = " ".join(
         f'<a class="btn {"" if k == fmt else "ghost"}" href="/admin/pipeline/create?fmt={k}">'
@@ -590,7 +594,26 @@ def pipeline_create(user=Depends(require_viewer), msg: str = "", error: str = ""
                                    '<a href="/admin/pipeline/setup#platforms">Connect one</a> to '
                                    'post automatically.</div>')
     copy_html = ""
-    if fmt == "text":
+    if fmt in manualpost.FORMAT_PLATFORMS:
+        extra = manualpost.unconnected(org_id, fmt)
+        if extra:
+            what = "slides and caption" if fmt == "carousel" else "the video and its caption"
+            copy_html = (
+                '<div style="margin-top:10px"><label>Also make it for platforms not connected '
+                f'yet</label><div class=muted style="font-size:12px">The same {what}, with a '
+                'caption written for each platform, goes to Review; once approved it waits in '
+                '<a href="/admin/social/manual-queue">Manual posting</a> with the files to '
+                'download and post by hand.</div>'
+                + "".join(f'<label class=chk><input type=checkbox name=hand_platforms '
+                          f'value="{k}" checked> {esc(manualpost.label(k))}</label> '
+                          for k in extra)
+                + (f'<div class=muted style="font-size:12px">Not offered: '
+                   f'{esc(", ".join(manualpost.label(p) for p in manualpost.not_offered(fmt)))}'
+                   f' (their posting API takes no {"images" if fmt == "carousel" else "video"}'
+                   f'). Their caption comes from Text posts; the files are in the '
+                   f'<a href="/admin/media">media library</a>.</div>'
+                   if manualpost.not_offered(fmt) else "") + '</div>')
+    elif fmt == "text":
         connected = {d["platform"] for d in dests}
         extra = [k for k in DRAFT_ONLY_CHANNELS if k not in connected]
         if extra:
@@ -667,6 +690,9 @@ async def pipeline_create_run(request: Request, user=Depends(require_admin)):
     angle = str(form.get("angle") or "educational")
     angle = angle if angle in llm.ANGLES else "educational"
     batch_note = ""
+    if fmt in manualpost.FORMAT_PLATFORMS:
+        hand = [str(v) for v in form.getlist("hand_platforms")]
+        ids += [i for i in manualpost.destinations_for(org_id, hand, fmt, user) if i not in ids]
     if drafts_for:
         batch_id = start_copy_drafts(topic, angle, drafts_for)
         batch_note = (f" Drafts for {len(drafts_for)} unconnected platform(s) are being written: "

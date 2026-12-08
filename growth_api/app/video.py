@@ -212,18 +212,41 @@ class Project:
                    artefacts=row["artefacts"] or {})
 
 
-def create_project(*, org_id: int, topic: str, pillar: str, created_by: int) -> dict:
+#: A pasted script shorter than this is a note, not a video.
+MIN_PASTED_WORDS = 60
+MAX_PASTED_CHARS = 60_000
+
+
+def create_project(*, org_id: int, topic: str, pillar: str, created_by: int,
+                   script: str = "", direction: str = "") -> dict:
     """Start a project and queue its first stage.
 
     `topic` may be empty, which is the notebook's AUTO mode: the research stage picks within the
     pillar. An unknown pillar falls back to 'educational' rather than erroring, because the
     pillar only shapes a prompt and a typo should not lose the request.
+
+    `script`, when given, is the operator's own full script: it is narrated word for word, and
+    the research and script stages only structure it (sections, B-roll cues, the Short) instead
+    of writing one. `direction` is a free-text instruction (tone, visuals, audience) that shapes
+    that structuring and the upload copy. Both still pass the compliance stage.
     """
-    row = one("""INSERT INTO video_projects (org_id, topic, pillar, created_by, stage, status)
-                 VALUES (%s, %s, %s, %s, 'research', 'queued') RETURNING *""",
+    script = (script or "").strip()[:MAX_PASTED_CHARS]
+    if script and len(script.split()) < MIN_PASTED_WORDS:
+        raise ValueError(f"The pasted script has {len(script.split())} words; a video needs at "
+                         f"least {MIN_PASTED_WORDS}. Paste the full script, or leave it empty "
+                         f"to have one written.")
+    artefacts = {}
+    if script:
+        artefacts["user_script"] = script
+    if (direction or "").strip():
+        artefacts["direction"] = direction.strip()[:2000]
+    row = one("""INSERT INTO video_projects (org_id, topic, pillar, created_by, stage, status,
+                                             artefacts)
+                 VALUES (%s, %s, %s, %s, 'research', 'queued', %s::jsonb) RETURNING *""",
               (org_id, topic.strip()[:500], pillar if pillar in PILLARS else "educational",
-               created_by))
-    _event(row["id"], row["org_id"], "research", "started", "Project created.")
+               created_by, json.dumps(artefacts)))
+    _event(row["id"], row["org_id"], "research", "started",
+           "Project created from a pasted script." if script else "Project created.")
     _queue(row["id"], "research", org_id=row["org_id"], delay=0)
     return row
 
@@ -336,6 +359,8 @@ def _research(project: Project) -> tuple[dict, dict]:
     """
     from . import llm
 
+    if project.artefacts.get("user_script"):
+        return _research_from_script(project)
     pillar = project.pillar if project.pillar in PILLARS else "educational"
     ask = (f'Research this specific topic: "{project.topic}"' if project.topic
            else f"Choose the single best video topic for this pillar: {PILLARS[pillar]}")
@@ -392,6 +417,8 @@ def _script(project: Project) -> tuple[dict, dict]:
     """
     from . import llm
 
+    if project.artefacts.get("user_script"):
+        return _script_from_paste(project)
     research = project.artefacts.get("research") or {}
     if not research:
         raise StageBlocked("The research artefact is missing, so the script stage has no input. "
@@ -446,6 +473,73 @@ JSON keys:
             f"narrow for a 10-minute video.")
     words = len(narration.split())
     return {"script": data, "estimated_minutes": round(words / WORDS_PER_MINUTE, 1)}, {}
+
+
+# ---------------- pasted script ----------------
+
+def _first_line_title(script: str) -> str:
+    line = next((ln.strip(" #*\t") for ln in script.splitlines() if ln.strip()), "")
+    return line[:120]
+
+
+def _research_from_script(project: Project) -> tuple[dict, dict]:
+    """No research for a pasted script: the script is the source. The artefact records the
+    title and the operator's direction so later stages (SEO, B-roll) have the same inputs."""
+    script = project.artefacts["user_script"]
+    title = project.topic or _first_line_title(script)
+    return {"research": {"topic": title, "title": title, "source": "pasted script",
+                         "direction": project.artefacts.get("direction") or "",
+                         "facts": [], "beats": [], "audience": "",
+                         "knowledge_gap": ""}}, {}
+
+
+def _script_from_paste(project: Project) -> tuple[dict, dict]:
+    """Narrate the pasted script word for word; ask the model only to cut it into sections
+    with B-roll cues and to pick the Short's 45-55 seconds from it.
+
+    The narration is never taken from the model. If the structuring call fails or returns
+    sections that do not cover the script, the script is narrated as one section rather than
+    rewritten: the operator's words are the contract."""
+    from . import llm
+
+    script = project.artefacts["user_script"].strip()
+    direction = project.artefacts.get("direction") or ""
+    title = (project.artefacts.get("research") or {}).get("title") or project.topic
+    sections: list[dict] = []
+    short_hook = ""
+    usage: dict = {}
+    try:
+        data = llm.complete_json(f"""This is the operator's finished script for a VyomQuant
+video. Do NOT rewrite, shorten or add to it.
+
+TITLE: {title}
+OPERATOR'S DIRECTION (tone, visuals, audience): {direction or "none"}
+
+SCRIPT:
+{script[:40000]}
+
+Split it into 5-12 consecutive sections that together contain the whole script verbatim.
+JSON keys:
+  sections   list of {{"label": short section name, "narration": the exact text of that part,
+             "broll": "2-4 word visual for stock footage", "overlay": "on-screen text or empty"}}
+  short_hook a 45-55 second excerpt for the vertical Short, copied from the script (you may join
+             two adjacent sentences), ending on "the full breakdown is on the channel"
+""", max_tokens=8000, channel="youtube", knowledge=f"{title} {direction}")
+        sections = [x for x in (data.get("sections") or []) if isinstance(x, dict)
+                    and str(x.get("narration") or "").strip()]
+        short_hook = str(data.get("short_hook") or "").strip()
+    except Exception as exc:  # noqa: BLE001 - structuring is a convenience, not a dependency
+        log.warning("structuring pasted script for project %s failed: %s", project.id, exc)
+    covered = sum(len(str(x["narration"]).split()) for x in sections)
+    if not sections or covered < 0.8 * len(script.split()):
+        sections = [{"label": "script", "narration": script, "broll": title[:40] or "trading",
+                     "overlay": ""}]
+    if not short_hook:
+        short_hook = " ".join(script.split()[:130])
+    words = len(script.split())
+    return {"script": {"narration": script, "sections": sections, "short_hook": short_hook,
+                       "source": "pasted"},
+            "estimated_minutes": round(words / WORDS_PER_MINUTE, 1)}, usage
 
 
 # ---------------- stage 3: compliance ----------------
@@ -1596,7 +1690,8 @@ def _seo(project: Project) -> tuple[dict, dict]:
 
 TITLE WORKED ON SO FAR: {project.title or research.get('topic')}
 AUDIENCE: {research.get('audience')}
-WHAT IT TEACHES: {research.get('knowledge_gap')}
+WHAT IT TEACHES: {research.get('knowledge_gap') or (script.get('narration') or '')[:1500]}
+OPERATOR'S DIRECTION: {project.artefacts.get('direction') or 'none'}
 BEAT LABELS IN ORDER: {json.dumps([s.get('label') for s in sections])}
 RUNTIME: {int(duration // 60)} minutes {int(duration % 60)} seconds
 

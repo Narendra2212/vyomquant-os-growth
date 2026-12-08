@@ -553,6 +553,12 @@ def video_overview(user=Depends(require_viewer), msg: str = "", error: str = "")
     <label>Topic <input name=topic maxlength=500
       placeholder="leave empty to let the research stage choose"></label>
     <label>Pillar <select name=pillar>{_pillar_options("educational")}</select></label>
+    <label>Full script (optional): paste your own and it is narrated word for word
+      <textarea name=script rows=10 maxlength=60000 style="width:100%"
+        placeholder="Leave empty to have the research and script stages write one. Paste the complete narration here to use yours instead (at least 60 words)."></textarea></label>
+    <label>Direction for the AI (optional): tone, visuals, audience
+      <textarea name=direction rows=3 maxlength=2000 style="width:100%"
+        placeholder="e.g. calm explainer for Indian beginners; dark trading-desk visuals; keep the Short on the fees example"></textarea></label>
     <button type=submit>Start project</button>
   </form>
 </div>
@@ -587,14 +593,19 @@ async def video_new_route(request: Request):
     form = await request.form()
     topic = str(form.get("topic") or "").strip()
     pillar = str(form.get("pillar") or "educational").strip()
+    script = str(form.get("script") or "")
     try:
         project = video.create_project(org_id=org_id, topic=topic, pillar=pillar,
-                                       created_by=current_user()["id"])
+                                       created_by=current_user()["id"], script=script,
+                                       direction=str(form.get("direction") or ""))
+    except ValueError as exc:
+        return _back("/admin/video", error=str(exc))
     except Exception as exc:                                     # pragma: no cover - defensive
         log.exception("video project creation failed")
         return _back("/admin/video", error=f"Could not start the project: {exc}")
     audit("video.project.create", str(project["id"]),
-          f"pillar={project['pillar']} topic={topic[:120] or '(auto)'}")
+          f"pillar={project['pillar']} topic={topic[:120] or '(auto)'}"
+          + (" script=pasted" if script.strip() else ""))
     return RedirectResponse(f"/admin/video/{project['id']}", status_code=303)
 
 
