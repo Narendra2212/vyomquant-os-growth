@@ -438,7 +438,10 @@ def _postiz_panel(user) -> str:
               '<button>Import channels from Postiz</button> <span class=muted>Each channel '
               'becomes a verified destination, ready for plans and the composer.</span></form>'
               if _is_admin(user) else "")
-    return f'<h4>Channels in Postiz</h4>{table}{button}'
+    return (f'<h4>Channels in Postiz</h4>{table}{button}'
+            '<p><a class=btn href="/admin/postiz">Channels and communities →</a> '
+            '<span class=muted>Pick the subreddits, Discord and Slack channels, groups and '
+            'forums to post in.</span></p>')
 
 
 @router.post("/admin/pipeline/postiz/import")

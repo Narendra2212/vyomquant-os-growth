@@ -125,6 +125,9 @@ SECTIONS: tuple[Section, ...] = (
                "Leave empty for Postiz Cloud. For a self-hosted Postiz, its backend URL.",
                placeholder="https://api.postiz.com"),
          _flag("POSTIZ_ENABLED", "Use the Postiz relay (on by default once a key is saved)"),
+         _flag("POSTIZ_ROUTE_ALL", "Send every approved post through Postiz (when Postiz has a "
+                                   "channel for the platform), even where this app has the "
+                                   "platform's own keys"),
          Field("POSTIZ_REDDIT_SUBREDDIT", "Default subreddit for Reddit posts", "text",
                "Used when a Reddit post names none. Without one, Reddit posts are held.",
                placeholder="algotrading"),

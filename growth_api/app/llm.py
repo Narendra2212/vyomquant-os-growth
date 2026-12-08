@@ -328,6 +328,21 @@ PLATFORM_SPECS = {
     "hashnode": "a technical article in markdown (700-1000 words)",
     "tradingview": "a TradingView idea/educational post (title + 300-word body) explaining a concept on a chart",
     "blog": "an outline plus a 600-900 word article in markdown",
+    "gmb": "one Google Business Profile update under 1400 characters: plain, local-business tone, one clear call to action, no hashtags",
+    "wordpress": "a blog article in markdown (700-1000 words) with a clear title and subheadings",
+    "lemmy": "a value-first community post (title + body under 1500 characters) for a Lemmy finance or programming community; no hard selling",
+    "farcaster": "one cast under 320 characters, crypto-native and conversational",
+    "nostr": "one note under 500 characters, plain text, crypto-native",
+    "vk": "one VK post under 1000 characters with a clear takeaway",
+    "slack": "one Slack message under 800 characters for a trading community workspace: friendly, skimmable, one link at most",
+    "tumblr": "one Tumblr text post under 800 characters with 3-5 tags",
+    "mewe": "one MeWe group post under 800 characters, community tone",
+    "skool": "a Skool community post (title + body under 1200 characters) that teaches one thing and ends with a question",
+    "whop": "a Whop community forum post (title + body under 1200 characters) for traders",
+    "kick": "one chat announcement under 300 characters",
+    "twitch": "one chat announcement under 300 characters",
+    "dribbble": "one Dribbble shot description under 600 characters about the product's design",
+    "moltbook": "one post under 600 characters",
 }
 
 

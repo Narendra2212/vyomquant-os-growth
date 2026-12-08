@@ -107,7 +107,7 @@ def test_create_page_lists_unconnected_platforms_for_media_formats(owner, fmt):
     page = client_for(owner).get(f"/admin/pipeline/create?fmt={fmt}").text
     for p in ("instagram", "tiktok", "x", "threads", "pinterest"):
         assert f'name=hand_platforms value="{p}"' in page, p
-    assert 'name=hand_platforms value="linkedin"' not in page  # its API takes no media
+    assert 'name=hand_platforms value="linkedin"' in page  # media through Postiz
     assert "Not offered: " in page
     assert 'name=hand_platforms value="telegram"' not in page
     # The hand-post destination is not shown as a connected one.
@@ -154,7 +154,7 @@ def test_carousel_is_filed_for_connected_and_hand_platforms_and_only_connected_i
     tg = make_destination(owner, platform="telegram", external="@vq", name="VQ")
     hand = manualpost.destinations_for(1, ["instagram", "tiktok", "x", "linkedin"], "carousel",
                                        owner)
-    assert len(hand) == 3  # LinkedIn's API takes no images, so it is not offered
+    assert len(hand) == 4  # LinkedIn takes images through Postiz
     p = plan_row(owner, "carousel", [tg["id"], *hand], auto=True)
     out = autopilot.run_plan(p["id"])
     assert out["status"] == "rendering"
@@ -162,7 +162,7 @@ def test_carousel_is_filed_for_connected_and_hand_platforms_and_only_connected_i
                                             "attempts": 1})
     item_id = res["item_id"]
     targets = {t["platform"]: t for t in publishing.targets_of(item_id)}
-    assert set(targets) == {"telegram", "instagram", "tiktok", "x"}
+    assert set(targets) == {"telegram", "instagram", "tiktok", "x", "linkedin"}
     assert [a["id"] for a in social.assets_of(item_id)] == [s["id"] for s in slides]
 
     # While waiting, Review shows the slides themselves, not only the caption.
