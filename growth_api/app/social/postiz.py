@@ -71,6 +71,35 @@ IDENTIFIERS: dict[str, tuple[str, ...]] = {
     "discord": ("discord",),
     "devto": ("devto",),
 }
+# Variants of platforms above that Postiz offers as separate channel types.
+IDENTIFIERS["tiktok"] = ("tiktok", "tiktok-business")
+IDENTIFIERS["mastodon"] = ("mastodon", "mastodon-custom")
+
+#: Platforms this application reaches only through Postiz: no native API here. Key -> (Postiz
+#: identifiers, label). Listmonk is left out on purpose: newsletters go through Growth OS's own
+#: listmonk, and sending them twice would be worse than not at all.
+POSTIZ_ONLY: dict[str, tuple[tuple[str, ...], str]] = {
+    "gmb": (("gmb",), "Google Business Profile"),
+    "medium": (("medium",), "Medium"),
+    "hashnode": (("hashnode",), "Hashnode"),
+    "wordpress": (("wordpress",), "WordPress"),
+    "lemmy": (("lemmy",), "Lemmy"),
+    "farcaster": (("wrapcast",), "Farcaster"),
+    "nostr": (("nostr",), "Nostr"),
+    "vk": (("vk",), "VK"),
+    "slack": (("slack",), "Slack"),
+    "tumblr": (("tumblr",), "Tumblr"),
+    "mewe": (("mewe",), "MeWe"),
+    "skool": (("skool",), "Skool"),
+    "whop": (("whop",), "Whop"),
+    "kick": (("kick",), "Kick"),
+    "twitch": (("twitch",), "Twitch"),
+    "dribbble": (("dribbble",), "Dribbble"),
+    "moltbook": (("moltbook",), "Moltbook"),
+}
+for _key, (_idents, _label) in POSTIZ_ONLY.items():
+    IDENTIFIERS[_key] = _idents
+
 PLATFORM_OF: dict[str, str] = {ident: key for key, idents in IDENTIFIERS.items()
                                for ident in idents}
 
@@ -93,6 +122,13 @@ def api_url() -> str:
 def enabled() -> bool:
     """Configured and not switched off. On by default once a key is saved."""
     return bool(api_key()) and connectors._flag("POSTIZ_ENABLED", True)
+
+
+def route_all() -> bool:
+    """Publish every approved post through Postiz whenever Postiz has a channel for its
+    platform, even where this application has the platform's own keys. Off by default, so an
+    installation that never asked for it keeps its native routes."""
+    return enabled() and connectors._flag("POSTIZ_ROUTE_ALL", False)
 
 
 def confirm_seconds() -> int:
@@ -294,11 +330,13 @@ def _settings(target: dict, dest: dict | None, title: str) -> dict:
                     "comment": True, "content_posting_method": "DIRECT_POST"}
     elif platform == "instagram":
         settings = {"post_type": "post"}
-    elif platform == "reddit":
+    elif platform == "reddit" and not meta.get("postiz_settings"):
         sub = (opts.get("subreddit") or meta.get("subreddit")
-               or connectors._env("POSTIZ_REDDIT_SUBREDDIT")).removeprefix("r/").strip("/")
+               or connectors._env("POSTIZ_REDDIT_SUBREDDIT"))
+        sub = str(sub or "").strip().strip("/").removeprefix("r/").removeprefix("/r/").strip("/")
         if sub:
-            settings = {"subreddit": [{"value": {"subreddit": sub, "title": title[:300],
+            # Postiz validates the subreddit as "/r/<name>".
+            settings = {"subreddit": [{"value": {"subreddit": f"/r/{sub}", "title": title[:300],
                                                  "type": "self", "url": "",
                                                  "is_flair_required": False}}]}
     elif platform == "pinterest":
@@ -307,8 +345,21 @@ def _settings(target: dict, dest: dict | None, title: str) -> dict:
     elif platform == "devto":
         settings = {"title": title[:250]}
     settings.update(_override(platform))
+    # A community destination (a subreddit, a Discord channel, a Skool group...) carries the
+    # settings that point the post there; "{title}" is filled with this post's title.
+    settings.update(_fill_title(meta.get("postiz_settings") or {}, title))
     settings.update(opts.get("postiz_settings") or {})
     return settings
+
+
+def _fill_title(value, title: str):
+    if isinstance(value, dict):
+        return {k: _fill_title(v, title) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_fill_title(v, title) for v in value]
+    if value == "{title}":
+        return title[:300]
+    return value
 
 
 def _pending(target: dict) -> dict | None:
@@ -447,7 +498,8 @@ def route(native: Provider) -> Provider:
 
     def _publish(target: dict, dest: dict | None = None) -> dict:
         dest = dest if dest is not None else destination_of(target)
-        if is_postiz_destination(dest) or (dest is None and not _native_ready()):
+        if is_postiz_destination(dest) or (dest is None and not _native_ready()) or (
+                route_all() and channels_for(native.key)):
             return publish(target, dest)
         return native.publish(target, dest)
 
@@ -457,6 +509,10 @@ def route(native: Provider) -> Provider:
         return native.verify(dest) if native.verify else Verdict(dest["status"], "")
 
     def _readiness() -> Readiness:
+        if route_all():
+            relay = readiness(native.key)
+            if relay.ok:
+                return relay
         own = native.readiness() if native.readiness else Readiness(ok=True, detail="")
         if own.ok:
             return own
@@ -479,3 +535,140 @@ def route(native: Provider) -> Provider:
 
 # The confirmation sweep for asynchronous publishes (this relay and TikTok) lives in
 # `social/sweeps.py` as `sweep_unconfirmed`.
+
+
+def postiz_only_providers() -> list[Provider]:
+    """A provider for each platform this application reaches only through Postiz."""
+    return [Provider(key=key, label=label, publish=publish, verify=verify,
+                     readiness=(lambda k=key: readiness(k)), modes=("postiz",))
+            for key, (_idents, label) in POSTIZ_ONLY.items()]
+
+
+# ---------------------------------------------------------------------------------------------
+# communities: one destination per subreddit, channel, group or forum, inside a Postiz channel
+# ---------------------------------------------------------------------------------------------
+
+#: Postiz identifier -> how its communities are found and how a post is pointed at one.
+#: `list` is the Postiz tool that lists them (`search` when it takes a search word); `second` is
+#: a follow-up list that needs the first choice (Skool labels inside a group, Whop forums inside
+#: a company); `manual` means the person types it (an X Community URL). `settings` builds the
+#: post settings from the chosen ids and names; "{title}" is the post title at publish time.
+COMMUNITIES: dict[str, dict] = {
+    "reddit": {"label": "Subreddit", "search": "subreddits", "type": "subreddit",
+               "settings": lambda c: {"subreddit": [{"value": {
+                   "subreddit": "/r/" + c["name"].strip().strip("/").removeprefix("r/")
+                   .removeprefix("/r/").strip("/"),
+                   "title": "{title}", "type": "self", "url": "",
+                   "is_flair_required": False}}]}},
+    "lemmy": {"label": "Community", "search": "subreddits", "type": "group",
+              "settings": lambda c: {"subreddit": [{"value": {
+                  "subreddit": c["name"], "id": c["id"], "title": "{title}", "url": ""}}]}},
+    "wrapcast": {"label": "Channel", "search": "subreddits", "type": "channel",
+                 "settings": lambda c: {"subreddit": [{"value": {"id": c["id"]}}]}},
+    "discord": {"label": "Channel", "list": "channels", "type": "channel",
+                "settings": lambda c: {"channel": c["id"]}},
+    "slack": {"label": "Channel", "list": "channels", "type": "channel",
+              "settings": lambda c: {"channel": c["id"]}},
+    "mewe": {"label": "Group", "list": "groups", "type": "group",
+             "settings": lambda c: {"postType": "group", "group": c["id"]}},
+    "skool": {"label": "Group", "list": "groups", "type": "group",
+              "second": ("label", "Label"),
+              "settings": lambda c: {"group": c["id"], "label": c.get("second_id") or "none",
+                                     "title": "{title}"}},
+    "whop": {"label": "Company", "list": "companies", "type": "group",
+             "second": ("experiences", "Forum"),
+             "settings": lambda c: {"company": c["id"], "experience": c.get("second_id") or "",
+                                    "title": "{title}"}},
+    "pinterest": {"label": "Board", "list": "boards", "type": "channel",
+                  "settings": lambda c: {"board": c["id"], "title": "{title}"}},
+    "x": {"label": "Community URL", "manual": True, "type": "group",
+          "pattern": r"^https://x\.com/i/communities/\d+$",
+          "settings": lambda c: {"community": c["id"], "who_can_reply_post": "everyone"}},
+}
+
+
+def trigger(channel_id: str, method: str, data: dict | None = None) -> list[dict]:
+    """Run one of a channel's Postiz tools (list subreddits, channels, groups...). Returns
+    `[{"id", "name"}]`, whatever shape the tool used."""
+    body = _call(f"/public/v1/integration-trigger/{channel_id}", method="POST",
+                 json_body={"methodName": method, "data": data or {}}, timeout=30).body
+    rows = body.get("output", body.get("data", body)) if isinstance(body, dict) else body
+    out = []
+    for row in rows if isinstance(rows, list) else []:
+        if not isinstance(row, dict):
+            continue
+        ident = row.get("id") or row.get("value") or row.get("url")
+        name = row.get("name") or row.get("title") or row.get("label") or row.get("url")
+        if ident:
+            out.append({"id": str(ident), "name": str(name or ident)})
+    return out
+
+
+def community_options(channel_id: str, identifier: str, word: str = "",
+                      parent: str = "") -> list[dict]:
+    """The communities a channel can post to (or, with `parent`, the second-level choices)."""
+    spec = COMMUNITIES.get(identifier)
+    if spec is None or spec.get("manual"):
+        return []
+    if parent:
+        method = (spec.get("second") or ("", ""))[0]
+        return trigger(channel_id, method, {"id": parent}) if method else []
+    if spec.get("search"):
+        return trigger(channel_id, spec["search"], {"word": word}) if word.strip() else []
+    return trigger(channel_id, spec["list"])
+
+
+def add_community(org_id: int, user: dict, channel_id: str, *, community_id: str,
+                  community_name: str, second_id: str = "", second_name: str = "",
+                  promotional_allowed: bool = False) -> dict:
+    """Create a destination that posts through one Postiz channel into one community.
+
+    Joining or listing a community is not permission to promote in it, so the destination keeps
+    the community gate every other community destination has: `promotional_allowed` records the
+    person's statement that the community's rules allow these posts, and without it promotional
+    content is held there."""
+    import re
+
+    from . import confirm_posting, create_destination, set_community_rules, verify_destination
+
+    row = {str(r.get("id")): r for r in integrations(refresh=True)}.get(str(channel_id))
+    if row is None:
+        raise ValueError("That channel is not connected in Postiz. Import channels first.")
+    identifier = str(row.get("identifier") or "")
+    spec = COMMUNITIES.get(identifier)
+    platform = PLATFORM_OF.get(identifier)
+    if spec is None or platform is None:
+        raise ValueError(f"{identifier} channels have no communities to choose from.")
+    community_id = (community_id or "").strip()
+    community_name = (community_name or community_id).strip()
+    if not community_id:
+        raise ValueError(f"Choose a {spec['label'].lower()}.")
+    if spec.get("pattern") and not re.match(spec["pattern"], community_id):
+        raise ValueError("An X Community link looks like https://x.com/i/communities/1234567890.")
+    if spec.get("second") and not second_id:
+        raise ValueError(f"Choose a {spec['second'][1].lower()} as well.")
+    account = one("""SELECT id FROM social_accounts WHERE org_id = %s AND platform = %s
+                        AND external_id = %s""", (org_id, platform, f"postiz:{channel_id}"))
+    if account is None:
+        raise ValueError("Import this channel from Postiz first.")
+    choice = {"id": community_id, "name": community_name, "second_id": second_id}
+    label = community_name + (f" / {second_name}" if second_name else "")
+    dest = create_destination(
+        org_id=org_id, account_id=account["id"], platform=platform,
+        external_destination_id=f"postiz:{channel_id}:{community_id}:{second_id}"[:300],
+        destination_name=f"{label} via {row.get('name') or channel_id} (Postiz)"[:200],
+        destination_type=spec["type"], connection_mode="api", created_by=user["id"],
+        metadata={"via": "postiz", "postiz_id": str(channel_id), "identifier": identifier,
+                  "community": label, "postiz_settings": spec["settings"](choice)})
+    verify_destination(dest["id"], org_id)
+    confirm_posting(dest["id"], org_id, user,
+                    note=f"Chosen from the communities of Postiz channel {row.get('name')}.")
+    # A public community gets one post a day at most from here; a channel or group the
+    # organisation runs itself is not limited.
+    public = identifier in ("reddit", "lemmy", "wrapcast") or platform == "x"
+    set_community_rules(dest["id"], org_id, promotional_allowed=bool(promotional_allowed),
+                        requires_moderator_approval=False,
+                        min_hours_between_posts=24 if public else 0, rules_url="",
+                        guidelines="Added from Postiz communities.",
+                        allowed_content_types=[])
+    return one("SELECT * FROM social_destinations WHERE id = %s", (dest["id"],))

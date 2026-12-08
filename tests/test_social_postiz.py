@@ -33,7 +33,7 @@ CHANNELS = [
     {"id": "ch-tt", "identifier": "tiktok", "name": "VyomQuant TikTok", "disabled": False},
     {"id": "ch-li", "identifier": "linkedin-page", "name": "VyomQuant Page", "disabled": False},
     {"id": "ch-off", "identifier": "pinterest", "name": "Old pins", "disabled": True},
-    {"id": "ch-odd", "identifier": "nostr", "name": "Nostr", "disabled": False},
+    {"id": "ch-odd", "identifier": "listmonk", "name": "Newsletter", "disabled": False},
 ]
 
 

@@ -249,7 +249,8 @@ def test_format_eligibility():
     assert not autopilot.accepts("instagram", "text")[0]
     assert autopilot.accepts("instagram", "carousel")[0]
     assert autopilot.accepts("youtube", "video")[0]
-    assert not autopilot.accepts("linkedin", "video")[0]
+    assert autopilot.accepts("linkedin", "video")[0]          # through Postiz
+    assert not autopilot.accepts("kick", "video")[0]
     assert not autopilot.accepts("devto", "carousel")[0]
     assert autopilot.accepts("whatsapp", "text")[0] and autopilot.accepts("tradingview", "text")[0]
 
@@ -272,13 +273,13 @@ def test_carousel_plan_renders_and_files_one_item_with_ordered_slides(owner, mon
     assert [a["filename"].rsplit("-", 1)[-1] for a in item_assets] == \
         [f"{i}.png" for i in range(1, 6)]
     targets = {t["platform"]: t for t in publishing.targets_of(result["item_id"])}
-    assert set(targets) == {"instagram", "telegram"}            # LinkedIn takes no images
+    assert set(targets) == {"instagram", "telegram", "linkedin"}  # LinkedIn via Postiz
     assert targets["instagram"]["body"].startswith("Carousel caption")
     run = one("SELECT * FROM autopilot_runs WHERE id = %s", (out["run_id"],))
     assert run["status"] == "drafted"
     note = one("""SELECT note FROM social_approvals WHERE item_id = %s ORDER BY id LIMIT 1""",
                (result["item_id"],))["note"]
-    assert "LinkedIn does not take image posts" in note
+    assert "Not drafted" not in note          # every destination took the carousel
 
 
 def test_video_plan_files_long_and_short_when_render_finishes(owner):

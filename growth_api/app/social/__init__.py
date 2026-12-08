@@ -195,7 +195,9 @@ def register() -> list[str]:
     relay = bool(postiz.api_key())
     routed = tuple(postiz.route(p) if relay and p.key in postiz.IDENTIFIERS else p
                    for p in natives)
-    for provider in routed + (manual.WHATSAPP, manual.TRADINGVIEW):
+    # Platforms reachable only through Postiz (Google Business, Medium, Lemmy, Slack, Skool...).
+    extra = tuple(postiz.postiz_only_providers()) if relay else ()
+    for provider in routed + extra + (manual.WHATSAPP, manual.TRADINGVIEW):
         PROVIDERS[provider.key] = provider
         ready = provider.readiness() if provider.readiness else Readiness(ok=True, detail="")
         if ready.ok:
@@ -500,7 +502,7 @@ def destination_block(dest: dict, *, promotional: bool = True) -> str:
 #:
 #: Discord and Telegram destinations are the company's own channels. The meaningful gate there is
 #: that a named person confirmed the destination, which `destination_block` checks regardless.
-PROMOTIONAL_CLEARANCE_PLATFORMS: frozenset[str] = frozenset({"reddit"})
+PROMOTIONAL_CLEARANCE_PLATFORMS: frozenset[str] = frozenset({"reddit", "lemmy"})
 
 
 def needs_promotional_clearance(platform: str) -> bool:

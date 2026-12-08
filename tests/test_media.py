@@ -153,9 +153,13 @@ class TestPlannerBasics:
     def test_an_image_is_planned_for_the_platforms_that_take_images(self):
         plans = decisions(asset(kind="image", duration=None, width=1080, height=1080))
         planned = {p.platform for p in plans if p.status == "planned"}
-        assert planned == {"instagram", "x", "reddit", "telegram", "discord", "facebook",
-                           "threads", "bluesky", "mastodon", "whatsapp", "tradingview",
-                           "tiktok", "pinterest"}
+        native = {"instagram", "x", "reddit", "telegram", "discord", "facebook",
+                  "threads", "bluesky", "mastodon", "whatsapp", "tradingview",
+                  "tiktok", "pinterest", "linkedin"}
+        through_postiz = {k for k, spec in media.PLATFORM_SPECS.items()
+                          if "image" in spec.accepts and k not in native}
+        assert planned == native | through_postiz
+        assert {"gmb", "lemmy", "slack", "skool"} <= through_postiz
 
 
 class TestDurationCaps:

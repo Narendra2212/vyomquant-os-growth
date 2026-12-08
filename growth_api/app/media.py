@@ -156,13 +156,16 @@ PLATFORM_SPECS: dict[str, PlatformSpec] = {
                                 note="Instance upload limits vary; 16 MB is a safe floor."),),
         }),
     "linkedin": PlatformSpec(
-        key="linkedin", label="LinkedIn", accepts=(),
+        key="linkedin", label="LinkedIn", accepts=("image", "video"),
         text_limit=3000,
         native_draft=False,
-        api_note=("Posts API with a member or organisation token (60-day member tokens). Text "
-                  "posts only: image upload is not implemented, so a target carrying media is "
-                  "refused rather than published without it. Reserved characters are escaped."),
-        renditions={}),
+        api_note=("Images, carousels and video through Postiz. The direct LinkedIn route "
+                  "(member or organisation token) is text only and refuses a target carrying "
+                  "media rather than publishing it without it."),
+        renditions={
+            "image": (Rendition("primary", max_bytes=8 * 1024 * 1024, container="jpg"),),
+            "video": (Rendition("primary", max_bytes=500 * 1024 * 1024),),
+        }),
     "devto": PlatformSpec(
         key="devto", label="Dev.to", accepts=(),
         text_limit=None,
@@ -222,7 +225,7 @@ PLATFORM_SPECS: dict[str, PlatformSpec] = {
             ),
         }),
     "facebook": PlatformSpec(
-        key="facebook", label="Facebook Page", accepts=("image",),
+        key="facebook", label="Facebook Page", accepts=("image", "video"),
         text_limit=63206,  # message
         native_draft=False,
         api_note=("Pages API. A text post is one call and publishes immediately; an image is "
@@ -236,6 +239,8 @@ PLATFORM_SPECS: dict[str, PlatformSpec] = {
                 Rendition("primary", max_bytes=8 * 1024 * 1024, container="jpg",
                           note="Page photo post."),
             ),
+            # Through Postiz; the direct Pages route refuses video by name.
+            "video": (Rendition("primary", max_bytes=1024 * 1024 * 1024),),
         }),
     "threads": PlatformSpec(
         key="threads", label="Threads", accepts=("video", "image"),
@@ -373,6 +378,50 @@ PLATFORM_SPECS: dict[str, PlatformSpec] = {
             ),
         }),
 }
+
+
+def _postiz_spec(key: str, label: str, accepts: tuple[str, ...], text_limit: int | None,
+                 note: str) -> PlatformSpec:
+    """A platform reached only through the Postiz relay. Postiz uploads the original file and
+    the platform sizes it, so one generous rendition per kind is enough."""
+    renditions = {}
+    if "image" in accepts:
+        renditions["image"] = (Rendition("primary", max_bytes=10 * 1024 * 1024, container="jpg"),)
+    if "video" in accepts:
+        renditions["video"] = (Rendition("primary", max_bytes=500 * 1024 * 1024),)
+    return PlatformSpec(key=key, label=label, accepts=accepts, text_limit=text_limit,
+                        native_draft=False, api_note="Through Postiz. " + note,
+                        renditions=renditions)
+
+
+#: Platforms this application publishes to only through Postiz (see social/postiz.py).
+PLATFORM_SPECS.update({
+    "gmb": _postiz_spec("gmb", "Google Business Profile", ("image",), 1500,
+                        "A local post on the business profile; one image."),
+    "medium": _postiz_spec("medium", "Medium", (), None, "A markdown article with a title."),
+    "hashnode": _postiz_spec("hashnode", "Hashnode", (), None, "A markdown article."),
+    "wordpress": _postiz_spec("wordpress", "WordPress", ("image",), None,
+                              "A blog post on the connected WordPress site."),
+    "lemmy": _postiz_spec("lemmy", "Lemmy", ("image",), 10000,
+                          "A post in a chosen Lemmy community; somebody else's community, so "
+                          "promotion needs a recorded yes."),
+    "farcaster": _postiz_spec("farcaster", "Farcaster", ("image",), 1024,
+                              "A cast, optionally into a channel."),
+    "nostr": _postiz_spec("nostr", "Nostr", ("image",), None, "A note."),
+    "vk": _postiz_spec("vk", "VK", ("image", "video"), 15000, "A wall post."),
+    "slack": _postiz_spec("slack", "Slack", ("image",), 40000, "A message in a chosen channel."),
+    "tumblr": _postiz_spec("tumblr", "Tumblr", ("image", "video"), None, "A post."),
+    "mewe": _postiz_spec("mewe", "MeWe", ("image", "video"), 63000,
+                         "A timeline post or a post in a chosen group."),
+    "skool": _postiz_spec("skool", "Skool", ("image",), 10000,
+                          "A post in a chosen Skool group, with a title."),
+    "whop": _postiz_spec("whop", "Whop", ("image",), 10000, "A post in a chosen Whop forum."),
+    "kick": _postiz_spec("kick", "Kick", (), 500, "A chat message on the channel."),
+    "twitch": _postiz_spec("twitch", "Twitch", (), 500, "A chat message on the channel."),
+    "dribbble": _postiz_spec("dribbble", "Dribbble", ("image",), 1000,
+                             "A shot: needs an image."),
+    "moltbook": _postiz_spec("moltbook", "Moltbook", (), 2000, "A post."),
+})
 
 PLATFORMS: tuple[str, ...] = tuple(PLATFORM_SPECS)
 
