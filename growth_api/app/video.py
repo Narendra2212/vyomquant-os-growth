@@ -61,6 +61,20 @@ log = logging.getLogger(__name__)
 #: the correct answer to a rate limit. Set it to 60 if running against a rate-limited key.
 STAGE_PACING_SECONDS = int(os.getenv("VIDEO_STAGE_PACING_SECONDS", "0"))
 
+#: x264 speed for the deliverables. 'veryfast' is several times quicker than 'medium' on the
+#: worker's two cores for a barely visible difference at this bitrate, and every platform
+#: re-encodes uploads anyway. Set VIDEO_X264_PRESET=medium to trade time for file size.
+X264_PRESET = os.getenv("VIDEO_X264_PRESET", "veryfast").strip() or "veryfast"
+X264_CRF = os.getenv("VIDEO_X264_CRF", "21").strip() or "21"
+#: The silent visual track is re-encoded by the branding pass, so it is an intermediate: encoded
+#: as fast as possible at near-lossless quality, never published.
+INTERMEDIATE = ["-c:v", "libx264", "-preset", "ultrafast", "-crf", "16", "-pix_fmt", "yuv420p"]
+
+
+def _final_codec() -> list[str]:
+    return ["-c:v", "libx264", "-preset", X264_PRESET, "-crf", X264_CRF, "-pix_fmt", "yuv420p"]
+
+
 #: Target geometry. Landscape for the main cut, vertical for the short.
 LANDSCAPE = (1920, 1080)
 VERTICAL = (1080, 1920)
@@ -218,7 +232,7 @@ MAX_PASTED_CHARS = 60_000
 
 
 def create_project(*, org_id: int, topic: str, pillar: str, created_by: int,
-                   script: str = "", direction: str = "") -> dict:
+                   script: str = "", direction: str = "", approve_script: bool = False) -> dict:
     """Start a project and queue its first stage.
 
     `topic` may be empty, which is the notebook's AUTO mode: the research stage picks within the
@@ -229,6 +243,12 @@ def create_project(*, org_id: int, topic: str, pillar: str, created_by: int,
     the research and script stages only structure it (sections, B-roll cues, the Short) instead
     of writing one. `direction` is a free-text instruction (tone, visuals, audience) that shapes
     that structuring and the upload copy. Both still pass the compliance stage.
+
+    `approve_script` pauses the project after the compliance stage, with status
+    'awaiting_script', until a person approves the AI-written narration on the video page
+    (`approve_script()`). Nothing is voiced, fetched or rendered before then, so a script that
+    is wrong costs one model call rather than a render. A pasted script is the operator's own
+    words, so it never waits.
     """
     script = (script or "").strip()[:MAX_PASTED_CHARS]
     if script and len(script.split()) < MIN_PASTED_WORDS:
@@ -239,7 +259,9 @@ def create_project(*, org_id: int, topic: str, pillar: str, created_by: int,
     if script:
         artefacts["user_script"] = script
     if (direction or "").strip():
-        artefacts["direction"] = direction.strip()[:2000]
+        artefacts["direction"] = direction.strip()[:MAX_DIRECTION_CHARS]
+    if approve_script and not script:
+        artefacts["approve_script"] = True
     row = one("""INSERT INTO video_projects (org_id, topic, pillar, created_by, stage, status,
                                              artefacts)
                  VALUES (%s, %s, %s, %s, 'research', 'queued', %s::jsonb) RETURNING *""",
@@ -249,6 +271,48 @@ def create_project(*, org_id: int, topic: str, pillar: str, created_by: int,
            "Project created from a pasted script." if script else "Project created.")
     _queue(row["id"], "research", org_id=row["org_id"], delay=0)
     return row
+
+
+#: A direction can carry a whole draft script or outline that the video is to be based on.
+MAX_DIRECTION_CHARS = 8000
+
+
+def waits_for_script_approval(artefacts: dict) -> bool:
+    return bool(artefacts.get("approve_script")) and not artefacts.get("script_approved")
+
+
+def approve_script(project_id: int, *, actor_id: int | None = None,
+                   narration: str | None = None) -> str:
+    """Approve the narration of a project waiting at 'awaiting_script' and start the video.
+
+    With edited `narration`, the edit is saved and goes back through the compliance stage
+    first (as any edit does), then continues straight on to voiceover, footage and render
+    without asking again. Returns 'started' or 'rechecking'. Raises ValueError when the
+    project is not waiting for approval.
+    """
+    row = one("SELECT org_id, status, artefacts FROM video_projects WHERE id = %s",
+              (project_id,))
+    if row is None:
+        raise ValueError(f"no such video project: {project_id}")
+    if row["status"] != "awaiting_script":
+        raise ValueError("This project is not waiting for a script approval.")
+    q("""UPDATE video_projects
+            SET artefacts = artefacts || '{"script_approved": true}'::jsonb, updated_at = now()
+          WHERE id = %s""", (project_id,))
+    current = ((row["artefacts"] or {}).get("script") or {}).get("narration") or ""
+    edited = (narration or "").strip()
+    if edited and " ".join(edited.split()) != " ".join(current.split()):
+        edit_narration(project_id, edited, actor_id=actor_id)
+        _event(project_id, row["org_id"], "compliance", "ok",
+               f"Script approved with edits by user {actor_id}.")
+        return "rechecking"
+    q("""UPDATE video_projects SET status = 'queued', last_error = NULL, updated_at = now()
+          WHERE id = %s""", (project_id,))
+    _event(project_id, row["org_id"], "voiceover", "started",
+           f"Script approved by user {actor_id}; making the video." if actor_id
+           else "Script approved; making the video.")
+    _queue(project_id, "voiceover", org_id=row["org_id"], delay=0)
+    return "started"
 
 
 def _event(project_id: int, org_id: int, stage: str, outcome: str, detail: str = "",
@@ -288,12 +352,40 @@ def _advance(project: Project, stage_done: str, artefacts: dict) -> None:
     """
     nxt = STAGES[STAGES.index(stage_done) + 1]
     status = {"review": "awaiting_review", "done": "ready"}.get(nxt, "queued")
+    # The script-approval pause: after compliance, before anything costly (voice, footage,
+    # render). The stage pointer moves on so approving needs only to queue it.
+    hold = stage_done == "compliance" and waits_for_script_approval(
+        {**project.artefacts, **artefacts})
+    if hold:
+        status = "awaiting_script"
     q("""UPDATE video_projects
             SET artefacts = artefacts || %s::jsonb, stage = %s, status = %s,
                 last_error = NULL, updated_at = now()
           WHERE id = %s""",
       (json.dumps(artefacts), nxt, status, project.id))
+    if hold:
+        _notify_script_ready(project)
+        return
     _queue(project.id, nxt, org_id=project.org_id)
+
+
+def _notify_script_ready(project: "Project") -> None:
+    """Tell the person who started the project that its script is ready to approve."""
+    try:
+        from . import notify
+        row = one("SELECT created_by, topic, title FROM video_projects WHERE id = %s",
+                  (project.id,))
+        if row and row["created_by"]:
+            notify.notify([row["created_by"]], category="content", kind="video_script_ready",
+                          title="Video script ready to approve",
+                          dedupe_key=f"video-script:{project.id}", org_id=project.org_id,
+                          body=f"Approve or edit the script for "
+                               f"\"{(row['title'] or row['topic'] or 'your video')[:80]}\" and "
+                               f"the video is made straight away.",
+                          link=f"/admin/video/{project.id}", entity_type="video_project",
+                          entity_id=project.id)
+    except Exception:  # noqa: BLE001 - a notification must never stop the pipeline
+        log.exception("could not notify about script for project %s", project.id)
 
 
 def _block(project: Project, reason: str) -> None:
@@ -370,7 +462,7 @@ def _research(project: Project) -> tuple[dict, dict]:
 {ask}
 
 Pillar: {PILLARS[pillar]}
-
+{_direction_block(project)}
 Produce the factual spine for a 9-11 minute faceless video. Every factual claim must be one of:
 a mechanism that is true by definition (how 1% TDS arithmetic works, what overfitting is, how
 fees compound against frequent trading), a documented market structure fact, or a capability
@@ -397,6 +489,17 @@ JSON keys:
     q("UPDATE video_projects SET title = %s, topic = coalesce(nullif(topic, ''), %s) WHERE id = %s",
       (topic, topic, project.id))
     return {"research": data}, {}
+
+
+def _direction_block(project: Project) -> str:
+    """The operator's direction -- or an approved draft script the video must follow -- for the
+    research and script prompts. Empty when there is none."""
+    direction = str(project.artefacts.get("direction") or "").strip()
+    if not direction:
+        return ""
+    return ("\nOPERATOR'S DIRECTION (follow it; where it gives a draft script or outline, keep "
+            "its hook, structure and examples, written as spoken narration):\n"
+            + direction + "\n")
 
 
 # ---------------- stage 2: script ----------------
@@ -445,7 +548,7 @@ FOLLOW THESE SEVEN BEATS IN ORDER:
 
 RE-ENGAGEMENT LINES (place one around 3 minutes and one around 6 minutes):
 {json.dumps(research.get('reengage', []))}
-
+{_direction_block(project)}
 Requirements:
 - Open on the hook. No question. Not "in this video", not "today I will".
 - Each beat ends on one concrete thing the viewer can do.
@@ -896,23 +999,31 @@ def _broll(project: Project) -> tuple[dict, dict]:
     clips: list[dict] = list(generated)
     failures: list[str] = []
     with tempfile.TemporaryDirectory() as tmp:
-        for index, query in enumerate(queries):
+        def fetch(index: int, query: str):
             try:
                 url = _pexels_pick(query, key)
                 if not url:
-                    failures.append(query)
-                    continue
+                    return None, query
                 local = Path(tmp) / f"clip{index:02d}.mp4"
                 request = urllib.request.Request(url, headers={"User-Agent": "VyomQuant-GrowthOS/1.0"})
                 with urllib.request.urlopen(request, timeout=120) as response, local.open("wb") as fh:
                     shutil.copyfileobj(response, fh, length=1024 * 1024)
                 stored = storage.save_path(local, org_id=project.org_id, kind="broll",
                                            filename=f"project-{project.id}-{index:02d}.mp4")
-                clips.append({"key": stored.key, "query": query, "bytes": stored.bytes})
+                return {"key": stored.key, "query": query, "bytes": stored.bytes}, None
             except (urllib.error.URLError, TimeoutError, storage.StorageError, OSError) as exc:
                 # One unavailable clip must not cost the others, and must not cost the stage.
-                failures.append(f"{query}: {type(exc).__name__}")
-                continue
+                return None, f"{query}: {type(exc).__name__}"
+
+        # Downloads in parallel (network-bound), results kept in narrative order.
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=min(4, max(1, len(queries)))) as pool:
+            results = list(pool.map(lambda pair: fetch(*pair), enumerate(queries)))
+        for clip, failure in results:
+            if clip:
+                clips.append(clip)
+            elif failure:
+                failures.append(failure)
 
     parts = []
     if generated:
@@ -951,7 +1062,11 @@ def _pexels_pick(query: str, api_key: str) -> str | None:
                    key=lambda f: f.get("width") or 0, reverse=True)
     if not files:
         return None
-    return next((f["link"] for f in files if (f.get("width") or 0) >= 1280), files[0]["link"])
+    # The smallest file that is still at least 1280 wide: a 4K file is four times the download
+    # and the decode for a frame that is scaled to 1080p anyway.
+    big_enough = sorted((f for f in files if (f.get("width") or 0) >= 1280),
+                        key=lambda f: f.get("width") or 0)
+    return (big_enough[0] if big_enough else files[0])["link"]
 
 
 # ---------------- subtitles ----------------
@@ -1300,7 +1415,8 @@ def _drawtext(textfile: Path, *, font: str, size: int, colour: str, box: str,
 
 
 def _visual_track(clip_paths: list[Path], seconds: float, size: tuple[int, int],
-                  destination: Path, brand_kit: "Brand | None" = None) -> Path:
+                  destination: Path, brand_kit: "Brand | None" = None,
+                  intermediate: bool = False) -> Path:
     """Build a silent visual track of exactly `seconds` at `size`.
 
     Each source is scaled to cover the frame and centre-cropped, which is what makes a landscape
@@ -1313,11 +1429,11 @@ def _visual_track(clip_paths: list[Path], seconds: float, size: tuple[int, int],
     """
     width, height = size
     kit = brand_kit if brand_kit is not None else brand()
+    codec = INTERMEDIATE if intermediate else _final_codec()
     if not clip_paths:
         _run_ffmpeg(["-f", "lavfi", "-i",
                      f"color=c={kit.primary}:s={width}x{height}:r={FPS}:d={seconds:.3f}",
-                     "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p",
-                     str(destination)])
+                     *codec, str(destination)])
         return destination
 
     # Each clip takes an equal share, capped at 18 seconds so a long clip does not hold the
@@ -1344,7 +1460,9 @@ def _visual_track(clip_paths: list[Path], seconds: float, size: tuple[int, int],
 
     args: list[str] = []
     for path in ordered:
-        args += ["-i", str(path)]
+        # Read only the slice that is used: a 40-second stock clip in a 9-second slot was
+        # otherwise decoded to the end and thrown away.
+        args += ["-t", f"{per_clip + 1:.3f}", "-i", str(path)]
     chains = []
     for index in range(len(ordered)):
         chains.append(
@@ -1371,9 +1489,17 @@ def _visual_track(clip_paths: list[Path], seconds: float, size: tuple[int, int],
                  + f"concat=n={len(ordered)}:v=1:a=0[out]")
 
     _run_ffmpeg([*args, "-filter_complex", graph, "-map", "[out]",
-                 "-t", f"{seconds:.3f}", "-c:v", "libx264", "-preset", "medium",
-                 "-crf", "20", "-pix_fmt", "yuv420p", str(destination)])
+                 "-t", f"{seconds:.3f}", *codec, str(destination)])
     return destination
+
+
+def _mux_reencodes(kit: "Brand", logo: Path | None, cta: str, disclaimer: str,
+                   burn_in: bool) -> bool:
+    """Whether `_mux` will re-encode the video (any overlay), mirroring its own test. When it
+    will, the visual track before it is only an intermediate and can be encoded fast."""
+    has_logo = logo is not None and Path(logo).is_file()
+    has_text = bool(kit.font) and bool(cta or disclaimer)
+    return has_logo or has_text or burn_in
 
 
 def _mux(video: Path, audio: Path, destination: Path, *, subtitles: Path | None = None,
@@ -1463,8 +1589,7 @@ def _mux(video: Path, audio: Path, destination: Path, *, subtitles: Path | None 
         maps += ["-map", stage]
         # Any video filter forces a re-encode; `copy` is kept for the untouched case so a
         # project with no branding pays nothing for the feature existing.
-        video_codec = ["-c:v", "libx264", "-preset", "medium", "-crf", "20",
-                       "-pix_fmt", "yuv420p"]
+        video_codec = _final_codec()
     else:
         maps += ["-map", "0:v:0"]
         video_codec = ["-c:v", "copy"]
@@ -1556,13 +1681,14 @@ def _render(project: Project) -> tuple[dict, dict]:
             "font": bool(kit.font),
         }
 
+        main_disclaimer = disclaimer_for(LANDSCAPE) if kit.disclaimer_in_video else ""
         visual = _visual_track(local_clips, duration, LANDSCAPE, tmpdir / "visual.mp4",
-                               brand_kit=kit)
+                               brand_kit=kit, intermediate=_mux_reencodes(
+                                   kit, logo_path, kit.cta, main_disclaimer, False))
         main = _mux(visual, audio, tmpdir / "main.mp4",
                     subtitles=srt_path if srt_text else None, burn_in=False,
                     brand_kit=kit, logo=logo_path, music=music_path, cta=kit.cta,
-                    disclaimer=disclaimer_for(LANDSCAPE) if kit.disclaimer_in_video else "",
-                    size=LANDSCAPE)
+                    disclaimer=main_disclaimer, size=LANDSCAPE)
         main_asset = _store_asset(project, main, kind="video", filename=f"{_slug(project)}-main.mp4")
         q("UPDATE video_projects SET main_asset_id = %s WHERE id = %s",
           (main_asset["id"], project.id))
@@ -1584,13 +1710,16 @@ def _render(project: Project) -> tuple[dict, dict]:
             short_srt_path = tmpdir / "short.srt"
             if short_srt:
                 short_srt_path.write_text(short_srt, encoding="utf-8")
+            short_disclaimer = disclaimer_for(VERTICAL) if kit.disclaimer_in_video else ""
             short_visual = _visual_track(local_clips, short_seconds, VERTICAL,
-                                         tmpdir / "short_visual.mp4", brand_kit=kit)
+                                         tmpdir / "short_visual.mp4", brand_kit=kit,
+                                         intermediate=_mux_reencodes(
+                                             kit, logo_path, kit.cta, short_disclaimer,
+                                             bool(short_srt)))
             short = _mux(short_visual, short_audio, tmpdir / "short.mp4",
                          subtitles=short_srt_path if short_srt else None, burn_in=True,
                          brand_kit=kit, logo=logo_path, music=music_path, cta=kit.cta,
-                         disclaimer=disclaimer_for(VERTICAL) if kit.disclaimer_in_video
-                         else "", size=VERTICAL)
+                         disclaimer=short_disclaimer, size=VERTICAL)
             short_asset = _store_asset(project, short, kind="video",
                                        filename=f"{_slug(project)}-short.mp4")
             q("UPDATE video_projects SET short_asset_ids = array_append(short_asset_ids, %s) "
