@@ -81,11 +81,89 @@ def _counts(org_id: int) -> dict:
     return {"review": row.get("review") or 0,
             "publish": (row.get("publish") or 0) + (row.get("failed") or 0)}
 
+#: Shared look for the Overview, Review, Publish and Results pages: KPI tiles, an attention
+#: list, status chips, review cards and a dated timeline.
+PIPE_CSS = """
+.pipe .pill{white-space:nowrap}.pipe form label:not(.chk){display:block;margin-bottom:2px}
+.pipe details>summary{cursor:pointer}
+.pipe .lede{color:var(--muted);max-width:780px;margin:-4px 0 18px}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;margin:0 0 22px}
+.kpi{display:block;background:var(--panel);border:1px solid var(--line);border-radius:var(--radius,14px);
+     padding:14px 16px;color:var(--text);box-shadow:var(--shadow);transition:border-color .12s}
+a.kpi:hover{border-color:var(--accent);text-decoration:none}
+.kpi b{display:block;font-size:30px;font-weight:750;line-height:1.1;letter-spacing:-.02em}
+.kpi span{color:var(--muted);font-size:13px}
+.kpi.hot{border-color:color-mix(in srgb,var(--accent) 55%,var(--line))}.kpi.hot b{color:var(--accent)}
+.kpi.bad{border-color:color-mix(in srgb,var(--bad) 45%,var(--line))}.kpi.bad b{color:var(--bad)}
+.sec{display:flex;align-items:baseline;justify-content:space-between;gap:10px;margin:22px 0 10px}
+.sec h2,.sec h3{margin:0}.sec a{font-size:14px;font-weight:600}
+.attn{display:flex;flex-direction:column;gap:8px;margin-bottom:8px}
+.attn a{display:flex;align-items:center;gap:12px;padding:11px 14px;border:1px solid var(--line);
+        border-radius:12px;background:var(--panel);color:var(--text)}
+.attn a:hover{border-color:var(--accent);text-decoration:none}
+.attn .go{margin-left:auto;color:var(--accent);font-weight:600;white-space:nowrap}
+.attn .ok{padding:11px 14px;border-radius:12px;color:var(--ok);font-weight:600;
+          background:color-mix(in srgb,var(--ok) 9%,var(--panel))}
+.dot{width:9px;height:9px;border-radius:50%;background:var(--line);flex:none;display:inline-block}
+.dot.ok{background:var(--ok)}.dot.warn{background:var(--warn)}.dot.bad{background:var(--bad)}
+.dot.man{background:var(--muted)}
+.chips{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:8px}
+.chipc{display:flex;align-items:center;gap:9px;padding:9px 12px;border:1px solid var(--line);
+       border-radius:10px;background:var(--panel);color:var(--text);font-size:14px;min-width:0}
+a.chipc:hover{border-color:var(--accent);text-decoration:none}
+.chipc em{font-style:normal;margin-left:auto;color:var(--muted);font-size:12px;white-space:nowrap}
+.chipc .nm{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.grid2{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.6fr);gap:16px;align-items:start}
+@media (max-width:980px){.grid2{grid-template-columns:minmax(0,1fr)}}
+.eng{display:flex;flex-direction:column;gap:2px}
+.eng div{display:flex;align-items:center;gap:10px;padding:8px 2px;border-bottom:1px solid var(--line)}
+.eng div:last-child{border-bottom:0}.eng em{margin-left:auto;font-style:normal;color:var(--muted);font-size:13px}
+.qgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(270px,1fr));gap:14px}
+.qcard{display:flex;flex-direction:column;gap:8px;background:var(--panel);border:1px solid var(--line);
+       border-radius:var(--radius,14px);padding:14px;box-shadow:var(--shadow)}
+.qcard .media{min-height:64px;display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding:8px;
+              border-radius:10px;background:var(--chip)}
+.qcard .media.none{justify-content:center;color:var(--muted);font-size:13px}
+.qcard .t{font-weight:650;color:var(--text);line-height:1.35}
+.qcard .meta{display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:13px;color:var(--muted)}
+.qcard .act{margin-top:auto;display:flex;gap:8px;align-items:center}
+.tl{display:flex;flex-direction:column;border:1px solid var(--line);border-radius:var(--radius,14px);
+    background:var(--panel);overflow:hidden}
+.tl .day{padding:7px 14px;font-size:12px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;
+         color:var(--muted);background:var(--chip)}
+.tl .ev{display:flex;align-items:center;gap:12px;padding:10px 14px;border-top:1px solid var(--line);min-width:0}
+.tl .ev .tm{width:74px;flex:none;font-variant-numeric:tabular-nums;color:var(--muted);font-size:13px}
+.tl .ev .it{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tl .ev .end{margin-left:auto;white-space:nowrap;font-size:13px}
+.failc{border-left:3px solid var(--bad)}
+.failc .err{font-family:ui-monospace,Menlo,monospace;font-size:12.5px;color:var(--muted);
+            white-space:pre-wrap;overflow-wrap:anywhere;margin:6px 0 0}
+.bars{display:flex;flex-direction:column;gap:9px}
+.bars div{display:grid;grid-template-columns:150px minmax(0,1fr) 44px;gap:10px;align-items:center;font-size:14px}
+.bars i{display:block;height:10px;border-radius:6px;background:var(--accent);min-width:4px}
+.bars b{text-align:right;font-variant-numeric:tabular-nums}
+"""
+
+
+def _short(label: str) -> str:
+    """'YouTube (videos and Shorts)' -> 'YouTube': the chips have room for the name only."""
+    return label.split(" (")[0]
+
+
+def _kpi(n, label: str, href: str = "", tone: str = "") -> str:
+    tag = f'a href="{href}"' if href else "div"
+    end = "a" if href else "div"
+    return f'<{tag} class="kpi {tone}"><b>{n}</b><span>{esc(label)}</span></{end}>'
+
+
+def _when(ts) -> str:
+    return ts.strftime("%d %b %H:%M") if ts else ""
+
+
 
 def _page(title: str, active: str, body: str, user, org_id: int) -> str:
     """A pipeline page. The stage bar and tabs come from workspace via admin_page."""
-    style = ("<style>.pipe .pill{white-space:nowrap}.pipe form label:not(.chk){display:block;"
-             "margin-bottom:2px}.pipe details>summary{cursor:pointer}</style>")
+    style = "<style>" + PIPE_CSS + "</style>"
     body = f"{style}<h1>{esc(title)}</h1><div class=pipe>{body}</div>"
     return admin_page(title, body, active, notify.unread_count(user["id"]))
 
@@ -160,32 +238,68 @@ def pipeline_home(user=Depends(require_viewer)):
     if failed:
         todo.append(("Publish", f"{failed} post(s) failed to publish.",
                      "/admin/pipeline/publish#failed"))
-    todo_html = "".join(
-        f'<div class=card style="padding:8px 12px"><span class=pill>{esc(step)}</span> '
-        f'{esc(text)} <a href="{href}">Fix →</a></div>' for step, text, href in todo) or \
-        '<div class=card style="padding:8px 12px">Nothing is blocking the pipeline.</div>'
+    todo_html = "<div class=attn>" + ("".join(
+        f'<a href="{href}"><span class="pill {"bad" if step == "Publish" else ""}">'
+        f'{esc(step)}</span><span>{esc(text)}</span><span class=go>Fix →</span></a>'
+        for step, text, href in todo) or
+        '<div class=ok>✓ Nothing is blocking the pipeline.</div>') + "</div>"
 
-    rows = "".join(
-        f"<tr><td>{esc(s['label'])}</td>"
-        f"<td>{'<span class=pill>manual</span>' if s['manual'] else _pill(s['ready'], 'API ready', 'not set up')}</td>"
-        f"<td>{len(s['usable'])} / {len(s['destinations'])}</td>"
-        f"<td><a href='/admin/pipeline/setup#sec-{esc(s['key'])}'>configure</a></td></tr>"
-        for s in states)
+    published_7d = one("""SELECT count(*) AS n FROM social_platform_targets
+                           WHERE org_id = %s AND status = 'published'
+                             AND published_at > now() - interval '7 days'""", (org_id,))["n"]
+    waiting = counts["review"] + drafts_waiting
+    kpis = ("<div class=kpis>"
+            + _kpi(waiting, "waiting for review", "/admin/pipeline/review",
+                   "hot" if waiting else "")
+            + _kpi(counts["publish"] - failed, "approved, going out", "/admin/pipeline/publish")
+            + _kpi(published_7d, "published in 7 days", "/admin/pipeline/results")
+            + _kpi(failed, "failed to publish", "/admin/pipeline/publish#failed",
+                   "bad" if failed else "")
+            + "</div>")
+
+    def engine_row(name: str, ok: bool, yes: str, no: str, tone_off: str = "bad") -> str:
+        return (f"<div><span class='dot {'ok' if ok else tone_off}'></span>{esc(name)}"
+                f"<em>{esc(yes if ok else no)}</em></div>")
+
+    engines = ("<div class=eng>"
+               + engine_row("AI writing (xAI)", ai_ok, "ready", "no key")
+               + engine_row("Video engine", engine["can_render"],
+                            "online (" + engine["where"] + ")", "offline")
+               + engine_row("Encrypted key storage", crypto.available(), "ready", "no key")
+               + engine_row("Scheduled autopilot", autopilot.enabled(), "on", "off", "")
+               + "</div>")
+
+    def chip(st: dict) -> str:
+        if st["manual"]:
+            dot, note = "man", "manual"
+        elif st["ready"] and st["usable"]:
+            dot, note = "ok", f"{len(st['usable'])} ready"
+        elif st["ready"]:
+            dot, note = "warn", "no destination"
+        else:
+            dot, note = "", "not set up"
+        return (f"<a class=chipc href='/admin/pipeline/setup#sec-{esc(st['key'])}' "
+                f"title='{esc(st['label'])}: {len(st['usable'])} / {len(st['destinations'])} "
+                f"destinations ready'><span class='dot {dot}'></span>"
+                f"<span class=nm>{esc(_short(st['label']))}</span><em>{note}</em></a>")
+
+    on = [st for st in states if (st["ready"] and st["usable"])]
+    rest = [st for st in states if st not in on]
+    platforms = ("<div class=chips>" + "".join(chip(st) for st in on + rest) + "</div>")
     body = f"""
-<p class=muted>One flow from idea to published post. Generate content (text, carousels, narrated
-videos), review it, and let it publish automatically to every connected platform. WhatsApp
-Channels and TradingView have no posting API, so they land in a one-click manual queue.</p>
-<h2>What needs attention</h2>{todo_html}
+<p class=lede>One flow from idea to published post: generate text, carousels and narrated videos,
+review them, and let them publish to every connected platform. WhatsApp Channels and TradingView
+have no posting API, so they land in a one-click manual queue.</p>
+{kpis}
+<div class=sec><h2>What needs attention</h2></div>{todo_html}
 {socialui._blocked_card(socialui.held_by_rule(org_id))}
-<div class=two style="gap:16px">
-<div class=card><h3 style="margin-top:0">Engines</h3>
-<table><tr><td>AI writing (xAI)</td><td>{_pill(ai_ok, 'ready', 'no key')}</td></tr>
-<tr><td>Video engine</td><td>{_pill(engine['can_render'], 'online (' + engine['where'] + ')', 'offline')}</td></tr>
-<tr><td>Encrypted key storage</td><td>{_pill(crypto.available(), 'ready', 'no key')}</td></tr>
-<tr><td>Scheduled autopilot</td><td>{_pill(autopilot.enabled(), 'on', 'off')}</td></tr></table>
-<p><a class=btn href="/admin/pipeline/create">Create content now →</a></p></div>
-<div class=card><h3 style="margin-top:0">Platforms</h3>
-<table><tr><th>Platform</th><th>Posting</th><th>Destinations ready</th><th></th></tr>{rows}</table></div>
+<div class=grid2 style="margin-top:20px">
+<div class=card><div class=sec style="margin-top:0"><h3>Engines</h3>
+<a href="/admin/pipeline/setup">Setup →</a></div>{engines}
+<p style="margin:16px 0 0"><a class="btn big" href="/admin/pipeline/create">Create content now →</a></p></div>
+<div class=card><div class=sec style="margin-top:0"><h3>Platforms
+<span class=muted style="font-weight:500">({len(on)} live of {len(states)})</span></h3>
+<a href="/admin/pipeline/setup#platforms">Connect →</a></div>{platforms}</div>
 </div>"""
     return _page("Content pipeline", "", body, user, org_id)
 
@@ -900,20 +1014,30 @@ def pipeline_review(user=Depends(require_viewer)):
                 GROUP BY i.id ORDER BY i.created_at DESC LIMIT 60""", (org_id,))
     from . import reviewui
     pics = reviewui.media_for_items([i["id"] for i in items])
-    rows = "".join(
-        f"<tr><td>{i['created_at']:%m-%d %H:%M}</td>"
-        f"<td><a href='/admin/review/{i['id']}'>{esc((i['title'] or '(untitled)')[:90])}</a>"
-        + (f"<div style='margin-top:4px'>{reviewui.thumbs_html(pics[i['id']], i['id'])}</div>"
-           if pics.get(i["id"]) else "") + "</td>"
-        f"<td>{esc(reviewui.kind_label(pics.get(i['id'])))}</td>"
-        f"<td>{esc(', '.join(_platform_label(p) for p in (i['platforms'] or [])))}"
-        + (" <span class=pill title='The worker is making each platform&#39;s size of the "
-           "images or video; approval opens when it finishes'>preparing media</span>"
-           if i["preparing"] else "")
-        + (" <span class='pill bad'>media conversion failed</span>" if i["conv_failed"] else "")
-        + "</td>"
-        f"<td><a class=btn href='/admin/review/{i['id']}'>Review</a></td></tr>"
-        for i in items)
+    def qcard(i: dict) -> str:
+        entry = pics.get(i["id"])
+        media_html = (f"<div class=media>{reviewui.thumbs_html(entry, i['id'], 72)}</div>"
+                      if entry else "<div class='media none'>text post</div>")
+        chips = "".join(f"<span class=pill>{esc(_short(_platform_label(p)))}</span>"
+                        for p in (i["platforms"] or []))
+        state = ""
+        if i["preparing"]:
+            state += (" <span class='pill warn' title='The worker is making each platform&#39;s "
+                      "size of the images or video; approval opens when it finishes'>"
+                      "preparing media</span>")
+        if i["conv_failed"]:
+            state += " <span class='pill bad'>media conversion failed</span>"
+        return (f"<div class=qcard>{media_html}"
+                f"<a class=t href='/admin/review/{i['id']}'>"
+                f"{esc((i['title'] or '(untitled)')[:90])}</a>"
+                f"<div class=meta><span>{esc(reviewui.kind_label(entry))}</span>·"
+                f"<span>{_when(i['created_at'])}</span>{state}</div>"
+                f"<div class=meta>{chips}</div>"
+                f"<div class=act><a class=btn href='/admin/review/{i['id']}'>Review →</a>"
+                f"<span class=muted style='font-size:13px'>{i['targets']} platform "
+                f"version{'s' if i['targets'] != 1 else ''}</span></div></div>")
+
+    rows = "".join(qcard(i) for i in items)
     can_decide = publishing.is_reviewer(user)
     can_edit = ROLE_RANK.get(user["role"], 0) >= ROLE_RANK["editor"]
     # Newest first, grouped under the request that made them: the oldest-first list hid a fresh
@@ -957,18 +1081,20 @@ def pipeline_review(user=Depends(require_viewer)):
             f'<textarea name=body rows=8 style="width:100%">{esc(d["body"])}</textarea>'
             + (f'<ul class=muted>{warn}</ul>' if warn else "")
             + f'{buttons}</form></details>')
-    body = f"""<p class=muted>Everything waiting for a decision, in one place. Every item has
+    body = f"""<p class=lede>Everything waiting for a decision, in one place. Every item has
 already passed the compliance check (risk disclaimers, no return promises); edits are re-checked
 when approved. Approved social posts publish at their scheduled time, or straight away if none is
 set. {"" if can_decide else "<b>Approving social posts needs the manager role.</b>"}</p>
-<h2>Social posts <span class=muted>({len(items)})</span></h2>
-<table><tr><th>Created</th><th>Item</th><th>Kind</th><th>Platforms</th><th></th></tr>
-{rows or "<tr><td colspan=5 class=muted>No social posts are waiting.</td></tr>"}</table>
-<p class=muted>Approve many at once, set the approval policy, or see decided items on the
-<a href="/admin/publishing">Bulk &amp; history</a> tab.</p>
-<h2 id=drafts>Copy, email, outreach and long-form drafts <span class=muted>({drafts_total}{f", newest {len(drafts)} shown" if drafts_total > len(drafts) else ""})</span></h2>
-<p class=muted>Newest first, grouped by the request that made them.</p>
-{"".join(cards) or '<div class=card muted>No drafts are waiting.</div>'}"""
+<div class=kpis>{_kpi(len(items), "social posts waiting", "#posts", "hot" if items else "")}
+{_kpi(drafts_total, "drafts waiting", "#drafts", "hot" if drafts_total else "")}</div>
+<div class=sec id=posts><h2>Social posts <span class=muted>({len(items)})</span></h2>
+<a href="/admin/publishing">Bulk approve &amp; history →</a></div>
+{f"<div class=qgrid>{rows}</div>" if rows else
+ '<div class=empty>No social posts are waiting. New ones appear here as soon as they are made '
+ '— <a href="/admin/pipeline/create">create one</a>.</div>'}
+<div class=sec id=drafts><h2>Copy, email, outreach and long-form drafts <span class=muted>({drafts_total}{f", newest {len(drafts)} shown" if drafts_total > len(drafts) else ""})</span></h2></div>
+<p class=muted style="margin-top:-4px">Newest first, grouped by the request that made them.</p>
+{"".join(cards) or '<div class=empty>No drafts are waiting.</div>'}"""
     return _page("Review", "review", body, user, org_id)
 
 
@@ -1013,47 +1139,85 @@ async def pipeline_draft_to_video(draft_id: int, request: Request,
 def pipeline_publish(user=Depends(require_viewer)):
     org_id = require_org()
     states = platform_states(org_id)
-    auto_rows = "".join(
-        f"<tr><td>{esc(s['label'])}</td><td>"
-        + ("<span class=pill>manual queue</span>" if s["manual"] else
-           _pill(s["ready"], "automatic", "off"))
-        + f"</td><td>{len(s['usable'])}</td><td class=muted>"
-        + esc("" if s["ready"] else (s["detail"] or "")[:160]) + "</td></tr>" for s in states)
+
+    def mode_chip(st: dict) -> str:
+        if st["manual"]:
+            dot, note = "man", "manual"
+        elif st["ready"]:
+            dot, note = "ok", "automatic"
+        else:
+            dot, note = "", "off"
+        why = "" if st["ready"] else (st["detail"] or "")[:300]
+        return (f"<a class=chipc href='/admin/pipeline/setup#sec-{esc(st['key'])}' "
+                f"title='{esc(st['label'])} · {len(st['usable'])} destination(s). {esc(why)}'>"
+                f"<span class='dot {dot}'></span><span class=nm>{esc(_short(st['label']))}</span>"
+                f"<em>{note}</em></a>")
+
+    auto = [st for st in states if st["ready"] and not st["manual"]]
+    manual = [st for st in states if st["manual"]]
+    off = [st for st in states if not st["ready"] and not st["manual"]]
+    off_rows = "".join(
+        f"<tr><td>{esc(_short(st['label']))}</td>"
+        f"<td class=muted>{esc((st['detail'] or '')[:220])}</td></tr>" for st in off)
+
     upcoming = q("""SELECT t.id, t.item_id, t.platform, t.status, t.scheduled_at, i.title
                       FROM social_platform_targets t JOIN social_content_items i ON i.id = t.item_id
                      WHERE t.org_id = %s AND t.status IN ('approved','scheduled','publishing')
                   ORDER BY t.scheduled_at NULLS FIRST LIMIT 50""", (org_id,))
-    up_rows = "".join(
-        f"<tr><td>{(t['scheduled_at'].strftime('%m-%d %H:%M') + ' UTC') if t['scheduled_at'] else 'not scheduled'}</td>"
-        f"<td>{esc(_platform_label(t['platform']))}</td><td><span class=pill>{esc(t['status'])}</span></td>"
-        f"<td><a href='/admin/publishing/{t['item_id']}'>{esc((t['title'] or '')[:80])}</a></td>"
-        + (f"<td><a href='/admin/social/export/{t['id']}'>manual pack →</a></td>"
-           if t["platform"] not in publishing.CONNECTORS else "<td>automatic</td>") + "</tr>"
-        for t in upcoming)
+    events, day = [], object()
+    for t in upcoming:
+        d = t["scheduled_at"].strftime("%a %d %b") if t["scheduled_at"] else "Next scheduler run"
+        if d != day:
+            day = d
+            events.append(f"<div class=day>{esc(d)}</div>")
+        tm = (t["scheduled_at"].strftime("%H:%M") + " UTC") if t["scheduled_at"] else "asap"
+        end = (f"<a href='/admin/social/export/{t['id']}'>manual pack →</a>"
+               if t["platform"] not in publishing.CONNECTORS
+               else "<span class=muted>automatic</span>")
+        events.append(
+            f"<div class=ev><span class=tm>{tm}</span>"
+            f"<span class=pill>{esc(_short(_platform_label(t['platform'])))}</span>"
+            f"<a class=it href='/admin/publishing/{t['item_id']}'>"
+            f"{esc((t['title'] or '(untitled)')[:80])}</a>"
+            f"<span class=end><span class='pill {'warn' if t['status'] == 'publishing' else ''}'>"
+            f"{esc(t['status'])}</span> {end}</span></div>")
+
     failed = q("""SELECT t.id, t.item_id, t.platform, t.last_error, t.updated_at, i.title
                     FROM social_platform_targets t JOIN social_content_items i ON i.id = t.item_id
                    WHERE t.org_id = %s AND t.status = 'failed'
                 ORDER BY t.updated_at DESC LIMIT 30""", (org_id,))
-    fail_rows = "".join(
-        f"<tr><td>{t['updated_at']:%m-%d %H:%M}</td><td>{esc(_platform_label(t['platform']))}</td>"
-        f"<td><a href='/admin/publishing/{t['item_id']}'>{esc((t['title'] or '')[:60])}</a></td>"
-        f"<td class=muted>{esc((t['last_error'] or '')[:220])}</td></tr>" for t in failed)
-    body = f"""<p class=muted>Approved posts go out on their own at the scheduled time. The scheduler
-runs every few minutes; X, YouTube, Instagram and the rest are posted through their APIs.
-WhatsApp Channels, TradingView, and Reddit until it grants API access, have no automated route:
-they appear on the <a href="/admin/social/manual-queue">Manual posting</a> tab with the text
-copied and media attached, ready to paste. Drag to reschedule on the
-<a href="/admin/social/calendar">Calendar</a> tab.</p>
-<div class=card><h3 style="margin-top:0">How each platform posts</h3>
-<table><tr><th>Platform</th><th>Mode</th><th>Destinations</th><th></th></tr>{auto_rows}</table></div>
-<h2>Going out next</h2>
-<table><tr><th>When</th><th>Platform</th><th>Status</th><th>Item</th><th></th></tr>
-{up_rows or "<tr><td colspan=5 class=muted>Nothing approved is waiting.</td></tr>"}</table>
-<h2 id=failed>Failed</h2>
-<table><tr><th>When</th><th>Platform</th><th>Item</th><th>Error</th></tr>
-{fail_rows or "<tr><td colspan=4 class=muted>No failures.</td></tr>"}</table>
+    fail_cards = "".join(
+        f"<div class='card failc' style='padding:12px 16px;margin-bottom:8px'>"
+        f"<div class=meta style='display:flex;gap:8px;align-items:center;flex-wrap:wrap'>"
+        f"<span class='pill bad'>{esc(_short(_platform_label(t['platform'])))}</span>"
+        f"<a href='/admin/publishing/{t['item_id']}'><b>{esc((t['title'] or '(untitled)')[:80])}</b></a>"
+        f"<span class=muted style='margin-left:auto;font-size:13px'>{_when(t['updated_at'])}</span></div>"
+        f"<div class=err>{esc((t['last_error'] or 'No error text was recorded.')[:400])}</div>"
+        f"<div style='margin-top:8px'><a href='/admin/publishing/{t['item_id']}'>Open and retry →</a></div>"
+        f"</div>" for t in failed)
+
+    body = f"""<p class=lede>Approved posts go out on their own at the scheduled time; the
+scheduler runs every few minutes. Platforms without a posting API (WhatsApp Channels, TradingView,
+and Reddit until it grants API access) go to <a href="/admin/social/manual-queue">Manual posting</a>
+with the text copied and media attached, ready to paste. Drag to reschedule on the
+<a href="/admin/social/calendar">Calendar</a>.</p>
+<div class=kpis>{_kpi(len(upcoming), "going out next", "#next", "hot" if upcoming else "")}
+{_kpi(len(failed), "failed", "#failed", "bad" if failed else "")}
+{_kpi(len(auto), "platforms posting automatically", "#modes")}
+{_kpi(len(manual), "platforms in the manual queue", "/admin/social/manual-queue")}</div>
+<div class=sec id=next><h2>Going out next</h2><a href="/admin/social/calendar">Calendar →</a></div>
+{f"<div class=tl>{''.join(events)}</div>" if events else
+ '<div class=empty>Nothing approved is waiting. Approve posts on the '
+ '<a href="/admin/pipeline/review">Review</a> step and they appear here.</div>'}
+<div class=sec id=failed><h2>Failed</h2></div>
+{fail_cards or '<div class=empty>No failures.</div>'}
 <p class=muted>Retry a failure from the item page after fixing what the error names (often a
-credential on the <a href="/admin/pipeline/setup">Setup</a> step).</p>"""
+credential on the <a href="/admin/pipeline/setup">Setup</a> step).</p>
+<div class=card id=modes style="margin-top:20px"><div class=sec style="margin-top:0">
+<h3>How each platform posts</h3><a href="/admin/pipeline/setup#platforms">Setup →</a></div>
+<div class=chips>{"".join(mode_chip(st) for st in auto + manual + off)}</div>
+{f'<details style="margin-top:14px"><summary class=muted>Why {len(off)} platform(s) are off</summary>'
+ f'<table style="margin-top:8px">{off_rows}</table></details>' if off else ""}</div>"""
     return _page("Publish", "publish", body, user, org_id)
 
 
@@ -1066,24 +1230,45 @@ def pipeline_results(user=Depends(require_viewer)):
                 WHERE org_id = %s AND status = 'published'
                   AND published_at > now() - interval '30 days'
              GROUP BY platform ORDER BY n DESC""", (org_id,))
-    tiles = "".join(f'<div class=card style="min-width:130px"><div class=muted>'
-                    f'{esc(_platform_label(r["platform"]))}</div><b style="font-size:22px">'
-                    f'{r["n"]}</b></div>' for r in per) or \
-        '<div class=card><span class=muted>Nothing published in the last 30 days.</span></div>'
+    total = sum(r["n"] for r in per)
+    week = one("""SELECT count(*) AS n FROM social_platform_targets
+                   WHERE org_id = %s AND status = 'published'
+                     AND published_at > now() - interval '7 days'""", (org_id,))["n"]
+    top = per[0]["n"] if per else 1
+    bars = "".join(
+        f"<div><span>{esc(_short(_platform_label(r['platform'])))}</span>"
+        f"<i style='width:{max(2, round(100 * r['n'] / top))}%'></i><b>{r['n']}</b></div>"
+        for r in per)
     recent = q("""SELECT t.platform, t.published_at, t.external_url, t.item_id, i.title
                     FROM social_platform_targets t JOIN social_content_items i ON i.id = t.item_id
                    WHERE t.org_id = %s AND t.status = 'published'
                 ORDER BY t.published_at DESC NULLS LAST LIMIT 50""", (org_id,))
-    rows = "".join(
-        f"<tr><td>{(t['published_at'].strftime('%m-%d %H:%M')) if t['published_at'] else ''}</td>"
-        f"<td>{esc(_platform_label(t['platform']))}</td>"
-        f"<td><a href='/admin/publishing/{t['item_id']}'>{esc((t['title'] or '')[:80])}</a></td>"
-        f"<td>" + (f"<a href='{esc(t['external_url'])}' target=_blank rel=noopener>view post ↗</a>"
-                   if t["external_url"] else "") + "</td></tr>" for t in recent)
-    body = f"""<h2>Published, last 30 days</h2><div class=row style="gap:10px;flex-wrap:wrap">{tiles}</div>
-<h2>Recent posts</h2>
-<table><tr><th>When</th><th>Platform</th><th>Item</th><th>Link</th></tr>
-{rows or "<tr><td colspan=4 class=muted>No posts yet.</td></tr>"}</table>
+    events, day = [], object()
+    for t in recent:
+        d = t["published_at"].strftime("%a %d %b") if t["published_at"] else "Earlier"
+        if d != day:
+            day = d
+            events.append(f"<div class=day>{esc(d)}</div>")
+        events.append(
+            f"<div class=ev><span class=tm>"
+            f"{t['published_at'].strftime('%H:%M') if t['published_at'] else ''}</span>"
+            f"<span class='pill ok'>{esc(_short(_platform_label(t['platform'])))}</span>"
+            f"<a class=it href='/admin/publishing/{t['item_id']}'>"
+            f"{esc((t['title'] or '(untitled)')[:80])}</a><span class=end>"
+            + (f"<a href='{esc(t['external_url'])}' target=_blank rel=noopener>view post ↗</a>"
+               if t["external_url"] else "") + "</span></div>")
+    body = f"""<div class=kpis>{_kpi(total, "published in 30 days", "", "hot" if total else "")}
+{_kpi(week, "published in 7 days")}
+{_kpi(len(per), "platforms reached")}
+{_kpi("→", "engagement and clicks", "/admin/social/analytics")}</div>
+<div class=grid2>
+<div class=card><div class=sec style="margin-top:0"><h3>Published, last 30 days</h3></div>
+{f"<div class=bars>{bars}</div>" if bars else
+ '<div class=empty>Nothing published in the last 30 days.</div>'}</div>
+<div><div class=sec style="margin-top:0"><h3>Recent posts</h3>
+<a href="/admin/social/analytics">Analytics →</a></div>
+{f"<div class=tl>{''.join(events)}</div>" if events else '<div class=empty>No posts yet.</div>'}</div>
+</div>
 <p class=muted>Engagement and clicks per post are on the
 <a href="/admin/social/analytics">Analytics</a> tab.</p>"""
     return _page("Results", "results", body, user, org_id)
