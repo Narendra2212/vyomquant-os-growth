@@ -420,7 +420,7 @@ def carousel_copy(topic: str, angle: str) -> dict:
         "testimonials.\n"
         "JSON keys: slides (list of slide objects), caption (under 1500 characters, ends "
         "with 5 relevant hashtags).", max_tokens=3500,
-        knowledge=f"{topic} {angle}", channel="instagram")
+        knowledge=f"{topic} {angle}", channel="instagram", task="carousel")
     slides = [s for s in (out.get("slides") or []) if isinstance(s, dict)]
     if len(slides) < 2:
         raise ValueError("The model returned fewer than two slides.")

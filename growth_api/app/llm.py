@@ -70,6 +70,44 @@ log = logging.getLogger(__name__)
 MODEL_SMART = os.getenv("XAI_MODEL", "grok-4.20-0309-non-reasoning")
 MODEL_FAST = os.getenv("XAI_MODEL_FAST", "grok-4.20-0309-non-reasoning")
 
+#: One model per format, because the formats ask for different things.
+#:
+#: - text: one post. Short and heavily constrained by the brand brief; voice matters more than
+#:   thinking, so the newest model with a light reasoning budget.
+#: - carousel: 7-9 designed slides as typed JSON (cover, stat, chart, compare, ...). Structure,
+#:   consistent numbers across slides and a narrative arc: a medium budget.
+#: - video: research notes, an 8-10 minute narration, the scene-by-scene storyboard and the
+#:   upload package. The longest, most structured output this app asks for: a high budget.
+#:
+#: Each is (setting, default model, default reasoning effort). The setting overrides the model;
+#: XAI_EFFORT_<TASK> (low | medium | high | none) overrides the effort. If xAI refuses the
+#: effort or the model, the call is retried once on MODEL_SMART without it, so a renamed or
+#: retired model degrades to the proven default instead of stopping the pipeline.
+TASK_MODELS: dict[str, tuple[str, str, str]] = {
+    "text": ("XAI_MODEL_TEXT", "grok-4.7", "low"),
+    "carousel": ("XAI_MODEL_CAROUSEL", "grok-4.7", "medium"),
+    "video": ("XAI_MODEL_VIDEO", "grok-4.7", "high"),
+}
+
+#: Models the Setup page offers, newest first (from xAI's /v1/language-models, December 2026).
+KNOWN_MODELS = ("grok-4.7", "grok-4.6", "grok-4.5", "grok-4.3", "grok-4.20-0309-reasoning",
+                "grok-4.20-0309-non-reasoning")
+
+#: Channels whose "post" is a video script; they are written with the video model.
+VIDEO_CHANNELS = ("youtube", "youtube_short", "reels")
+
+
+def model_for(task: str | None) -> tuple[str, str | None]:
+    """(model, reasoning effort or None) for a format; MODEL_SMART for anything else. Read at
+    call time, so a change saved on the Setup page applies to the next call."""
+    if task not in TASK_MODELS:
+        return MODEL_SMART, None
+    setting, model, effort = TASK_MODELS[task]
+    model = os.getenv(setting, "").strip() or model
+    effort = os.getenv(f"XAI_EFFORT_{task.upper()}", "").strip().lower() or effort
+    return model, (None if effort in ("none", "off", "") else effort)
+
+
 #: Both defaults are reasoning models, and a reasoning model can think for minutes on a long
 #: prompt. The SDK's default timeout is shorter than that, so a slow `launch_kit` call would
 #: surface as a client-side timeout rather than as a result. xAI's own examples set 3600.
@@ -239,11 +277,17 @@ def _log_usage(model: str, response) -> None:
 
 
 def complete(prompt: str, *, fast: bool = False, max_tokens: int = 1200, system_extra: str = "",
-             json_object: bool = False, knowledge: str | None = None, channel: str = "") -> str:
+             json_object: bool = False, knowledge: str | None = None, channel: str = "",
+             task: str | None = None) -> str:
     """`knowledge`, when given, is the query (usually the topic) used to pick reference sections
     from knowledge.py; `channel` pulls in that platform's posting rules. The knowledge block goes
-    after the brand brief so the brief stays the cached prefix."""
-    model = MODEL_FAST if fast else MODEL_SMART
+    after the brand brief so the brief stays the cached prefix. `task` (text | carousel | video)
+    picks that format's model and reasoning budget; see TASK_MODELS."""
+    effort = None
+    if fast:
+        model = MODEL_FAST
+    else:
+        model, effort = model_for(task)
     if knowledge is not None or channel:
         from . import knowledge as kb
         block = kb.context(knowledge or "", channel)
@@ -256,7 +300,30 @@ def complete(prompt: str, *, fast: bool = False, max_tokens: int = 1200, system_
         # does not parse costs a whole retried call -- the job queue retries `publish`-style work
         # up to four times, and a model call is not cheaper than a network one.
         extra["text"] = {"format": {"type": "json_object"}}
-    response = client().responses.create(
+    if effort:
+        extra["reasoning"] = {"effort": effort}
+    try:
+        response = _create(model, prompt, system_extra, max_tokens, extra)
+    except Exception as exc:  # noqa: BLE001 - narrowed below
+        if (model == MODEL_SMART and not effort) or not _refused(exc):
+            raise
+        log.warning("llm: %s refused (%s); retrying on %s", model, str(exc)[:160], MODEL_SMART)
+        extra.pop("reasoning", None)
+        model = MODEL_SMART
+        response = _create(model, prompt, system_extra, max_tokens, extra)
+    _log_usage(model, response)
+    return _text_of(response)
+
+
+def _refused(exc: Exception) -> bool:
+    """A 400/404 about the request itself (unknown model, unsupported parameter), as opposed
+    to a network fault or an outage, which retrying on another model would not fix."""
+    status = getattr(exc, "status_code", None)
+    return status in (400, 404, 422)
+
+
+def _create(model: str, prompt: str, system_extra: str, max_tokens: int, extra: dict):
+    return client().responses.create(
         model=model,
         # The brand brief is the system prompt. `instructions` is the Responses API's field for
         # it, and keeping it there rather than as a leading input message means it cannot be
@@ -272,8 +339,6 @@ def complete(prompt: str, *, fast: bool = False, max_tokens: int = 1200, system_
         prompt_cache_key=CACHE_KEY,
         **extra,
     )
-    _log_usage(model, response)
-    return _text_of(response)
 
 
 def complete_json(prompt: str, **kw) -> dict:
@@ -396,7 +461,8 @@ Teach something genuinely useful (backtesting pitfalls, overfitting, fees/slippa
 crypto tax mechanics, risk sizing, how Signal Trace explains a trade). Mention VyomQuant at most once.
 Native to the platform's culture; no generic marketing voice.
 JSON keys: title, body.""", max_tokens=2500,
-                         knowledge=f"{topic} {angle or ''} {instruction or ''}", channel=channel)
+                         knowledge=f"{topic} {angle or ''} {instruction or ''}", channel=channel,
+                         task="video" if channel in VIDEO_CHANNELS else "text")
 
 
 def creator_content_ideas(creator: dict) -> dict:

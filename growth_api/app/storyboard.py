@@ -159,7 +159,7 @@ Scenes:
 Return JSON: {{"scenes": [{{"i": 0, "template": "title", "props": {{...}}}}, ...]}} with one entry
 per scene index, in order."""
     data = llm.complete_json(prompt, max_tokens=min(6000, 220 * len(texts) + 400),
-                             knowledge=knowledge)
+                             knowledge=knowledge, task="video")
     by_index = {}
     for entry in data.get("scenes") or []:
         try:
