@@ -1,0 +1,22 @@
+# On the GPU instance: docker compose up -d --build
+# The model (~5 GB) downloads into the voxcpm-data volume on first start and is reused after.
+services:
+  voxcpm:
+    build: .
+    restart: always          # comes back by itself every time the instance is started
+    ports:
+      - "8808:8808"          # reachable only through the security group (worker's private IP)
+    environment:
+      VOXCPM_API_KEY: ${VOXCPM_API_KEY:?set VOXCPM_API_KEY in .env}
+      VOXCPM_VOICE_PROMPT: ${VOXCPM_VOICE_PROMPT:-A calm, confident, clear male narrator with a neutral Indian accent}
+    volumes:
+      - voxcpm-data:/data
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+volumes:
+  voxcpm-data:

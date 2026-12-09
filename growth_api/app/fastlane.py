@@ -34,7 +34,7 @@ log = logging.getLogger(__name__)
 #: no kind here is in `jobs.HEAVY_KINDS` (carousel rendering is heavy, so the worker takes it).
 FAST_KINDS: tuple[str, ...] = (
     "autopilot_generate", "autopilot_file_video",
-    "video_research", "video_script", "video_compliance", "video_seo",
+    "video_research", "video_script", "video_compliance", "video_storyboard", "video_seo",
     "media_plan", "publish_attach_variants",
 )
 
@@ -83,6 +83,7 @@ def tick_once(limit: int = 2) -> int:
 
 def _loop() -> None:
     last_sweep = 0.0
+    listener = jobs.Listener()
     while not _stop.is_set():
         ran = 0
         try:
@@ -94,7 +95,12 @@ def _loop() -> None:
             ran = tick_once()
         except Exception:  # noqa: BLE001 - the lane must outlive a DB blip
             log.exception("fastlane: pass failed")
-        _stop.wait(0.2 if ran else _interval())
+        if ran:
+            _stop.wait(0.2)
+        else:
+            # Wake on a newly queued fast-lane job (LISTEN/NOTIFY), else at the sweep interval.
+            listener.wait(min(SWEEP_EVERY_SECONDS, max(_interval(), 15)), kinds())
+    listener.close()
 
 
 def start() -> bool:

@@ -24,11 +24,13 @@ email, `classify_reply` sends the body of a real person's reply, and `write_repo
 company's own funnel metrics. So `store=False` is set on every request and is not a parameter --
 an opt-in to retention belongs in a decision with an audit record, not in a keyword argument.
 """
+import contextlib
 import hashlib
 import json
 import logging
 import os
 import re
+import threading
 from pathlib import Path
 
 from openai import OpenAI
@@ -177,6 +179,26 @@ def _text_of(response) -> str:
     return "".join(parts).strip()
 
 
+#: Per-thread usage accumulator, opened by `usage_meter()`. A pipeline stage wraps its work in
+#: it to learn what that stage spent, without every prompt helper returning its usage.
+_METER = threading.local()
+
+
+@contextlib.contextmanager
+def usage_meter():
+    """Collect tokens and cost of every model call made on this thread inside the block."""
+    previous = getattr(_METER, "totals", None)
+    totals = {"input_tokens": 0, "output_tokens": 0, "calls": 0, "cost_usd": 0.0}
+    _METER.totals = totals
+    try:
+        yield totals
+    finally:
+        _METER.totals = previous
+        if previous is not None:
+            for key in totals:
+                previous[key] += totals[key]
+
+
 def _log_usage(model: str, response) -> None:
     """One line per call: tokens, how much came from cache, and what it cost.
 
@@ -204,6 +226,13 @@ def _log_usage(model: str, response) -> None:
             money = f" cost=${cost:.6f}"
         hit = f" cached={cached}({cached / inp * 100:.0f}%)" if inp else ""
         rsn = f" reasoning={reasoning}" if reasoning else ""
+        meter = getattr(_METER, "totals", None)
+        if meter is not None:
+            meter["input_tokens"] += inp
+            meter["output_tokens"] += out
+            meter["calls"] += 1
+            if rates:
+                meter["cost_usd"] += cost
         log.info("llm %s in=%d%s out=%d%s%s", model, inp, hit, out, rsn, money)
     except Exception:  # noqa: BLE001 - never let accounting break a draft
         log.debug("llm usage logging failed", exc_info=True)

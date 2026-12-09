@@ -199,10 +199,14 @@ def journey(project: dict) -> dict:
     if status == "blocked":
         return {"step": -1, "label": "Needs attention", "link": link,
                 "action": f"<a class=btn href='{link}'>See what stopped it →</a>"}
+    if status == "awaiting_script" and (project.get("artefacts") or {}).get("engine") == \
+            "storyboard":
+        return {"step": 1, "label": "Storyboard ready: check the scenes", "link": link,
+                "action": f"<a class=btn href='{link}#storyboard'>Review the scenes →</a>"}
     if status == "awaiting_script":
         return {"step": 1, "label": "Script ready: approve it", "link": link,
                 "action": f"<a class=btn href='{link}'>Read &amp; approve the script →</a>"}
-    if stage in ("research", "script", "compliance"):
+    if stage in ("research", "script", "compliance", "storyboard"):
         return {"step": 0, "label": "Writing the script (about a minute)", "action": "",
                 "link": link}
     if stage in ("voiceover", "broll", "render", "seo"):
@@ -483,9 +487,21 @@ async def video_changes(project_id: int, request: Request, user=Depends(require_
     withdraw_filed(project_id, org_id, user, note or "Replaced by a new version.")
     q("""UPDATE video_projects SET artefacts = artefacts || '{"script_approved": true}'::jsonb
           WHERE id = %s""", (project_id,))
+    from . import storyboard, storyboardui
+    storyboard_project = storyboard.engine_of(project["artefacts"] or {}) == storyboard.ENGINE
     if kind == "script":
+        if storyboard_project:
+            storyboardui.hold_for_review(project_id)
         video.edit_narration(project_id, narration, actor_id=user["id"])
-        what = "the new script is being checked, voiced and rendered"
+        what = ("the new script is being checked and split into scenes for you to review"
+                if storyboard_project else "the new script is being checked, voiced and rendered")
+    elif storyboard_project:
+        storyboardui.open_for_edits(project_id)
+        audit("video.changes", str(project_id), f"{kind}: {note[:200]}")
+        return RedirectResponse(f"/admin/video/{project_id}?msg=" + quote_plus(
+            "Change any scene below (what is said, the picture, the words on screen), then "
+            "press Make new version. Only the scenes you change are re-made.")
+            + "#storyboard", status_code=303)
     else:
         video.retry_stage(project_id, "broll", actor_id=user["id"])
         what = "new footage is being gathered and the video re-rendered"

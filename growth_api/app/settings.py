@@ -152,7 +152,29 @@ SECTIONS: tuple[Section, ...] = (
          Field("VIDEO_VISUAL_SOURCE", "Footage source", "choice",
                "mixed = Veo scenes first, Pexels fills the rest.",
                ("mixed", "pexels", "veo", "creative")),
-         _flag("VIDEO_DISCLAIMER_IN_VIDEO", "Burn the risk disclaimer into every video")),
+         _flag("VIDEO_DISCLAIMER_IN_VIDEO", "Burn the risk disclaimer into every video"),
+         Field("VIDEO_ENGINE", "Video engine", "choice",
+               "storyboard = scene-by-scene motion graphics with word-level captions (edit any "
+               "scene, only changed scenes re-render). classic = narration over b-roll.",
+               ("storyboard", "classic")),
+         Field("VIDEO_VOICE_PROVIDER", "Voice", "choice",
+               "edge-tts is free. voxcpm is VoxCPM2 on your own GPU server (infra/voxcpm), "
+               "started only while a video is voiced; edge-tts is used if it is unreachable.",
+               ("edge-tts", "voxcpm")),
+         Field("VIDEO_TTS_VOICE", "edge-tts voice", "text",
+               "e.g. en-US-GuyNeural, en-IN-PrabhatNeural, hi-IN-MadhurNeural.",
+               placeholder="en-US-GuyNeural"),
+         Field("VOXCPM_URL", "VoxCPM server URL", "text",
+               "Private address of the GPU server, e.g. http://10.0.1.20:8808",
+               placeholder="http://10.0.1.20:8808"),
+         Field("VOXCPM_API_KEY", "VoxCPM server token", "secret",
+               "The VOXCPM_API_KEY the server was started with."),
+         Field("VOXCPM_INSTANCE_ID", "VoxCPM GPU instance id (on-demand)", "text",
+               "When set, the worker starts this EC2 instance for a voiceover and stops it "
+               "after VOXCPM_IDLE_MINUTES (default 10) idle."),
+         Field("VOXCPM_VOICE_PROMPT", "VoxCPM voice description", "text",
+               "Used when the server has no reference clip, e.g. 'A calm, confident Indian "
+               "male narrator'.")),
         ("Get a free Pexels key at pexels.com/api and paste it here.",
          "Start the media worker (see the Video engine card above) — the web host has no FFmpeg "
          "by design."),

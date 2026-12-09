@@ -114,6 +114,8 @@ services:
     # the end of it. A render killed halfway leaves a job in `running` for `reap()` to recover
     # a lease later, which costs JOB_LEASE_MINUTES of delay.
     stop_grace_period: 5m
+    # Headless Chrome (HyperFrames motion graphics) crashes on Docker's 64 MB /dev/shm default.
+    shm_size: 1gb
     # A ceiling, not a target. Unbounded FFmpeg on a shared host invites the kernel OOM killer,
     # and the same reasoning as the n8n cap in docker-compose.lean.yml applies: capped, Docker
     # kills the worker and a restart brings it back.

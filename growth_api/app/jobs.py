@@ -173,7 +173,8 @@ _SWEEPS: tuple[tuple[str, str], ...] = (("publishing", "sweep_due"),
                                         ("media", "sweep_unplanned"),
                                         ("social.inbox", "sweep_comments"),
                                         ("social.plugs", "sweep_plugs"),
-                                        ("webhooks", "sweep_events"))
+                                        ("webhooks", "sweep_events"),
+                                        ("voxcpm", "sweep_idle"))
 
 
 def run_sweeps() -> list[str]:
@@ -255,6 +256,75 @@ def enqueue(
     if existing is None:  # pragma: no cover - the key is unique and the insert conflicted
         raise RuntimeError("job insert conflicted but no row carries the key")
     return existing
+
+
+# ---------------- wake-ups ----------------
+
+class Listener:
+    """Sleep until a job is queued, instead of polling the table.
+
+    Migration 039 adds an AFTER INSERT trigger on `jobs` that runs `pg_notify('growth_jobs',
+    kind)`. A worker that found nothing to do waits here on its own LISTEN connection and wakes
+    the moment a job of a kind it runs is inserted. That is the back-pressure answer without a
+    second service: PostgreSQL already has a pub/sub channel, and the poll it replaces drops
+    from every few seconds to a slow fallback (`max_wait`), which also covers jobs scheduled for
+    later (`run_after`) and retries, neither of which inserts a row.
+    """
+
+    CHANNEL = "growth_jobs"
+
+    def __init__(self) -> None:
+        self._conn = None
+
+    def _connect(self):
+        import psycopg
+
+        from .db import DSN
+
+        self._conn = psycopg.connect(DSN, autocommit=True)
+        self._conn.execute(f"LISTEN {self.CHANNEL}")
+
+    def close(self) -> None:
+        try:
+            if self._conn is not None:
+                self._conn.close()
+        except Exception:  # noqa: BLE001
+            pass
+        self._conn = None
+
+    def wait(self, max_wait: float, kinds: tuple[str, ...] | None = None) -> bool:
+        """Block up to `max_wait` seconds (less when a queued job falls due sooner). Returns
+        True when woken by a matching job."""
+        timeout = max(0.5, min(max_wait, _seconds_until_due(kinds, max_wait)))
+        deadline = time.monotonic() + timeout
+        try:
+            if self._conn is None or self._conn.closed:
+                self._connect()
+            while True:
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    return False
+                for note in self._conn.notifies(timeout=left, stop_after=1):
+                    if kinds is None or note.payload in kinds:
+                        return True
+        except Exception:  # noqa: BLE001 - fall back to a plain sleep on a broken connection
+            log.debug("job listener failed; sleeping instead", exc_info=True)
+            self.close()
+            time.sleep(min(timeout, 5))
+            return False
+
+
+def _seconds_until_due(kinds: tuple[str, ...] | None, cap: float) -> float:
+    """Seconds until the earliest queued job of these kinds is due (cap when none)."""
+    try:
+        row = one("""SELECT EXTRACT(EPOCH FROM (min(run_after) - now())) AS s FROM jobs
+                      WHERE status = 'queued' AND (%s::text[] IS NULL OR kind = ANY(%s::text[]))""",
+                  (list(kinds) if kinds else None, list(kinds) if kinds else None))
+        if row and row["s"] is not None:
+            return max(0.0, float(row["s"]))
+    except Exception:  # noqa: BLE001
+        pass
+    return cap
 
 
 # ---------------- claim and run ----------------

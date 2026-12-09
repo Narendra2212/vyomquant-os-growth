@@ -44,9 +44,10 @@ from . import jobs, safe
 
 log = logging.getLogger("growth.worker")
 
-#: Seconds between ticks when the previous tick found nothing. A claim is one indexed UPDATE, so
-#: polling this often is cheap; the interval exists to keep an idle worker from spinning.
-IDLE_SLEEP = int(os.getenv("WORKER_IDLE_SECONDS", "10"))
+#: Longest an idle worker waits before looking at the queue again. It normally wakes much sooner:
+#: a new job wakes it through LISTEN/NOTIFY (`jobs.Listener`), and a job scheduled for later
+#: shortens the wait to its due time. So this is a safety net, not a polling interval.
+IDLE_SLEEP = int(os.getenv("WORKER_IDLE_SECONDS", "60"))
 
 #: Seconds between ticks when the previous tick did work. Short, because a Veo poll chain
 #: advances one step per tick and the campaign's wall time is the sum of those steps.
@@ -120,6 +121,7 @@ def main() -> int:
         log.info("capability %-12s %-13s %s", name, "ok" if ok else "MISSING", why)
 
     last_beat = 0.0
+    listener = jobs.Listener()
     kinds_label = ",".join(kinds) if kinds else "all"
     while not _stop:
         # Heartbeat with capabilities, so the setup page can say "video engine online" and the
@@ -143,8 +145,10 @@ def main() -> int:
             log.info("tick %s", result)
             time.sleep(BUSY_SLEEP)
         else:
-            time.sleep(IDLE_SLEEP)
+            # Woken by a queued job of a kind this worker runs, or by the next due time.
+            listener.wait(min(IDLE_SLEEP, HEARTBEAT_SECONDS), kinds)
 
+    listener.close()
     log.info("worker %s stopped", jobs.WORKER_ID)
     return 0
 
