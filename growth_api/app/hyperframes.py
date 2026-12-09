@@ -36,7 +36,7 @@ log = logging.getLogger(__name__)
 
 #: Bumped whenever a template's look changes, so cached scene renders made with the old look
 #: are not reused.
-TEMPLATE_VERSION = "1"
+TEMPLATE_VERSION = "2"
 
 HOME = Path(os.getenv("HYPERFRAMES_HOME", "/opt/hyperframes"))
 RENDER_TIMEOUT = int(os.getenv("HYPERFRAMES_TIMEOUT_SECONDS", "900"))
@@ -159,6 +159,12 @@ TEMPLATES: dict[str, dict] = {
                 "fields": {"left_title": 30, "left_items": [3, 50],
                            "right_title": 30, "right_items": [3, 50]},
                 "use": "two approaches with their trade-offs"},
+    "chart": {"label": "Bar chart (data)", "visual": "motion",
+              "fields": {"title": 60, "labels": [6, 22], "values": [6, 14], "unit": 12,
+                         "note": 90},
+              "use": "compare up to 6 factual numbers (fees, counts, prices, durations) as "
+                     "animated bars; values are plain numbers; never returns, profits or win "
+                     "rates"},
     "quote": {"label": "Quote / key line", "visual": "motion",
               "fields": {"text": 160, "attribution": 50},
               "use": "one line worth pausing on"},
@@ -171,6 +177,11 @@ TEMPLATES: dict[str, dict] = {
     "stock": {"label": "Stock footage", "visual": "stock",
               "fields": {"query": 60, "caption": 90},
               "use": "atmosphere; `query` is a 2-4 word stock video search"},
+    "ai_video": {"label": "AI footage (self-hosted Wan 2.2)", "visual": "generated",
+                 "fields": {"prompt": 300, "caption": 90},
+                 "use": "cinematic b-roll generated on our GPU: `prompt` describes one shot "
+                        "(subject, setting, camera move, lighting); no people, faces, text or "
+                        "logos. Slow and costly: at most a few per video"},
 }
 
 
@@ -253,6 +264,13 @@ h2{{font-size:{int(60*unit)}px;line-height:1.1;margin:0 0 {int(36*unit)}px;font-
  padding:{int(40*unit)}px}}
 .col h3{{font-size:{int(46*unit)}px;margin:0 0 {int(24*unit)}px;color:{acc}}}
 .col .item{{font-size:{int(36*unit)}px}}
+.chart{{display:flex;flex-direction:column;gap:{int(22*unit)}px;margin:{int(10*unit)}px 0}}
+.crow{{display:flex;align-items:center;gap:{int(20*unit)}px;font-size:{int(36*unit)}px}}
+.clab{{flex:0 0 {int((240 if portrait else 340)*unit)}px;color:{fg}dd}}
+.ctrack{{flex:1;height:{int(46*unit)}px;background:{fg}12;border-radius:{int(10*unit)}px;
+ overflow:hidden}}
+.cbar{{height:100%;background:linear-gradient(90deg,{acc},{acc}aa);border-radius:{int(10*unit)}px}}
+.cval{{flex:0 0 {int(170*unit)}px;font-weight:800;text-align:right}}
 .quote{{font-size:{int(68*unit)}px;line-height:1.2;font-weight:800}}
 .mark{{font-size:{int(200*unit)}px;line-height:.6;color:{acc};font-weight:900}}
 .brand{{position:absolute;left:{int(60*unit)}px;top:{int(50*unit)}px;font-size:{int(30*unit)}px;
@@ -316,6 +334,28 @@ def _template_body(template: str, p: dict, e, portrait: bool, page_label: str,
         return (f'<div class="wrap"><div class="cols">{col(p.get("left_title"), p.get("left_items"))}'
                 f'{col(p.get("right_title"), p.get("right_items"))}</div></div>',
                 _stagger(".a", 0.3, 0.4))
+    if template == "chart":
+        labels, values = p.get("labels") or [], p.get("values") or []
+        nums = []
+        for raw in values:
+            try:
+                nums.append(float(str(raw).replace(",", "").strip().rstrip("%")))
+            except ValueError:
+                nums.append(0.0)
+        pairs = list(zip(labels, nums))[:6]
+        top = max([abs(n) for _, n in pairs] or [1]) or 1
+        unit = e(p.get("unit"))
+        bars = "".join(
+            f'<div class="crow"><div class="clab">{e(label)}</div><div class="ctrack">'
+            f'<div class="cbar" style="width:{max(2, abs(n) / top * 100):.1f}%"></div></div>'
+            f'<div class="cval">{n:g}{unit}</div></div>' for label, n in pairs)
+        return (f'<div class="wrap"><h2 class="a">{e(p.get("title"))}</h2>'
+                f'<div class="chart">{bars}</div><div class="sub a">{e(p.get("note"))}</div>'
+                f'</div>',
+                _stagger(".a", 0.15, 0.2) +
+                'tl.fromTo(".cbar",{scaleX:0},{scaleX:1,duration:0.9,ease:"power3.out",'
+                'stagger:0.15,transformOrigin:"left center"},0.5);'
+                'tl.fromTo(".cval",{opacity:0},{opacity:1,duration:0.4,stagger:0.15},0.9);')
     if template == "quote":
         return (f'<div class="wrap"><div class="mark a">&ldquo;</div>'
                 f'<div class="quote a">{e(p.get("text"))}</div>'

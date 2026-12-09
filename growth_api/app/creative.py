@@ -2191,7 +2191,7 @@ asset goes to <a href="/admin/publishing">publishing approvals</a> like any othe
 <h2>Where to work</h2>
 <div class=card><div class=row>
 <a class=btn href="/admin/creative/obs">OBS recording</a>
-<a class="btn ghost" href="/admin/veo">Veo video generation</a>
+<a class="btn ghost" href="/admin/video">AI footage (self-hosted, in the storyboard)</a>
 <a class=btn href="/admin/creative/vizard">Vizard AI clipping</a>
 <a class="btn ghost" href="/admin/creative/adobe">Adobe Express design</a>
 <a class=btn href="/admin/creative/composer">FFmpeg composer</a>

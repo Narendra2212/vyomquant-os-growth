@@ -65,7 +65,6 @@ STAGES: tuple[Stage, ...] = (
         Tab("Schedules", "/admin/autopilot"),
         Tab("Write a post", "/admin/social/compose"),
         Tab("Videos", "/admin/video"),
-        Tab("AI footage", "/admin/veo"),
         Tab("Clips & design", "/admin/creative"),
         Tab("Media library", "/admin/media"),
         Tab("Long-form", "/admin/studio", min_role="editor"),

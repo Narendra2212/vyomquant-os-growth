@@ -28,7 +28,9 @@ def _video_jobs(project_id: int) -> dict[str, str]:
 
 
 def _at_compliance_done(owner, **kw) -> dict:
-    """A project whose script stage has run, with compliance just finished."""
+    """A classic project whose script stage has run, with compliance just finished. (The
+    storyboard engine's pause comes after its scenes; see tests/test_storyboard.py.)"""
+    kw.setdefault("engine", "classic")
     row = video.create_project(org_id=1, topic="Walk-forward", pillar="educational",
                                created_by=owner["id"], **kw)
     q("""UPDATE video_projects SET stage = 'compliance',
