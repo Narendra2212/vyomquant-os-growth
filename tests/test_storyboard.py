@@ -723,6 +723,26 @@ def test_pixabay_picks_a_large_enough_rendition(monkeypatch):
     assert storyboard.pixabay_pick("trading desk", "k") == "https://x/m.mp4"
 
 
+def test_stock_download_names_a_user_agent(monkeypatch, tmp_path):
+    """Pixabay's CDN answers Python's default user agent with 403, so every stock scene fell
+    back to a title card until the download named one."""
+    import urllib.request
+
+    seen = []
+    monkeypatch.setenv("PIXABAY_API_KEY", "k")
+    monkeypatch.setattr(storyboard, "pixabay_pick", lambda q, k: "https://cdn.example/v.mp4")
+
+    def fake_urlopen(req, timeout=0):
+        seen.append(req)
+        raise RuntimeError("stop after the request")
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    with pytest.raises(RuntimeError):
+        storyboard._render_stock({"query": "desk"}, 3, (1280, 720), tmp_path / "o.mp4", tmp_path)
+    assert isinstance(seen[0], urllib.request.Request)
+    assert "Python-urllib" not in (seen[0].get_header("User-agent") or "Python-urllib")
+
+
 @pytest.mark.skipif(not FFMPEG, reason="needs ffmpeg")
 def test_final_mix_is_mastered_to_streaming_loudness(tmp_path):
     quiet = tmp_path / "q.mp4"
