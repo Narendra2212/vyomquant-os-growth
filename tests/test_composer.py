@@ -130,10 +130,10 @@ class TestVisualSource:
         script, the voiceover and the compliance decision in one statement."""
         user = make_user()
         campaign = make_campaign(user["org_id"], artefacts=READY)
-        videostudio.set_visual_source(campaign["id"], user["org_id"], "veo")
+        videostudio.set_visual_source(campaign["id"], user["org_id"], "creative")
         art = one("SELECT artefacts FROM video_projects WHERE id = %s",
                   (campaign["id"],))["artefacts"]
-        assert art["visual_source"] == "veo"
+        assert art["visual_source"] == "creative"
         assert art["voiceover"]["key"] == "vo/key.mp3", "the voiceover artefact was lost"
         assert art["script"]["short_hook"] == "hook"
 
@@ -165,11 +165,11 @@ class TestVisualSource:
         """So "why did this render use stock footage" is answerable after the fact."""
         user = make_user()
         campaign = make_campaign(user["org_id"])
-        videostudio.set_visual_source(campaign["id"], user["org_id"], "pexels",
+        videostudio.set_visual_source(campaign["id"], user["org_id"], "mixed",
                                       actor_id=user["id"])
         events = q("SELECT * FROM video_project_events WHERE project_id = %s",
                    (campaign["id"],))
-        assert any("pexels" in (e["detail"] or "") for e in events)
+        assert any("mixed" in (e["detail"] or "") for e in events)
 
     def test_every_source_the_pipeline_accepts_is_offered(self):
         """The UI's list and `video._visual_source`'s accepted set must agree, or the page
