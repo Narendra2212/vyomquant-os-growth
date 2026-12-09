@@ -85,6 +85,52 @@ FPS = int(os.getenv("VIDEO_FPS", "30"))
 #: it is an estimate and the subtitle builder rescales it against the real audio duration.
 WORDS_PER_MINUTE = int(os.getenv("VIDEO_WORDS_PER_MINUTE", "145"))
 
+#: Video lengths. A project carries `artefacts.length = {"kind", "seconds"}`; projects created
+#: before lengths existed have none and are the original long format.
+LENGTHS: dict[str, dict] = {
+    "short": {"label": "short (under a minute)", "seconds": 45, "beats": 1, "facts": "2-4",
+              "reengage": 0},
+    "standard": {"label": "3-5 minute", "seconds": 240, "beats": 4, "facts": "5-8",
+                 "reengage": 1},
+    "long": {"label": "9-11 minute", "seconds": 600, "beats": 7, "facts": "8-12",
+             "reengage": 2},
+}
+
+
+def resolve_length(choice: str = "", topic: str = "") -> dict:
+    """The length to make: an explicit choice, else a duration written in the topic
+    ("20 second", "3 min"), else the long format."""
+    import re
+
+    choice = (choice or "").strip().lower()
+    if choice in LENGTHS:
+        return {"kind": choice, "seconds": LENGTHS[choice]["seconds"]}
+    text = (topic or "").lower()
+    seconds = None
+    m = re.search(r"(\d{1,3})\s*(?:-|\s)?(?:s|sec|secs|second|seconds)\b", text)
+    if m:
+        seconds = int(m.group(1))
+    else:
+        m = re.search(r"(\d{1,2})\s*(?:-|\s)?(?:m|min|mins|minute|minutes)\b", text)
+        if m:
+            seconds = int(m.group(1)) * 60
+    if not seconds:
+        return {"kind": "long", "seconds": LENGTHS["long"]["seconds"]}
+    seconds = max(15, min(900, seconds))
+    kind = "short" if seconds <= 90 else "standard" if seconds <= 390 else "long"
+    return {"kind": kind, "seconds": seconds}
+
+
+def _length(project) -> dict:
+    found = (project.artefacts or {}).get("length") or {}
+    kind = found.get("kind") if found.get("kind") in LENGTHS else "long"
+    return {"kind": kind, "seconds": int(found.get("seconds") or LENGTHS[kind]["seconds"]),
+            **{k: v for k, v in LENGTHS[kind].items() if k != "seconds"}}
+
+
+def _target_words(length: dict) -> int:
+    return max(30, int(length["seconds"] * WORDS_PER_MINUTE / 60))
+
 #: Voice for edge-tts. Free and keyless, which is why the notebook chose it and why it survives
 #: the port. A different locale is a configuration change, not a code change: the voice name
 #: carries the language, so `en-US-GuyNeural` -> `hi-IN-MadhurNeural` is the whole edit.
@@ -232,7 +278,8 @@ MAX_PASTED_CHARS = 60_000
 
 
 def create_project(*, org_id: int, topic: str, pillar: str, created_by: int,
-                   script: str = "", direction: str = "", approve_script: bool = False) -> dict:
+                   script: str = "", direction: str = "", approve_script: bool = False,
+                   length: str = "") -> dict:
     """Start a project and queue its first stage.
 
     `topic` may be empty, which is the notebook's AUTO mode: the research stage picks within the
@@ -262,6 +309,8 @@ def create_project(*, org_id: int, topic: str, pillar: str, created_by: int,
         artefacts["direction"] = direction.strip()[:MAX_DIRECTION_CHARS]
     if approve_script and not script:
         artefacts["approve_script"] = True
+    if not script:
+        artefacts["length"] = resolve_length(length, topic)
     row = one("""INSERT INTO video_projects (org_id, topic, pillar, created_by, stage, status,
                                              artefacts)
                  VALUES (%s, %s, %s, %s, 'research', 'queued', %s::jsonb) RETURNING *""",
@@ -454,6 +503,7 @@ def _research(project: Project) -> tuple[dict, dict]:
     if project.artefacts.get("user_script"):
         return _research_from_script(project)
     pillar = project.pillar if project.pillar in PILLARS else "educational"
+    length = _length(project)
     ask = (f'Research this specific topic: "{project.topic}"' if project.topic
            else f"Choose the single best video topic for this pillar: {PILLARS[pillar]}")
 
@@ -463,7 +513,8 @@ def _research(project: Project) -> tuple[dict, dict]:
 
 Pillar: {PILLARS[pillar]}
 {_direction_block(project)}
-Produce the factual spine for a 9-11 minute faceless video. Every factual claim must be one of:
+Produce the factual spine for a {length['label']} faceless video (about {length['seconds']}
+seconds of narration). Every factual claim must be one of:
 a mechanism that is true by definition (how 1% TDS arithmetic works, what overfitting is, how
 fees compound against frequent trading), a documented market structure fact, or a capability
 from the product list in your brief. If you cannot support a claim, leave it out.
@@ -473,10 +524,10 @@ JSON keys:
   hook            one opening statement, no question mark, no numbers you cannot support
   audience        who this is for, one sentence
   knowledge_gap   what they currently get wrong, one sentence
-  facts           8-12 objects: {{"claim": ..., "basis": "why this is true", "hedge": true|false}}
+  facts           {length['facts']} objects: {{"claim": ..., "basis": "why this is true", "hedge": true|false}}
                   hedge=true for anything approximate; the script will phrase it as such
-  beats           exactly 7 objects: {{"title": ..., "point": ..., "takeaway": ...}}
-  reengage        exactly 2 strings: mid-roll re-engagement lines that tease what is coming
+  beats           exactly {length['beats']} objects: {{"title": ..., "point": ..., "takeaway": ...}}
+  reengage        exactly {length['reengage']} strings: mid-roll lines that tease what is coming
   broll           8-12 short visual search phrases, each 2-4 words, concrete and filmable
   caption_stats   the numbers worth putting on screen, as strings; empty list if none qualify
 """, max_tokens=3000, channel="youtube",
@@ -489,6 +540,19 @@ JSON keys:
     q("UPDATE video_projects SET title = %s, topic = coalesce(nullif(topic, ''), %s) WHERE id = %s",
       (topic, topic, project.id))
     return {"research": data}, {}
+
+
+def _narration_of(data: dict) -> str:
+    """The spoken text from a script answer. Some answers put it only in the sections, or nest
+    it; those are joined rather than thrown away."""
+    narration = data.get("narration")
+    if isinstance(narration, list):
+        narration = " ".join(str(x) for x in narration)
+    narration = str(narration or "").strip()
+    parts = [str(sec.get("narration") or "").strip() for sec in (data.get("sections") or [])
+             if isinstance(sec, dict)]
+    joined = " ".join(p for p in parts if p)
+    return joined if len(joined.split()) > len(narration.split()) else narration
 
 
 def _direction_block(project: Project) -> str:
@@ -533,7 +597,20 @@ def _script(project: Project) -> tuple[dict, dict]:
     beats = "\n".join(f"{i}. {b.get('title')}: {b.get('point')} -> {b.get('takeaway')}"
                       for i, b in enumerate(research.get("beats", []), 1))
 
-    data = llm.complete_json(f"""Write the script for a 9-11 minute faceless VyomQuant video.
+    length = _length(project)
+    words_wanted = _target_words(length)
+    short = length["kind"] == "short"
+    reengage = (f"RE-ENGAGEMENT LINES (spread them through the middle):\n"
+                f"{json.dumps(research.get('reengage', []))}\n" if length["reengage"] else "")
+    cta = ("End with one short call to action (one sentence): follow for more." if short else
+           "Close with a 20-30 second call to action: subscribe, and the free resource.")
+    short_key = ("short_hook  the same text as narration" if short else
+                 "short_hook  a 45-55 second standalone narration for the vertical cut: the hook "
+                 "plus the single\n              strongest beat, ending on \"the full breakdown "
+                 "is on the channel\"")
+    prompt = f"""Write the script for a {length['label']} faceless VyomQuant video.
+The narration must be about {words_wanted} words (within 15%), which is about
+{length['seconds']} seconds spoken.
 
 TITLE: {research.get('topic') or project.topic}
 HOOK TO OPEN WITH: {research.get('hook')}
@@ -543,37 +620,48 @@ WHAT THEY GET WRONG: {research.get('knowledge_gap')}
 USE ONLY THESE CLAIMS:
 {facts}
 
-FOLLOW THESE SEVEN BEATS IN ORDER:
+FOLLOW THESE BEATS IN ORDER:
 {beats}
 
-RE-ENGAGEMENT LINES (place one around 3 minutes and one around 6 minutes):
-{json.dumps(research.get('reengage', []))}
-{_direction_block(project)}
+{reengage}{_direction_block(project)}
 Requirements:
 - Open on the hook. No question. Not "in this video", not "today I will".
 - Each beat ends on one concrete thing the viewer can do.
 - Every number stated must come from the claim list above.
-- Close with a 25-30 second call to action: subscribe, and the free resource. No profit talk.
+- {cta} No profit talk.
 - Spoken register: short sentences, active voice, no filler, no emoji.
 
 JSON keys:
   narration   the spoken track only: continuous prose, no headings, no stage directions,
-              no bracketed markers. This is what the voice reads.
+              no bracketed markers. This is what the voice reads. About {words_wanted} words.
   sections    one object per beat plus hook and cta:
               {{"label": ..., "narration": ..., "broll": "2-4 word visual", "overlay": "on-screen
               text or empty"}}
-  short_hook  a 45-55 second standalone narration for the vertical cut: the hook plus the single
-              strongest beat, ending on "the full breakdown is on the channel"
-""", max_tokens=8000, channel="youtube",
-       knowledge=" ".join(str(x or "") for x in (project.topic, research.get("title"),
-                                                  research.get("knowledge_gap"))))
-
-    narration = (data.get("narration") or "").strip()
-    if len(narration.split()) < 400:
+  {short_key}
+"""
+    knowledge = " ".join(str(x or "") for x in (project.topic, research.get("title"),
+                                                research.get("knowledge_gap")))
+    minimum = min(400, max(25, int(words_wanted * 0.5)))
+    data: dict = {}
+    narration = ""
+    for attempt in range(2):
+        ask = prompt if attempt == 0 else (
+            prompt + f"\nYour previous answer had only {len(narration.split())} words of "
+                     f"narration. Write the full narration this time: about {words_wanted} "
+                     f"words, as one continuous text in the narration key.")
+        data = llm.complete_json(ask, max_tokens=8000 if not short else 2000,
+                                 channel="youtube", knowledge=knowledge)
+        narration = _narration_of(data)
+        if len(narration.split()) >= minimum:
+            break
+    if len(narration.split()) < minimum:
         raise StageBlocked(
-            f"The script stage produced {len(narration.split())} words of narration, which is "
-            f"under a minute of speech. Re-run it; if it repeats, the topic is probably too "
-            f"narrow for a 10-minute video.")
+            f"The script stage produced {len(narration.split())} words of narration twice; a "
+            f"{length['label']} video needs about {words_wanted}. Re-run it, or simplify the "
+            f"topic (a pasted outline works better in the 'Full script' or 'Direction' box).")
+    data["narration"] = narration
+    if short or not str(data.get("short_hook") or "").strip():
+        data["short_hook"] = narration if short else " ".join(narration.split()[:130])
     words = len(narration.split())
     return {"script": data, "estimated_minutes": round(words / WORDS_PER_MINUTE, 1)}, {}
 
