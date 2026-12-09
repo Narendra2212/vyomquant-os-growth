@@ -448,6 +448,10 @@ def normalise(fld: Field, raw: str) -> str:
         if not value.startswith("https://"):
             raise SettingError(f"{fld.label} must start with https://.")
         value = value.rstrip("/")
+    if fld.name.endswith("_URL") and not value.startswith(("http://", "https://")):
+        # Browsers autofill a saved login into a text box that sits above a password box;
+        # an e-mail address in GPU_MEDIA_URL once sent every GPU request nowhere.
+        raise SettingError(f"{fld.label} must start with http:// or https://.")
     if fld.name.startswith("CAROUSEL_") and fld.name != "CAROUSEL_HANDLE":
         if not (value.startswith("#") and len(value) in (4, 7)):
             raise SettingError(f"{fld.label} must be a hex colour like #4F8CFF.")

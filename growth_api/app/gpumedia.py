@@ -77,8 +77,15 @@ def touch(**extra) -> None:
       (STATE, json.dumps({"last_used": time.time(), **extra})))
 
 
-def url() -> str:
+def _fixed_url() -> str:
+    """Your own always-on server, if one is set. Anything that is not an http(s) URL is a
+    mistake (a browser once autofilled an e-mail address here), not a server: ignored."""
     fixed = _env("GPU_MEDIA_URL", "VOXCPM_URL").rstrip("/")
+    return fixed if fixed.startswith(("http://", "https://")) else ""
+
+
+def url() -> str:
+    fixed = _fixed_url()
     if fixed:
         return fixed
     ip = _state().get("ip") if auto_launch() else None
@@ -86,7 +93,7 @@ def url() -> str:
 
 
 def available() -> tuple[bool, str]:
-    if _env("GPU_MEDIA_URL", "VOXCPM_URL"):
+    if _fixed_url():
         return True, f"GPU server at {url()}"
     if auto_launch():
         return True, "a GPU instance is launched for each batch and deletes itself afterwards"
@@ -265,7 +272,7 @@ def _fits(state: dict, need: str) -> bool:
 
 def ensure_running(need: str = "voice", wait_seconds: int | None = None) -> None:
     """A server that can do `need` is answering, launching one if allowed and necessary."""
-    if healthy() and (not auto_launch() or _fits(_state(), need) or _env("GPU_MEDIA_URL")):
+    if healthy() and (not auto_launch() or _fits(_state(), need) or _fixed_url()):
         touch()
         return
     if not auto_launch():

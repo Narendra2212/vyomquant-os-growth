@@ -326,10 +326,12 @@ def _field_input(fld: settings.Field, st: dict, disabled: str) -> str:
     if fld.secret:
         hint = (f"stored ({st['source']}) — leave empty to keep" if st["is_set"]
                 else "paste to save")
-        return (f'{label}<input type=password name="{name}" autocomplete=off '
-                f'placeholder="{esc(hint)}"{disabled}>')
-    return (f'{label}<input name="{name}" value="{esc(st["value"])}" '
-            f'placeholder="{esc(fld.placeholder)}"{disabled}>')
+        # "new-password" is the value browsers honour: "off" still lets them fill a saved
+        # password here and the saved username into the text box above.
+        return (f'{label}<input type=password name="{name}" autocomplete=new-password '
+                f'data-lpignore=true data-1p-ignore placeholder="{esc(hint)}"{disabled}>')
+    return (f'{label}<input name="{name}" value="{esc(st["value"])}" autocomplete=off '
+            f'data-lpignore=true data-1p-ignore placeholder="{esc(fld.placeholder)}"{disabled}>')
 
 
 def _section_form(section: settings.Section, rows: dict, user) -> str:
