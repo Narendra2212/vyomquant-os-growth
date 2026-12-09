@@ -197,9 +197,12 @@ def test_visual_track_reads_only_what_it_uses_and_encodes_fast(monkeypatch, tmp_
     assert args[args.index("-preset") + 1] == "ultrafast"
     first_input = args.index("-i")
     assert args[first_input - 2] == "-t"
+    # The final encode is the one viewers see: quality over speed (intermediates stay fast).
     video._visual_track(clips, 30.0, video.LANDSCAPE, tmp_path / "v.mp4")
-    assert calls[-1][calls[-1].index("-preset") + 1] == video.X264_PRESET == "veryfast"
-    assert "medium" not in calls[-1]
+    final = calls[-1]
+    assert final[final.index("-preset") + 1] == video.X264_PRESET == "medium"
+    assert final[final.index("-crf") + 1] == "19"
+    assert final[final.index("-profile:v") + 1] == "high"
 
 
 def test_stock_footage_prefers_the_smallest_file_that_is_big_enough(monkeypatch):

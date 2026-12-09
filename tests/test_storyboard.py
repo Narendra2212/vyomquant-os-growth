@@ -753,3 +753,83 @@ def test_engines_page_lists_every_planned_repo(owner):
     for name in ("HyperFrames", "Wan 2.2", "VoxCPM2", "ACE-Step", "FLUX", "LTX-2.5", "ComfyUI"):
         assert name in page.text
     assert {e["status"] for e in engines.ENGINES} <= {"used", "available", "not used"}
+
+
+# ------------------------------------------------------------------ voices and looks
+
+def test_each_project_speaks_in_its_chosen_narrator(owner, monkeypatch, files, voice_calls):
+    from growth_api.app import looks
+
+    used = []
+    real = video.tts_voice
+    monkeypatch.setattr(video, "tts_voice", lambda: used.append(real()) or real())
+    _plan(monkeypatch, [])
+    p = _project(owner, art={"voice": "priya"})
+    _run("storyboard", p["id"])
+    _run("voiceover", p["id"])
+    assert set(used) == {looks.VOICES["priya"]["edge"]}
+    assert looks.CURRENT_VOICE.get() == looks.DEFAULT_VOICE      # reset after the stage
+    n = len(voice_calls)
+    q("""UPDATE video_projects SET artefacts = artefacts || '{"voice": "kabir"}'::jsonb
+          WHERE id = %s""", (p["id"],))
+    _run("voiceover", p["id"])
+    assert len(voice_calls) == 2 * n                               # new narrator, new voice
+
+
+def test_voxcpm_asks_the_gpu_for_the_projects_narrator(monkeypatch, tmp_path):
+    from growth_api.app import looks
+
+    seen = {}
+
+    def fake_post(path, body, destination, **kw):
+        seen.update(body)
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "sine=d=1",
+                        str(destination)], check=True)
+        return {"gpu_seconds": 1}
+
+    monkeypatch.setattr(gpumedia, "post", fake_post)
+    token = looks.CURRENT_VOICE.set("maya")
+    try:
+        voxcpm.synthesise("Hello.", tmp_path / "o.mp3", voice="x", rate="+0%")
+    finally:
+        looks.CURRENT_VOICE.reset(token)
+    assert seen["voice"] == "maya"
+    assert seen["input"] == f"({looks.VOICES['maya']['design']})Hello."
+
+
+def test_new_projects_store_voice_and_look_and_the_style_route_changes_them(owner):
+    p = video.create_project(org_id=1, topic="Fees", pillar="educational",
+                             created_by=owner["id"], voice="dev", theme="aurora")
+    assert (p["artefacts"]["voice"], p["artefacts"]["theme"]) == ("dev", "aurora")
+    junk = video.create_project(org_id=1, topic="Fees", pillar="educational",
+                                created_by=owner["id"], voice="nope", theme="nope")
+    assert (junk["artefacts"]["voice"], junk["artefacts"]["theme"]) == ("arjun", "midnight")
+    c = client_for(owner)
+    r = c.post(f"/admin/video/{p['id']}/style", data={"voice": "maya", "theme": "clean"},
+               follow_redirects=False)
+    assert r.status_code == 303
+    art = one("SELECT artefacts FROM video_projects WHERE id = %s", (p["id"],))["artefacts"]
+    assert (art["voice"], art["theme"]) == ("maya", "clean")
+    page = c.get("/admin/video")
+    assert "Narrator" in page.text and "Look" in page.text
+
+
+def test_theme_changes_the_scene_render_and_its_cache_key(owner, monkeypatch, files, tmp_path):
+    seen = []
+
+    def render(markup, destination, *, assets=None):
+        seen.append(markup)
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i",
+                        "color=s=320x180:d=1:r=30", "-pix_fmt", "yuv420p", str(destination)],
+                       check=True)
+        return destination
+
+    monkeypatch.setattr(hyperframes, "available", lambda: (True, "fake"))
+    monkeypatch.setattr(hyperframes, "render", render)
+    row = {"id": 9, "version": 1, "template": "title", "props": {"headline": "Hi"},
+           "audio": {"duration_s": 1}}
+    a = storyboard.render_scene(row, (1920, 1080), tmp_path, org_id=1, theme="sunset")
+    b = storyboard.render_scene(row, (1920, 1080), tmp_path, org_id=1, theme="terminal")
+    assert a["hash"] != b["hash"] and len(seen) == 2
+    assert "#f97316" in seen[0] and '"JetBrains Mono"' in seen[1]
+    assert 'tl.to("#fg",{opacity:0' in seen[0]                      # eases out before the cut

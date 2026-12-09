@@ -64,15 +64,19 @@ STAGE_PACING_SECONDS = int(os.getenv("VIDEO_STAGE_PACING_SECONDS", "0"))
 #: x264 speed for the deliverables. 'veryfast' is several times quicker than 'medium' on the
 #: worker's two cores for a barely visible difference at this bitrate, and every platform
 #: re-encodes uploads anyway. Set VIDEO_X264_PRESET=medium to trade time for file size.
-X264_PRESET = os.getenv("VIDEO_X264_PRESET", "veryfast").strip() or "veryfast"
-X264_CRF = os.getenv("VIDEO_X264_CRF", "21").strip() or "21"
+X264_PRESET = os.getenv("VIDEO_X264_PRESET", "medium").strip() or "medium"
+X264_CRF = os.getenv("VIDEO_X264_CRF", "19").strip() or "19"
 #: The silent visual track is re-encoded by the branding pass, so it is an intermediate: encoded
 #: as fast as possible at near-lossless quality, never published.
 INTERMEDIATE = ["-c:v", "libx264", "-preset", "ultrafast", "-crf", "16", "-pix_fmt", "yuv420p"]
 
 
 def _final_codec() -> list[str]:
-    return ["-c:v", "libx264", "-preset", X264_PRESET, "-crf", X264_CRF, "-pix_fmt", "yuv420p"]
+    # High profile, constant 30 fps and a 2-second keyframe interval: smooth seeking and the
+    # settings YouTube, Instagram and TikTok recommend for uploads. CRF 19 + medium is
+    # visibly cleaner on text and gradients than the old veryfast/21, at about 2x encode time.
+    return ["-c:v", "libx264", "-preset", X264_PRESET, "-crf", X264_CRF, "-profile:v", "high",
+            "-pix_fmt", "yuv420p", "-r", str(FPS), "-g", str(FPS * 2)]
 
 
 #: Target geometry. Landscape for the main cut, vertical for the short.
@@ -138,7 +142,13 @@ TTS_VOICE = os.getenv("VIDEO_TTS_VOICE", "en-US-GuyNeural")
 
 
 def tts_voice() -> str:
-    """The edge-tts voice as configured now (Setup can change it without a restart)."""
+    """The edge-tts voice: the current project's narrator when one is being voiced, else the
+    configured voice (Setup can change it without a restart)."""
+    from . import looks
+
+    chosen = looks.CURRENT_VOICE.get(None)
+    if chosen and chosen in looks.VOICES:
+        return looks.VOICES[chosen]["edge"]
     return os.getenv("VIDEO_TTS_VOICE", "").strip() or TTS_VOICE
 TTS_RATE = os.getenv("VIDEO_TTS_RATE", "+5%")
 
@@ -290,7 +300,8 @@ MAX_PASTED_CHARS = 60_000
 
 def create_project(*, org_id: int, topic: str, pillar: str, created_by: int,
                    script: str = "", direction: str = "", approve_script: bool = False,
-                   length: str = "", engine: str = "") -> dict:
+                   length: str = "", engine: str = "", voice: str = "",
+                   theme: str = "") -> dict:
     """Start a project and queue its first stage.
 
     `topic` may be empty, which is the notebook's AUTO mode: the research stage picks within the
@@ -318,7 +329,9 @@ def create_project(*, org_id: int, topic: str, pillar: str, created_by: int,
         artefacts["user_script"] = script
     if (direction or "").strip():
         artefacts["direction"] = direction.strip()[:MAX_DIRECTION_CHARS]
-    from . import storyboard
+    from . import looks, storyboard
+    artefacts["voice"] = voice if voice in looks.VOICES else looks.DEFAULT_VOICE
+    artefacts["theme"] = theme if theme in looks.THEMES else looks.DEFAULT_THEME
     artefacts["engine"] = engine if engine in (storyboard.ENGINE, "classic") \
         else storyboard.default_engine()
     # A pasted script is the operator's own words, but a storyboard project still shows its

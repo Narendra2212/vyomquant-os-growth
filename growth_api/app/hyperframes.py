@@ -36,7 +36,7 @@ log = logging.getLogger(__name__)
 
 #: Bumped whenever a template's look changes, so cached scene renders made with the old look
 #: are not reused.
-TEMPLATE_VERSION = "2"
+TEMPLATE_VERSION = "3"
 
 HOME = Path(os.getenv("HYPERFRAMES_HOME", "/opt/hyperframes"))
 RENDER_TIMEOUT = int(os.getenv("HYPERFRAMES_TIMEOUT_SECONDS", "900"))
@@ -219,7 +219,8 @@ def _hex(colour: str, fallback: str) -> str:
 
 def compose(template: str, props: dict, seconds: float, size: tuple[int, int], *,
             primary: str = "0x0A1628", accent: str = "0x1E6FD9", text: str = "0xFFFFFF",
-            brand_name: str = "VyomQuant", image: str = "", page_label: str = "") -> str:
+            brand_name: str = "VyomQuant", image: str = "", page_label: str = "",
+            font: str = "Inter") -> str:
     """One standalone HyperFrames composition for a scene."""
     width, height = size
     seconds = max(1.0, round(float(seconds), 2))
@@ -232,7 +233,8 @@ def compose(template: str, props: dict, seconds: float, size: tuple[int, int], *
 
     css = f"""
 html,body{{margin:0;background:{bg}}}
-#root{{position:absolute;inset:0;overflow:hidden;font-family:Inter,sans-serif;color:{fg}}}
+#root{{position:absolute;inset:0;overflow:hidden;font-family:"{e(font)}",Inter,sans-serif;
+ color:{fg}}}
 #bg{{position:absolute;inset:0;background:
  radial-gradient(circle at 20% 25%,{acc}55,transparent 45%),
  radial-gradient(circle at 85% 80%,{acc}33,transparent 50%),{bg}}}
@@ -304,6 +306,8 @@ h2{{font-size:{int(60*unit)}px;line-height:1.1;margin:0 0 {int(36*unit)}px;font-
 <script>
 const tl = gsap.timeline({{paused:true}});
 {script}
+// Leave the scene as smoothly as it arrived: the content eases out before the cut.
+tl.to("#fg",{{opacity:0,y:{int(-24*unit)},duration:0.32,ease:"power2.in"}},{max(0.5, seconds - 0.34):.2f});
 window.__timelines = window.__timelines || {{}};
 window.__timelines.main = tl;
 </script></body></html>"""

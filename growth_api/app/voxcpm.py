@@ -22,10 +22,15 @@ def available() -> tuple[bool, str]:
 def synthesise(text: str, destination: Path, *, voice: str, rate: str) -> Path:
     """One scene to an MP3. `voice`/`rate` are edge-tts vocabulary and ignored: the narrator is
     pinned on the server so every scene of every video has the same voice."""
-    prompt = os.getenv("VOXCPM_VOICE_PROMPT", "").strip()
+    from . import looks
+
+    narrator = looks.CURRENT_VOICE.get()
+    preset = looks.VOICES.get(narrator, looks.VOICES[looks.DEFAULT_VOICE])
+    prompt = preset["design"]
+    if narrator == looks.DEFAULT_VOICE and os.getenv("VOXCPM_VOICE_PROMPT", "").strip():
+        prompt = os.getenv("VOXCPM_VOICE_PROMPT", "").strip()   # Setup override for Arjun
     body = {"model": os.getenv("VOXCPM_MODEL", "openbmb/VoxCPM2"),
-            "input": f"({prompt}){text}" if prompt else text,
-            "voice": os.getenv("VOXCPM_VOICE", "narrator"), "response_format": "wav"}
+            "input": f"({prompt}){text}", "voice": narrator, "response_format": "wav"}
     with tempfile.TemporaryDirectory() as tmp:
         wav = Path(tmp) / "voice.wav"
         gpumedia.post("/v1/audio/speech", body, wav,
