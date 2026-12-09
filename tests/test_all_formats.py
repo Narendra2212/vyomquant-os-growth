@@ -169,7 +169,7 @@ def test_carousel_is_filed_for_connected_and_hand_platforms_and_only_connected_i
     review = client_for(owner).get("/admin/pipeline/review").text
     assert "carousel · 3 slides" in review
     for s in slides:
-        assert f"/admin/media/{s['id']}/download" in review
+        assert f"/admin/media/{s['id']}/stream" in review
 
     # The worker builds each platform's rendition; then the owner's pre-authorised release runs.
     for platform in targets:
@@ -193,11 +193,13 @@ def test_carousel_is_filed_for_connected_and_hand_platforms_and_only_connected_i
     assert pack.count("/download") == 3 and SAFE in pack
 
     # The slides page shows the images, not only the caption.
-    page = c.get(f"/admin/pipeline/item/{item_id}").text
-    assert "Slides <span class=muted>(3)" in page and SAFE in page
+    assert c.get(f"/admin/pipeline/item/{item_id}", follow_redirects=False
+                 ).headers["location"] == f"/admin/review/{item_id}"
+    page = c.get(f"/admin/review/{item_id}").text
+    assert page.count("alt='slide ") == 3 and SAFE in page
     assert page.index(f"/admin/media/{slides[0]['id']}/download") < page.index(
         f"/admin/media/{slides[2]['id']}/download")
-    assert f"/admin/pipeline/item/{item_id}" in c.get("/admin/pipeline/create").text
+    assert f"/admin/review/{item_id}" in c.get("/admin/pipeline/create").text
 
 
 # ------------------------------------------------------------------ video end to end

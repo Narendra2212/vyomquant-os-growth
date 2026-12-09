@@ -415,7 +415,24 @@ def _advance(project: Project, stage_done: str, artefacts: dict) -> None:
     if hold:
         _notify_script_ready(project)
         return
+    if nxt == "review":
+        _notify(project, "video_ready", "Video ready to watch and approve",
+                "The video is rendered. Watch it, then approve it or ask for a new version.")
     _queue(project.id, nxt, org_id=project.org_id)
+
+
+def _notify(project: "Project", kind: str, title: str, body: str) -> None:
+    try:
+        from . import notify
+        row = one("SELECT created_by FROM video_projects WHERE id = %s", (project.id,))
+        if row and row["created_by"]:
+            notify.notify([row["created_by"]], category="content", kind=kind, title=title,
+                          body=body, link=f"/admin/video/{project.id}",
+                          entity_type="video_project", entity_id=project.id,
+                          dedupe_key=f"{kind}:{project.id}:{int(__import__('time').time() // 60)}",
+                          org_id=project.org_id)
+    except Exception:  # noqa: BLE001 - a notification must never stop the pipeline
+        log.exception("could not notify %s for project %s", kind, project.id)
 
 
 def _notify_script_ready(project: "Project") -> None:

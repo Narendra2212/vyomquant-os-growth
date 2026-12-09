@@ -6,13 +6,14 @@ import secrets
 
 import pytest
 
-from growth_api.app import auth, llm, main, media, publishing, social
-from growth_api.app.db import one, q
-from growth_api.app.social import postiz, rest
-
 from tests.test_social_meta import (CLEAN, approved_target, clean, make_destination,  # noqa: F401
                                     manager, migrated, user)
 from tests.test_social_postiz import FakePostiz, postiz_on  # noqa: F401
+
+from growth_api.app import auth, llm, main, media, publishing, social  # noqa: E402
+from growth_api.app.db import one, q  # noqa: E402
+from growth_api.app.social import postiz, rest  # noqa: E402
+
 
 CHANNELS = [
     {"id": "ch-rd", "identifier": "reddit", "name": "VQ Reddit", "disabled": False},

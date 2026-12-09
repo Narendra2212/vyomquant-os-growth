@@ -12,11 +12,12 @@ from pathlib import Path
 
 import pytest
 
-from growth_api.app import autopilot, fastlane, jobs, video
-from growth_api.app.db import one, q
-
 from tests.test_all_formats import SAFE, client_for, fakes, owner  # noqa: F401
 from tests.test_social_meta import clean, make_destination, migrated, user  # noqa: F401
+
+from growth_api.app import autopilot, fastlane, jobs, video  # noqa: E402
+from growth_api.app.db import one, q  # noqa: E402
+
 
 NARRATION = " ".join([SAFE] * 30)
 
