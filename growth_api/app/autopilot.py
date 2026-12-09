@@ -401,15 +401,25 @@ def autopilot_generate_job(job: dict) -> dict:
 # ---------------------------------------------------------------------------------------------
 
 def carousel_copy(topic: str, angle: str) -> dict:
-    """Slide copy and a caption from the model. Shape: {slides:[{heading,text}], caption}."""
+    """Designed slide copy and a caption from the model.
+
+    Shape: {slides: [{kind, ...fields}], caption}. `kind` picks the slide design in
+    carouselhtml (cover, point, stat, list, quote, chart, compare, cta)."""
+    from . import carouselhtml
+
     out = llm.complete_json(
-        f"Write a 6-slide educational Instagram/LinkedIn carousel for VyomQuant about: {topic}\n"
-        f"Angle: {llm.ANGLES.get(angle, '')}\n"
-        "Slide 1 is a hook (heading only, max 9 words). Slides 2-5 each teach one point: heading "
-        "max 7 words, text max 35 words. Slide 6 is a takeaway plus a soft call to try "
-        "VyomQuant's free backtester. No profit, return or win-rate claims; no guarantees.\n"
-        "JSON keys: slides (list of objects with heading and text), caption (under 1500 "
-        "characters, ends with 5 relevant hashtags).", max_tokens=2500,
+        f"Design a 7-9 slide educational Instagram/LinkedIn carousel for VyomQuant about: "
+        f"{topic}\nAngle: {llm.ANGLES.get(angle, '')}\n"
+        "Each slide has a `kind` and that kind's fields:\n"
+        f"{carouselhtml.prompt_spec()}\n"
+        "Rules: slide 1 is `cover` (a scroll-stopping hook). The last slide is `cta` (a soft "
+        "invitation to try VyomQuant's free backtester). In between, vary the kinds -- teach "
+        "with `point` and `list`, make one idea memorable with `quote`, and use `stat`, "
+        "`chart` or `compare` only for real, factual numbers or trade-offs. Keep every field "
+        "within its word limit. No profit, return or win-rate claims, no guarantees, no "
+        "testimonials.\n"
+        "JSON keys: slides (list of slide objects), caption (under 1500 characters, ends "
+        "with 5 relevant hashtags).", max_tokens=3500,
         knowledge=f"{topic} {angle}", channel="instagram")
     slides = [s for s in (out.get("slides") or []) if isinstance(s, dict)]
     if len(slides) < 2:
@@ -453,7 +463,8 @@ def autopilot_carousel_job(job: dict) -> dict:
     try:
         copy = carousel_copy(run["topic"], run["angle"])
         assets = carousel.render(copy["slides"], org_id=plan["org_id"],
-                                 slug=f"autopilot-{plan['id']}-{run_id}")
+                                 slug=f"autopilot-{plan['id']}-{run_id}",
+                                 theme=str(plan.get("carousel_theme") or ""))
     except Exception as exc:  # noqa: BLE001
         if (job.get("attempts") or 1) >= (job.get("max_attempts") or 3):
             _finish_run(run_id, "failed", f"Carousel could not be produced: {exc}")
@@ -461,7 +472,9 @@ def autopilot_carousel_job(job: dict) -> dict:
     caption = copy["caption"] or run["topic"]
     fixed = {"instagram": (run["topic"], caption, {})}
     outline = " Slides: " + " | ".join(
-        f"{s.get('heading', '')}: {s.get('text', '')}" for s in copy["slides"])[:1500]
+        f"{s.get('heading') or s.get('value') or s.get('quote') or ''}: "
+        f"{s.get('text') or s.get('note') or ', '.join(s.get('items') or [])}"
+        for s in copy["slides"])[:1500]
     entries, failed = _draft_all(run["topic"], run["angle"], chosen, fixed=fixed,
                                  context=f"\n(This post accompanies an image carousel.{outline})")
     if not entries:
@@ -486,7 +499,9 @@ def _start_video(plan: dict, user: dict, topic: str, angle: str, skipped: list[s
     project = video.create_project(org_id=plan["org_id"], topic=topic, pillar=angle,
                                    created_by=user["id"],
                                    approve_script=bool(plan.get("approve_script")),
-                                   length=str(plan.get("video_length") or ""))
+                                   length=str(plan.get("video_length") or ""),
+                                   voice=str(plan.get("video_voice") or ""),
+                                   theme=str(plan.get("video_theme") or ""))
     detail = (f"Video project #{project['id']} started: script, voiceover, b-roll, render and "
               f"SEO run on the worker, then the long cut and the short are filed here.")
     if plan.get("approve_script"):
@@ -623,7 +638,8 @@ def sweep() -> int:
 
 def run_once(*, org_id: int, user: dict, fmt: str, destination_ids: list[int], topic: str = "",
              angle: str = "educational", auto_approve: bool = False,
-             approve_script: bool = False, length: str = "") -> dict:
+             approve_script: bool = False, length: str = "", look: str = "",
+             voice: str = "") -> dict:
     """Generate one piece of content now, through exactly the path a scheduled plan takes.
 
     Backed by a one-off plan row so the run, its retries and its result appear in the same run
@@ -643,12 +659,15 @@ def run_once(*, org_id: int, user: dict, fmt: str, destination_ids: list[int], t
     row = one("""INSERT INTO autopilot_plans
                    (org_id, name, enabled, destination_ids, topics, angles, posts_per_week,
                     post_hour_utc, auto_approve, created_by, format, one_off, next_due_at,
-                    approve_script, video_length)
-                 VALUES (%s,%s,true,%s,%s,%s,1,%s,%s,%s,%s,true,now(),%s,%s) RETURNING *""",
+                    approve_script, video_length, carousel_theme, video_theme, video_voice)
+                 VALUES (%s,%s,true,%s,%s,%s,1,%s,%s,%s,%s,true,now(),%s,%s,%s,%s,%s)
+                 RETURNING *""",
               (org_id, f"Now: {label}", valid, [topic] if topic else [], [angle],
                datetime.now(timezone.utc).hour, auto, user["id"], fmt,
                bool(approve_script) and fmt == "video",
-               length if length in ("short", "standard", "long") else ""))
+               length if length in ("short", "standard", "long") else "",
+               look if fmt == "carousel" else "", look if fmt == "video" else "",
+               voice if fmt == "video" else ""))
     jobs.enqueue("autopilot_generate", {"plan_id": row["id"]}, org_id=org_id, max_attempts=2,
                  idempotency_key=f"autopilot:{row['id']}:0")
     audit("autopilot_run_once", f"plan #{row['id']}",
@@ -759,7 +778,7 @@ def autopilot_page(user=Depends(require_viewer), msg: str = "", error: str = "")
     engine = _settings.video_engine()
     caps = engine["caps"] or {}
     # Optional extras (stock footage, AI clips) are not gaps: a plan still renders without them.
-    optional = ("pexels", "veo")
+    optional = ("stock footage", "motion graphics")
     gaps = [f"{k}: {v[1]}" for k, v in caps.items()
             if isinstance(v, (list, tuple)) and len(v) == 2 and not v[0]
             and not k.startswith(optional)]

@@ -308,49 +308,6 @@ class TestEndToEnd:
                                      approval="approved")) == 1
         assert item["status"] == "approved"
 
-    def test_a_veo_scene_and_a_vizard_clip_share_one_source_list(self, monkeypatch):
-        """Adding Veo did not add a renderer, and adding Vizard did not either. Both arrive as
-        stored keys in one list that the FFmpeg filter chain treats identically."""
-        user = make_user()
-        device_id, token = enrol_device(user)
-        campaign = make_campaign(user)
-        _recording, asset_id = record_and_upload(user, device_id, token, campaign["id"])
-        clip_through_vizard(monkeypatch, user,
-                            prepare_for_clipping(monkeypatch, user, asset_id),
-                            campaign["id"], clips=("v1",))
-
-        # A Veo scene for the same campaign, as veostudio would have stored it.
-        tag = secrets.token_hex(8)
-        veo_asset = one("""INSERT INTO media_assets
-                             (org_id, kind, origin, provider, filename, mime, bytes, sha256,
-                              storage_key, duration_s, probe)
-                           VALUES (%s,'video','generated','veo','veo.mp4','video/mp4',10,%s,%s,
-                                   8.0,'{}') RETURNING *""",
-                        (user["org_id"], tag, f"org/{user['org_id']}/video/{tag}.mp4"))
-        pack = one("""INSERT INTO veo_scene_packs
-                        (org_id, project_id, requested_by, model, aspect_ratio, scene_count,
-                         status)
-                      VALUES (%s,%s,%s,'veo-3.1-fast-generate-001','16:9',1,'ready')
-                      RETURNING *""", (user["org_id"], campaign["id"], user["id"]))
-        # `storage_key` as well as `media_asset_id`: veostudio.ready_clips_for_project reads the
-        # key directly, because the renderer wants a storage key and not an asset row.
-        q("""INSERT INTO veo_scenes
-               (org_id, scene_pack_id, project_id, scene_index, prompt, model, model_tier,
-                duration_seconds, aspect_ratio, resolution, status, media_asset_id,
-                storage_key, duration_actual_s)
-             VALUES (%s,%s,%s,1,'a cinematic shot','veo-3.1-fast-generate-001','fast',8,
-                     '16:9','720p','ready',%s,%s,8.0)""",
-          (user["org_id"], pack["id"], campaign["id"], veo_asset["id"],
-           veo_asset["storage_key"]))
-
-        clips = creative.ready_clips_for_project(campaign["id"])
-        sources = [c.get("source") for c in clips]
-        assert "obs" in sources and "vizard" in sources
-        assert any(c["key"] == veo_asset["storage_key"] for c in clips), \
-            "a Veo scene must appear in the same source list"
-        # OBS leads, which is the editorial rule the ordering encodes.
-        assert sources[0] == "obs"
-
     def _project(self, visual_source):
         return video.Project(id=0, org_id=1, title="t", topic="t", pillar="auto",
                              stage="broll", status="running",
@@ -360,8 +317,9 @@ class TestEndToEnd:
         """`video._visual_source` gained `creative`; `veo` keeps its narrower meaning so an
         existing project's behaviour does not change under it."""
         assert video._visual_source(self._project("creative")) == "creative"
-        assert video._visual_source(self._project("veo")) == "veo"
-        assert video._visual_source(self._project("pexels")) == "pexels"
+        # Retired sources (Veo: paid; Pexels: API closed) fall back to the default.
+        assert video._visual_source(self._project("veo")) == "mixed"
+        assert video._visual_source(self._project("pexels")) == "mixed"
 
     def test_an_unknown_visual_source_falls_back_to_mixed(self):
         assert video._visual_source(self._project("nonsense")) == "mixed"
@@ -412,12 +370,12 @@ class TestNothingPublishesDirectly:
             assert "BLOCK_PATTERNS = " not in source, name
             assert "ASCI_FULL = " not in source, name
 
-    def test_the_vizard_instruction_gate_reuses_the_veo_vocabulary(self):
+    def test_the_vizard_instruction_gate_reuses_the_promptguard_vocabulary(self):
         """One vocabulary of forbidden claims, so a rule added for generated video also covers
         clipped video. Asserted by identity, not by similarity."""
-        from growth_api.app import veo
+        from growth_api.app import promptguard
 
-        assert vizard.veo.PROMPT_BLOCK_PATTERNS is veo.PROMPT_BLOCK_PATTERNS
+        assert vizard.promptguard.PROMPT_BLOCK_PATTERNS is promptguard.PROMPT_BLOCK_PATTERNS
 
     def test_a_clip_is_not_publishable_merely_by_existing(self, monkeypatch):
         """Existence in the library is not approval. The approved filter is a subquery against

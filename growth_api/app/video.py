@@ -159,7 +159,6 @@ VOICE_PROVIDER = os.getenv("VIDEO_VOICE_PROVIDER", "edge-tts").strip().lower() o
 
 #: Pexels supplies b-roll. Optional: without a key the render falls back to a plain background,
 #: which is a worse video and not a failed one.
-PEXELS_API_KEY_ENV = "PEXELS_API_KEY"
 
 #: Longest short-form cut, in seconds. Instagram Reels and YouTube Shorts both accept more now,
 #: but the cut is a hook rather than a second video and 58s keeps it inside every platform's
@@ -235,10 +234,10 @@ def tts_available() -> tuple[bool, str]:
     return ok, (why if ok else f"{provider.name}: {why}")
 
 
-def pexels_available() -> tuple[bool, str]:
-    if not os.getenv(PEXELS_API_KEY_ENV, "").strip():
-        return False, (f"{PEXELS_API_KEY_ENV} is empty. B-roll will fall back to a plain "
-                       f"background, which still renders.")
+def pixabay_available() -> tuple[bool, str]:
+    if not os.getenv("PIXABAY_API_KEY", "").strip():
+        return False, ("PIXABAY_API_KEY is empty: stock-footage scenes become motion graphics. "
+                       "Free key at pixabay.com/api/docs.")
     return True, "configured"
 
 
@@ -255,7 +254,7 @@ def capabilities() -> dict[str, tuple[bool, str]]:
         # Reported because a missing font is not cosmetic: with VIDEO_DISCLAIMER_IN_VIDEO on,
         # the render blocks rather than shipping without the risk disclosure.
         "overlay font": font_available(),
-        "pexels": pexels_available(),
+        "stock footage": pixabay_available(),
         "motion graphics": _hyperframes_available(),
         "grok": (bool(os.getenv("XAI_API_KEY", "").strip()),
                  "configured" if os.getenv("XAI_API_KEY", "").strip()
@@ -908,7 +907,7 @@ def _voiceover_classic(project: Project) -> tuple[dict, dict]:
     # so the dashboard reads "unknown" rather than claiming either a charge or a saving. A
     # deployment that registers a paid speech provider sets the rate and the line appears.
     #
-    # Imported inside the function for the reason `_veo_clips` gives: `creative` imports this
+    # Imported inside the function: `creative` imports this
     # module, so a module-level import would close the cycle. A failure to record usage must
     # cost the ledger row and not the voiceover that has already been synthesised and stored.
     try:
@@ -1070,25 +1069,8 @@ def stage_broll(job: dict) -> dict:
     return _run_stage("broll", job, _broll)
 
 
-def _veo_clips(project: Project) -> list[dict]:
-    """Generated Veo scenes already stored for this project, in storyboard order.
-
-    Imported inside the function because `veostudio` imports this module for `probe_media`, so
-    a module-level import here would close the cycle -- the same deferred-import pattern `nav`
-    uses for `readiness`. A failure to import costs the Veo clips and not the stage: a project
-    whose footage is Pexels must not stop rendering because the Veo module is broken.
-    """
-    try:
-        from . import veostudio
-
-        return veostudio.ready_clips_for_project(project.id)
-    except Exception:  # noqa: BLE001 - see docstring
-        log.exception("could not read Veo clips for project %s", project.id)
-        return []
-
-
 def _visual_source(project: Project) -> str:
-    """Which footage this project's visual track is built from: veo, pexels or mixed.
+    """Which footage this (classic-engine) project's visual track is built from.
 
     Read from the project's own artefacts first so one campaign can differ from the default,
     then from `VIDEO_VISUAL_SOURCE`. 'mixed' is the default because it is the only one that
@@ -1097,13 +1079,15 @@ def _visual_source(project: Project) -> str:
     """
     chosen = str(project.artefacts.get("visual_source")
                  or os.getenv("VIDEO_VISUAL_SOURCE", "mixed")).strip().lower()
-    return chosen if chosen in ("veo", "pexels", "creative", "mixed") else "mixed"
+    if chosen in ("veo", "pexels"):      # retired sources: Veo (paid) and Pexels (API closed)
+        chosen = "mixed"
+    return chosen if chosen in ("creative", "mixed") else "mixed"
 
 
 def _creative_clips(project: Project) -> list[dict]:
     """OBS recordings, Veo scenes and Vizard clips stored for this campaign, in cut order.
 
-    Imported inside the function for the reason `_veo_clips` gives: `creative` imports this
+    Imported inside the function: `creative` imports this
     module for `probe_media`, so a module-level import here would close the cycle. A failure to
     import costs the creative clips and not the stage -- a project whose footage is Pexels must
     not stop rendering because the creative module is broken.
@@ -1156,13 +1140,11 @@ def _broll(project: Project) -> tuple[dict, dict]:
     if source == "creative":
         generated = _creative_clips(project)
     elif source == "mixed":
-        generated = _creative_clips(project) or _veo_clips(project)
-    elif source == "veo":
-        generated = _veo_clips(project)
+        generated = _creative_clips(project)
     else:
         generated = []
 
-    if source in ("veo", "creative"):
+    if source == "creative":
         if not generated:
             raise StageBlocked(
                 "This project is set to use generated or recorded footage only, and none has "
@@ -1171,7 +1153,8 @@ def _broll(project: Project) -> tuple[dict, dict]:
         return {"broll": {"clips": generated, "source": source,
                           "note": f"{len(generated)} {source} clip(s)."}}, {}
 
-    key = os.getenv(PEXELS_API_KEY_ENV, "").strip()
+    # Stock footage is Pixabay's free API now (Pexels closed its API to new keys).
+    key = os.getenv("PIXABAY_API_KEY", "").strip()
     research = project.artefacts.get("research") or {}
     queries = [str(x) for x in (research.get("broll") or [])][:12]
     sections = (project.artefacts.get("script") or {}).get("sections") or []
@@ -1186,9 +1169,9 @@ def _broll(project: Project) -> tuple[dict, dict]:
         if generated:
             return {"broll": {"clips": generated, "source": "veo",
                               "note": f"{len(generated)} Veo scene(s); "
-                                      f"{PEXELS_API_KEY_ENV} is not set, so no stock footage "
+                                      f"PIXABAY_API_KEY is not set, so no stock footage "
                                       f"was added."}}, {}
-        return {"broll": {"clips": [], "note": f"{PEXELS_API_KEY_ENV} is not set; the render "
+        return {"broll": {"clips": [], "note": f"PIXABAY_API_KEY is not set; the render "
                                                f"will use a plain background."}}, {}
 
     # Generated scenes lead. They were written for this campaign's beats and were paid for;
@@ -1198,7 +1181,8 @@ def _broll(project: Project) -> tuple[dict, dict]:
     with tempfile.TemporaryDirectory() as tmp:
         def fetch(index: int, query: str):
             try:
-                url = _pexels_pick(query, key)
+                from . import storyboard
+                url = storyboard.pixabay_pick(query, key)
                 if not url:
                     return None, query
                 local = Path(tmp) / f"clip{index:02d}.mp4"
@@ -1229,41 +1213,8 @@ def _broll(project: Project) -> tuple[dict, dict]:
     if failures:
         parts.append(f"{len(failures)} of {len(queries)} searches returned nothing")
     return {"broll": {"clips": clips, "note": "; ".join(parts) + ".",
-                      "source": "mixed" if generated else "pexels",
+                      "source": "mixed" if generated else "pixabay",
                       "failed": failures[:20]}}, {}
-
-
-def _pexels_pick(query: str, api_key: str) -> str | None:
-    """The best landscape file for one search, or None.
-
-    Prefers the shortest matching clip, as the notebook does -- a 4-second clip cut into an
-    18-second slot loops visibly, but a 40-second clip wastes bandwidth for a slot that will only
-    use the head of it. Then the highest resolution at or above 1280 wide, so the downscale to
-    1080p is a downscale.
-    """
-    import urllib.parse
-    import urllib.request
-
-    url = ("https://api.pexels.com/videos/search?"
-           + urllib.parse.urlencode({"query": query, "per_page": 3,
-                                     "orientation": "landscape", "size": "medium"}))
-    request = urllib.request.Request(url, headers={
-        "Authorization": api_key, "User-Agent": "VyomQuant-GrowthOS/1.0"})
-    with urllib.request.urlopen(request, timeout=30) as response:
-        payload = json.loads(response.read().decode("utf-8"))
-    videos = payload.get("videos") or []
-    if not videos:
-        return None
-    chosen = min(videos, key=lambda v: v.get("duration") or 999)
-    files = sorted(chosen.get("video_files") or [],
-                   key=lambda f: f.get("width") or 0, reverse=True)
-    if not files:
-        return None
-    # The smallest file that is still at least 1280 wide: a 4K file is four times the download
-    # and the decode for a frame that is scaled to 1080p anyway.
-    big_enough = sorted((f for f in files if (f.get("width") or 0) >= 1280),
-                        key=lambda f: f.get("width") or 0)
-    return (big_enough[0] if big_enough else files[0])["link"]
 
 
 # ---------------- subtitles ----------------

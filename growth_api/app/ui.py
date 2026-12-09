@@ -37,6 +37,23 @@ button:disabled{opacity:.6;cursor:wait}.row{display:flex;gap:8px;flex-wrap:wrap;
 .warnbox{border-left:3px solid var(--warn);padding:6px 10px;background:var(--chip);border-radius:6px;font-size:13px;margin:8px 0}
 .badbox{border-left:3px solid var(--bad);padding:6px 10px;background:var(--chip);border-radius:6px;font-size:13px;margin:8px 0}
 svg text{fill:var(--muted);font-size:11px}.flash{padding:10px 14px;border-radius:8px;background:var(--chip);margin-bottom:12px}
+/* ---- 2026 refresh: same classes, calmer and clearer ---- */
+:root{--radius:14px;--ring:0 0 0 3px color-mix(in srgb,var(--accent) 25%,transparent)}
+body{font:15px/1.55 Inter,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;-webkit-font-smoothing:antialiased}
+h1{font-size:24px;font-weight:750;letter-spacing:-.01em}h2{font-size:17px;font-weight:700}
+.card{border-radius:var(--radius);padding:18px 20px;box-shadow:0 1px 2px rgba(16,24,40,.05),0 1px 1px rgba(16,24,40,.03)}
+input:focus,select:focus,textarea:focus{outline:0;border-color:var(--accent);box-shadow:var(--ring)}
+button,.btn{font-weight:600;border-radius:10px;padding:9px 16px;transition:filter .12s,transform .06s}
+button:hover,.btn:hover{filter:brightness(1.06);text-decoration:none}button:active,.btn:active{transform:translateY(1px)}
+.btn.big,button.big{padding:12px 22px;font-size:15px}
+tr:hover td{background:color-mix(in srgb,var(--chip) 60%,transparent)}
+.pill{font-weight:600;padding:3px 10px}
+.pill.ok{background:color-mix(in srgb,var(--ok) 14%,transparent)}
+.pill.warn{background:color-mix(in srgb,var(--warn) 16%,transparent)}
+.pill.bad{background:color-mix(in srgb,var(--bad) 14%,transparent)}
+.chk{border-radius:10px;padding:7px 12px;background:var(--panel);transition:border-color .1s}
+.chk:has(input:checked){border-color:var(--accent);background:color-mix(in srgb,var(--accent) 8%,var(--panel))}
+.empty{padding:28px;text-align:center;color:var(--muted);border:1px dashed var(--line);border-radius:var(--radius)}
 """
 
 

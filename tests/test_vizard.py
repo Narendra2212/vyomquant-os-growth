@@ -368,13 +368,13 @@ class TestInstructionSafety:
     def test_an_ordinary_instruction_passes(self):
         assert vizard.instruction_problems("product walkthrough, systematic trading") == []
 
-    def test_the_block_list_is_the_same_vocabulary_veo_uses(self):
-        """One vocabulary of forbidden claims, in one place, so a rule added for generated video
-        also covers clipped video."""
-        from growth_api.app import veo
+    def test_the_block_list_is_the_same_vocabulary_ai_footage_uses(self):
+        """One vocabulary of forbidden claims, in one place (promptguard), so a rule added for
+        generated video also covers clipped video."""
+        from growth_api.app import promptguard
 
         assert vizard.instruction_problems("40% returns")
-        assert veo.prompt_problems("40% returns")
+        assert promptguard.prompt_problems("40% returns")
 
     def test_the_rules_can_be_bypassed_only_by_an_explicit_argument(self):
         """The escape hatch exists for tests of other rules; it is never set by application

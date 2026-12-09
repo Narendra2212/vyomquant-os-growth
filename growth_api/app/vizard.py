@@ -63,7 +63,7 @@ import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
 
-from . import veo
+from . import promptguard
 
 # ---------------------------------------------------------------------------------------------
 # provider constants, transcribed from the Vizard API reference
@@ -555,16 +555,16 @@ def require_ready() -> None:
 # `veo.PROMPT_BLOCK_PATTERNS` rather than copying it is deliberate: one vocabulary of forbidden
 # claims, in one place, so a rule added for generated video also covers clipped video.
 
-def instruction_problems(*texts: str) -> list[veo.PromptProblem]:
+def instruction_problems(*texts: str) -> list[promptguard.PromptProblem]:
     """Every forbidden claim the clipping instructions ask Vizard to surface.
 
     Empty means the instructions may be submitted. Deterministic and case-insensitive, like
-    `compliance.check` and `veo.prompt_problems`, and for the same reason: a model deciding
+    `compliance.check` and `promptguard.prompt_problems`, and for the same reason: a model deciding
     what is compliant is a model that can be talked out of it.
     """
-    found: list[veo.PromptProblem] = []
+    found: list[promptguard.PromptProblem] = []
     for text in texts:
-        found.extend(veo.prompt_problems(text or ""))
+        found.extend(promptguard.prompt_problems(text or ""))
     return found
 
 
