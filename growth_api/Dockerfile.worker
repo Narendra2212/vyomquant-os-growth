@@ -22,6 +22,22 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends ffmpeg fonts-dejavu-core ca-certificates \
  && rm -rf /var/lib/apt/lists/*
 
+# Motion graphics (storyboard engine): HyperFrames renders HTML+GSAP scenes to MP4 with a
+# headless Chrome. Node 22 comes from the official image (no apt repo to trust). HyperFrames'
+# own pinned Chrome has no linux-arm64 build, so Playwright's arm64 headless shell is installed
+# and `hyperframes.headless_shell()` points HyperFrames at it. Pinned versions: a scene's look
+# must not change under a cached render (see hyperframes.TEMPLATE_VERSION).
+COPY --from=node:22-bookworm-slim /usr/local/bin/node /usr/local/bin/node
+COPY --from=node:22-bookworm-slim /usr/local/lib/node_modules /usr/local/lib/node_modules
+RUN ln -s /usr/local/lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
+ && ln -s /usr/local/lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx \
+ && mkdir -p /opt/hyperframes && cd /opt/hyperframes && npm init -y >/dev/null \
+ && npm install --no-audit --no-fund hyperframes@0.10.28 gsap@3.13.0 playwright@1.57.0 \
+ && PLAYWRIGHT_BROWSERS_PATH=/ms-playwright npx playwright install --with-deps --only-shell chromium \
+ && rm -rf /root/.npm /var/lib/apt/lists/*
+ENV HYPERFRAMES_HOME=/opt/hyperframes PLAYWRIGHT_BROWSERS_PATH=/ms-playwright \
+    HYPERFRAMES_NO_TELEMETRY=1 HYPERFRAMES_NO_UPDATE_CHECK=1 DO_NOT_TRACK=1
+
 WORKDIR /srv
 
 # Both files, in this order: requirements-worker.txt begins with `-r requirements.txt`, so the

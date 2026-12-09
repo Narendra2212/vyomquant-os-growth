@@ -135,6 +135,11 @@ def _target_words(length: dict) -> int:
 #: the port. A different locale is a configuration change, not a code change: the voice name
 #: carries the language, so `en-US-GuyNeural` -> `hi-IN-MadhurNeural` is the whole edit.
 TTS_VOICE = os.getenv("VIDEO_TTS_VOICE", "en-US-GuyNeural")
+
+
+def tts_voice() -> str:
+    """The edge-tts voice as configured now (Setup can change it without a restart)."""
+    return os.getenv("VIDEO_TTS_VOICE", "").strip() or TTS_VOICE
 TTS_RATE = os.getenv("VIDEO_TTS_RATE", "+5%")
 
 #: Which speech provider the voiceover stage uses. edge-tts by default, and that default is a
@@ -153,8 +158,8 @@ SHORT_MAX_SECONDS = int(os.getenv("VIDEO_SHORT_MAX_SECONDS", "58"))
 
 #: The ordered pipeline. `video_projects.stage` holds the *next* stage to run, so advancing is
 #: a lookup in this tuple rather than a branch per stage.
-STAGES: tuple[str, ...] = ("research", "script", "compliance", "voiceover", "broll", "render",
-                           "seo", "review", "done")
+STAGES: tuple[str, ...] = ("research", "script", "compliance", "storyboard", "voiceover",
+                           "broll", "render", "seo", "review", "done")
 
 #: Content pillars. Deliberately *not* the notebook's startup/trading/investing/automation set:
 #: that is RichFounder's remit. These reuse the angle vocabulary `llm.ANGLES` and `studio.py`
@@ -214,7 +219,7 @@ def tts_available() -> tuple[bool, str]:
     provider = voice_provider()
     if provider is None:
         known = ", ".join(sorted(VOICE_PROVIDERS)) or "none"
-        return False, (f"VIDEO_VOICE_PROVIDER is {VOICE_PROVIDER!r}, which is not a registered "
+        return False, (f"VIDEO_VOICE_PROVIDER is {_provider_name()!r}, which is not a registered "
                        f"speech provider. Registered: {known}.")
     ok, why = provider.available()
     return ok, (why if ok else f"{provider.name}: {why}")
@@ -241,12 +246,18 @@ def capabilities() -> dict[str, tuple[bool, str]]:
         # the render blocks rather than shipping without the risk disclosure.
         "overlay font": font_available(),
         "pexels": pexels_available(),
+        "motion graphics": _hyperframes_available(),
         "grok": (bool(os.getenv("XAI_API_KEY", "").strip()),
                  "configured" if os.getenv("XAI_API_KEY", "").strip()
                  else "XAI_API_KEY is empty; every model stage will fail."),
         "storage": ((True, f"local backend at {storage.MEDIA_ROOT}")
                     if storage.backend() == "local" else (s3_ok, s3_why)),
     }
+
+
+def _hyperframes_available() -> tuple[bool, str]:
+    from . import hyperframes
+    return hyperframes.available()
 
 
 # ---------------- project state ----------------
@@ -279,7 +290,7 @@ MAX_PASTED_CHARS = 60_000
 
 def create_project(*, org_id: int, topic: str, pillar: str, created_by: int,
                    script: str = "", direction: str = "", approve_script: bool = False,
-                   length: str = "") -> dict:
+                   length: str = "", engine: str = "") -> dict:
     """Start a project and queue its first stage.
 
     `topic` may be empty, which is the notebook's AUTO mode: the research stage picks within the
@@ -307,7 +318,12 @@ def create_project(*, org_id: int, topic: str, pillar: str, created_by: int,
         artefacts["user_script"] = script
     if (direction or "").strip():
         artefacts["direction"] = direction.strip()[:MAX_DIRECTION_CHARS]
-    if approve_script and not script:
+    from . import storyboard
+    artefacts["engine"] = engine if engine in (storyboard.ENGINE, "classic") \
+        else storyboard.default_engine()
+    # A pasted script is the operator's own words, but a storyboard project still shows its
+    # scenes for approval when asked: the pictures are new.
+    if approve_script and (not script or artefacts["engine"] == storyboard.ENGINE):
         artefacts["approve_script"] = True
     if not script:
         artefacts["length"] = resolve_length(length, topic)
@@ -339,7 +355,7 @@ def approve_script(project_id: int, *, actor_id: int | None = None,
     without asking again. Returns 'started' or 'rechecking'. Raises ValueError when the
     project is not waiting for approval.
     """
-    row = one("SELECT org_id, status, artefacts FROM video_projects WHERE id = %s",
+    row = one("SELECT org_id, status, stage, artefacts FROM video_projects WHERE id = %s",
               (project_id,))
     if row is None:
         raise ValueError(f"no such video project: {project_id}")
@@ -357,20 +373,27 @@ def approve_script(project_id: int, *, actor_id: int | None = None,
         return "rechecking"
     q("""UPDATE video_projects SET status = 'queued', last_error = NULL, updated_at = now()
           WHERE id = %s""", (project_id,))
-    _event(project_id, row["org_id"], "voiceover", "started",
+    nxt = row["stage"] if row["stage"] in ("voiceover", "broll", "render") else "voiceover"
+    _event(project_id, row["org_id"], nxt, "started",
            f"Script approved by user {actor_id}; making the video." if actor_id
            else "Script approved; making the video.")
-    _queue(project_id, "voiceover", org_id=row["org_id"], delay=0)
+    # A re-make after scene edits: clear the finished-job keys so the stages run again (their
+    # caches make unchanged scenes free).
+    q("""UPDATE jobs SET idempotency_key = NULL
+          WHERE idempotency_key = ANY(%s) AND status IN ('done', 'failed', 'cancelled')""",
+      ([f"video:{project_id}:{s}" for s in ("voiceover", "broll", "render", "seo")],))
+    _queue(project_id, nxt, org_id=row["org_id"], delay=0)
     return "started"
 
 
 def _event(project_id: int, org_id: int, stage: str, outcome: str, detail: str = "",
            seconds: float | None = None, usage: dict | None = None) -> None:
     q("""INSERT INTO video_project_events (org_id, project_id, stage, outcome, detail, seconds,
-                                           input_tokens, output_tokens)
-         VALUES (%s, %s, %s, %s, %s, %s, %s, %s)""",
+                                           input_tokens, output_tokens, cost_usd)
+         VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)""",
       (org_id, project_id, stage, outcome, detail[:2000], seconds,
-       (usage or {}).get("input_tokens"), (usage or {}).get("output_tokens")))
+       (usage or {}).get("input_tokens"), (usage or {}).get("output_tokens"),
+       (usage or {}).get("cost_usd")))
 
 
 def _queue(project_id: int, stage: str, *, org_id: int, delay: int | None = None) -> None:
@@ -403,7 +426,7 @@ def _advance(project: Project, stage_done: str, artefacts: dict) -> None:
     status = {"review": "awaiting_review", "done": "ready"}.get(nxt, "queued")
     # The script-approval pause: after compliance, before anything costly (voice, footage,
     # render). The stage pointer moves on so approving needs only to queue it.
-    hold = stage_done == "compliance" and waits_for_script_approval(
+    hold = stage_done == "storyboard" and waits_for_script_approval(
         {**project.artefacts, **artefacts})
     if hold:
         status = "awaiting_script"
@@ -475,8 +498,14 @@ def _run_stage(stage: str, job: dict, fn) -> dict:
     q("UPDATE video_projects SET status = 'running', updated_at = now() WHERE id = %s",
       (project.id,))
     started = time.monotonic()
+    from . import llm
     try:
-        artefacts, usage = fn(project)
+        with llm.usage_meter() as metered:
+            artefacts, usage = fn(project)
+        if metered["calls"]:
+            usage = {**(usage or {}), "input_tokens": metered["input_tokens"],
+                     "output_tokens": metered["output_tokens"],
+                     "cost_usd": round(metered["cost_usd"], 6)}
     except StageBlocked as exc:
         _block(project, str(exc))
         _event(project.id, project.org_id, stage, "skipped", str(exc),
@@ -796,12 +825,33 @@ def _compliance(project: Project) -> tuple[dict, dict]:
 
 # ---------------- stage 4: voiceover ----------------
 
+@jobs.handler("video_storyboard")
+def stage_storyboard(job: dict) -> dict:
+    return _run_stage("storyboard", job, _storyboard)
+
+
+def _storyboard(project: Project) -> tuple[dict, dict]:
+    """Scenes and their on-screen design: one Grok call (storyboard.build). Projects made
+    before the storyboard engine pass straight through to the voiceover."""
+    from . import storyboard
+    if storyboard.engine_of(project.artefacts) != storyboard.ENGINE:
+        return {}, {}
+    return storyboard.build(project)
+
+
 @jobs.handler("video_voiceover")
 def stage_voiceover(job: dict) -> dict:
     return _run_stage("voiceover", job, _voiceover)
 
 
 def _voiceover(project: Project) -> tuple[dict, dict]:
+    from . import storyboard
+    if storyboard.engine_of(project.artefacts) == storyboard.ENGINE:
+        return storyboard.voice(project)
+    return _voiceover_classic(project)
+
+
+def _voiceover_classic(project: Project) -> tuple[dict, dict]:
     """Synthesise the narration and the short's narration with edge-tts.
 
     `asyncio.run` in a worker thread, not the notebook's
@@ -949,6 +999,14 @@ register_voice_provider(VoiceProvider(
 ))
 
 
+def _load_providers() -> None:
+    """Import the optional provider modules so they register themselves."""
+    try:
+        from . import voxcpm  # noqa: F401
+    except Exception:  # noqa: BLE001 - an optional provider must not break the default one
+        log.exception("could not load the voxcpm voice provider")
+
+
 def voice_provider() -> VoiceProvider | None:
     """The configured provider, or None when `VIDEO_VOICE_PROVIDER` names an unknown one.
 
@@ -956,7 +1014,16 @@ def voice_provider() -> VoiceProvider | None:
     and got the free one would produce a campaign in the wrong voice and no error to explain
     it, which is worse than refusing the stage with the variable named.
     """
-    return VOICE_PROVIDERS.get(VOICE_PROVIDER)
+    name = _provider_name()
+    if name not in VOICE_PROVIDERS:
+        _load_providers()
+    return VOICE_PROVIDERS.get(name)
+
+
+def _provider_name() -> str:
+    """The setting as it is now (the Setup page can change it without a restart), else the
+    value this module was imported with."""
+    return os.getenv("VIDEO_VOICE_PROVIDER", "").strip().lower() or VOICE_PROVIDER
 
 
 def _synthesise(text: str, destination: Path, rate: str | None = None) -> Path:
@@ -972,7 +1039,7 @@ def _synthesise(text: str, destination: Path, rate: str | None = None) -> Path:
     ok, why = provider.available()
     if not ok:
         raise StageBlocked(f"{provider.name}: {why}")
-    provider.synthesise(text, destination, voice=TTS_VOICE, rate=rate or TTS_RATE)
+    provider.synthesise(text, destination, voice=tts_voice(), rate=rate or TTS_RATE)
     if not destination.is_file() or destination.stat().st_size == 0:
         raise RuntimeError(f"{provider.name} produced no audio.")
     return destination
@@ -1055,6 +1122,13 @@ def _broll(project: Project) -> tuple[dict, dict]:
     import urllib.error
     import urllib.parse
     import urllib.request
+
+    from . import storyboard
+    if storyboard.engine_of(project.artefacts) == storyboard.ENGINE:
+        # Each scene brings its own picture (motion graphics, a product page, or a stock clip
+        # chosen in the storyboard); they are made per scene in the render stage, where the
+        # scene cache can skip the ones that have not changed.
+        return {"broll": {"clips": [], "note": "Scenes are rendered per scene."}}, {}
 
     source = _visual_source(project)
     # 'creative' collects every creative provider's output -- OBS recordings first as real
@@ -1740,6 +1814,9 @@ def _render(project: Project) -> tuple[dict, dict]:
     stored before the short is attempted for exactly that reason: the main cut is the
     deliverable, and the short is a derivative worth retrying on its own.
     """
+    from . import storyboard
+    if storyboard.engine_of(project.artefacts) == storyboard.ENGINE:
+        return storyboard.render(project)
     ok, why = ffmpeg_available()
     if not ok:
         raise StageBlocked(why)
@@ -1978,9 +2055,13 @@ def retry_stage(project_id: int, stage: str, *, actor_id: int | None = None) -> 
     """
     if stage not in STAGES or stage in ("review", "done"):
         raise ValueError(f"{stage!r} is not a re-runnable pipeline stage")
+    # This stage AND every stage after it: `_advance` queues the next stage under the same
+    # key, so a finished job left holding a later stage's key would swallow the re-run there
+    # and the project would stop halfway.
+    later = STAGES[STAGES.index(stage):]
     q("""UPDATE jobs SET idempotency_key = NULL
-          WHERE idempotency_key = %s AND status IN ('done', 'failed', 'cancelled')""",
-      (f"video:{project_id}:{stage}",))
+          WHERE idempotency_key = ANY(%s) AND status IN ('done', 'failed', 'cancelled')""",
+      ([f"video:{project_id}:{s}" for s in later],))
     row = one("SELECT org_id FROM video_projects WHERE id = %s", (project_id,))
     if row is None:
         raise ValueError(f"no such video project: {project_id}")

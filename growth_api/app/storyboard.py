@@ -1,0 +1,901 @@
+"""The scene-by-scene video engine (Phase A): storyboard -> per-scene voice -> per-scene
+motion graphics -> assembled cut with word-level captions -> quality check.
+
+THE SHAPE. After the compliance stage approves the narration, the `storyboard` stage splits it
+into scenes at sentence boundaries (deterministically, so every word that was approved is the
+word that is spoken) and makes ONE Grok call that picks a template and writes the on-screen text
+for every scene. A person can then edit any scene on the video page, and approve.
+
+Voice and render are per scene, and every output is content-addressed in `media_cache`:
+
+    voice   sha256(provider, voice, rate, text)                -> narration audio + word times
+    scene   sha256(template version, template, props, seconds, size, brand) -> rendered clip
+
+So a second "make video" after editing scene 4 re-voices and re-renders scene 4 only. That is
+the cost model of the whole engine: one cheap model call per video, free voice by default
+(edge-tts; VoxCPM2 when its GPU server is configured), and CPU render on the worker the project
+already pays for, spent only on scenes that changed.
+
+Captions are word-level. The words come from the narration itself (so they are spelled as
+approved) and their timings from faster-whisper run on each scene's own audio, which the worker
+already has installed; when that is unavailable they fall back to timings proportional to word
+length within the scene, which is accurate to well under a second because scenes are short.
+"""
+from __future__ import annotations
+
+import difflib
+import hashlib
+import json
+import logging
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import time
+from pathlib import Path
+
+from . import compliance, hyperframes, storage
+from .db import one, q
+
+log = logging.getLogger(__name__)
+
+#: Narration seconds per scene the splitter aims for. Short scenes keep the picture moving;
+#: one scene per sentence for short videos, two or three sentences for long ones.
+SCENE_SECONDS = float(os.getenv("VIDEO_SCENE_SECONDS", "9"))
+MAX_SCENES = int(os.getenv("VIDEO_MAX_SCENES", "60"))
+#: Silence after each scene's narration, so cuts do not clip the last word.
+SCENE_PAD = float(os.getenv("VIDEO_SCENE_PAD_SECONDS", "0.25"))
+#: faster-whisper model for caption timing. tiny.en is ~75 MB and fast on two ARM cores.
+CAPTION_MODEL = os.getenv("VIDEO_CAPTION_MODEL", "tiny.en")
+#: The product site the 'screen' scene may capture. Only paths on this host are fetched.
+PRODUCT_SITE = os.getenv("VIDEO_PRODUCT_SITE", os.getenv("APP_URL", "https://vyomquant.in"))
+#: For the cost panel: what an hour of the media worker costs (c7g.large on-demand, Mumbai).
+WORKER_USD_PER_HOUR = float(os.getenv("VIDEO_WORKER_USD_PER_HOUR", "0.0605"))
+
+ENGINE = "storyboard"
+
+
+def engine_of(artefacts: dict) -> str:
+    return (artefacts or {}).get("engine") or "classic"
+
+
+def default_engine() -> str:
+    chosen = os.getenv("VIDEO_ENGINE", ENGINE).strip().lower()
+    return chosen if chosen in (ENGINE, "classic") else ENGINE
+
+
+# ---------------- splitting ----------------
+
+_SENTENCE = re.compile(r"(?<=[.!?])\s+(?=[\"'A-Z0-9(])")
+
+
+def split_narration(text: str, *, words_per_minute: int = 145,
+                    scene_seconds: float = SCENE_SECONDS) -> list[str]:
+    """Narration -> scene texts, at sentence boundaries, never rewording anything."""
+    text = " ".join((text or "").split())
+    if not text:
+        return []
+    sentences = [s.strip() for s in _SENTENCE.split(text) if s.strip()]
+    budget = max(8, int(words_per_minute * scene_seconds / 60))
+    scenes: list[str] = []
+    current: list[str] = []
+    count = 0
+    for sentence in sentences:
+        n = len(sentence.split())
+        if current and count + n > budget:
+            scenes.append(" ".join(current))
+            current, count = [], 0
+        current.append(sentence)
+        count += n
+    if current:
+        scenes.append(" ".join(current))
+    # Too many scenes for the cap: merge neighbours, keeping order and every word.
+    while len(scenes) > MAX_SCENES:
+        merged = []
+        for i in range(0, len(scenes), 2):
+            merged.append(" ".join(scenes[i:i + 2]))
+        scenes = merged
+    return scenes
+
+
+# ---------------- planning (the one Grok call) ----------------
+
+def _fallback_plan(texts: list[str]) -> list[dict]:
+    """Templates without a model: a title card per scene, a call to action at the end."""
+    plan = []
+    for i, text in enumerate(texts):
+        first = re.split(r"(?<=[.!?,;:])\s", text)[0].rstrip(".,;:")
+        headline = " ".join(first.split()[:8])
+        if i == len(texts) - 1 and len(texts) > 1:
+            plan.append({"template": "cta", "props": {"headline": headline, "subhead": ""}})
+        else:
+            plan.append({"template": "title", "props": {"headline": headline, "subhead": ""}})
+    return plan
+
+
+def plan_with_model(texts: list[str], *, title: str, aspect: str, knowledge: str) -> list[dict]:
+    from . import llm
+
+    numbered = "\n".join(f"{i}. {t}" for i, t in enumerate(texts))
+    prompt = f"""You are the motion designer for a {aspect} explainer video titled "{title}".
+The narration is fixed and already approved; it is split into scenes below. For EVERY scene pick
+one template and write its on-screen text. The on-screen text supports what is being said --
+short, concrete, no new claims, no profit/return/win-rate figures, no promises.
+
+Templates (name -> when to use, and its props):
+{hyperframes.preview_json()}
+
+Rules:
+- Vary templates; do not use the same one more than twice in a row.
+- First scene: "title". Last scene: "cta" pointing to the product site.
+- Use "screen" only for a scene that talks about the product itself; its `path` is a page path
+  on {PRODUCT_SITE} such as "/" or "/pricing".
+- Use "stock" sparingly, for atmosphere only.
+- Headlines are 3-8 words. Bullets/steps are 2-6 words each.
+
+Scenes:
+{numbered}
+
+Return JSON: {{"scenes": [{{"i": 0, "template": "title", "props": {{...}}}}, ...]}} with one entry
+per scene index, in order."""
+    data = llm.complete_json(prompt, max_tokens=min(6000, 220 * len(texts) + 400),
+                             knowledge=knowledge)
+    by_index = {}
+    for entry in data.get("scenes") or []:
+        try:
+            by_index[int(entry.get("i"))] = entry
+        except (TypeError, ValueError):
+            continue
+    fallback = _fallback_plan(texts)
+    plan = []
+    for i in range(len(texts)):
+        entry = by_index.get(i) or {}
+        template = str(entry.get("template") or "")
+        if template not in hyperframes.TEMPLATES:
+            plan.append(fallback[i])
+            continue
+        plan.append({"template": template,
+                     "props": hyperframes.clean_props(template, entry.get("props"))})
+    return plan
+
+
+def _safe_props(template: str, props: dict, narration: str) -> tuple[str, dict, dict]:
+    """Template and props that pass the compliance gate; a scene whose on-screen text fails it
+    falls back to a plain title made from its (already approved) narration."""
+    props = hyperframes.clean_props(template, props)
+    if template == "screen":
+        props["path"] = _safe_path(props.get("path"))
+    check = compliance.check(hyperframes.props_text(props), "video", kind="internal")
+    if check.ok:
+        return template, props, check.as_dict()
+    first = " ".join(narration.split()[:8])
+    return "title", {"headline": first, "subhead": ""}, check.as_dict()
+
+
+def _safe_path(path: str | None) -> str:
+    path = (path or "/").strip()
+    if path.startswith("http"):
+        from urllib.parse import urlparse
+
+        site, given = urlparse(PRODUCT_SITE), urlparse(path)
+        path = given.path or "/" if given.netloc == site.netloc else "/"
+    if not path.startswith("/") or ".." in path:
+        path = "/"
+    return re.sub(r"[^A-Za-z0-9/_\-.?=&]", "", path)[:120] or "/"
+
+
+def build(project) -> tuple[dict, dict]:
+    """The storyboard stage: scenes from the approved narration, templates from Grok."""
+    from . import video
+
+    narration = project.artefacts.get("narration_final") or ""
+    if not narration.strip():
+        raise video.StageBlocked("No approved narration to storyboard. Re-run compliance.")
+    texts = split_narration(narration, words_per_minute=video.WORDS_PER_MINUTE)
+    aspect = "vertical 9:16" if _size(project)[1] > _size(project)[0] else "landscape 16:9"
+    planned_by = "grok"
+    try:
+        plan = plan_with_model(texts, title=project.title or project.topic, aspect=aspect,
+                               knowledge=project.topic or project.title or "")
+    except Exception as exc:  # noqa: BLE001 - a storyboard without the model is still a video
+        log.warning("storyboard model call failed for %s: %s", project.id, exc)
+        plan, planned_by = _fallback_plan(texts), f"fallback ({type(exc).__name__})"
+    replace_scenes(project.id, project.org_id, [
+        {"narration": t, **p} for t, p in zip(texts, plan)])
+    return {"storyboard": {"scenes": len(texts), "planned_by": planned_by,
+                           "size": list(_size(project))}}, {}
+
+
+def replace_scenes(project_id: int, org_id: int, scenes: list[dict]) -> None:
+    q("DELETE FROM video_scenes WHERE project_id = %s", (project_id,))
+    for position, scene in enumerate(scenes):
+        template = scene.get("template") or "title"
+        template, props, check = _safe_props(template, scene.get("props") or {},
+                                              scene.get("narration") or "")
+        q("""INSERT INTO video_scenes (org_id, project_id, position, narration, visual, template,
+                                       props, compliance)
+             VALUES (%s, %s, %s, %s, %s, %s, %s::jsonb, %s::jsonb)""",
+          (org_id, project_id, position, scene.get("narration") or "",
+           hyperframes.TEMPLATES[template]["visual"], template, json.dumps(props),
+           json.dumps(check)))
+
+
+def scenes_of(project_id: int) -> list[dict]:
+    return q("SELECT * FROM video_scenes WHERE project_id = %s ORDER BY position, id",
+             (project_id,))
+
+
+# ---------------- editing ----------------
+
+def update_scene(scene_id: int, *, narration: str, template: str, props: dict,
+                 actor_id: int | None = None) -> dict:
+    """Save an edit to one scene, keeping the previous version. Narration and on-screen text
+    both go through the compliance gate; a blocking finding refuses the save."""
+    scene = one("SELECT * FROM video_scenes WHERE id = %s", (scene_id,))
+    if scene is None:
+        raise ValueError("No such scene.")
+    if template not in hyperframes.TEMPLATES:
+        raise ValueError("Unknown template.")
+    narration = " ".join((narration or "").split())
+    if not narration:
+        raise ValueError("A scene needs narration.")
+    props = hyperframes.clean_props(template, props)
+    if template == "screen":
+        props["path"] = _safe_path(props.get("path"))
+    check = compliance.check(narration + "\n" + hyperframes.props_text(props), "video",
+                             kind="internal")
+    if not check.ok:
+        rules = ", ".join(sorted({b["rule"] for b in check.blocking}))
+        raise ValueError(f"Not saved: the compliance check blocked this ({rules}).")
+    q("""INSERT INTO video_scene_versions (scene_id, version, narration, visual, template, props,
+                                           edited_by)
+         VALUES (%s, %s, %s, %s, %s, %s::jsonb, %s)""",
+      (scene_id, scene["version"], scene["narration"], scene["visual"], scene["template"],
+       json.dumps(scene["props"] or {}), actor_id))
+    row = one("""UPDATE video_scenes
+                    SET narration = %s, template = %s, visual = %s, props = %s::jsonb,
+                        compliance = %s::jsonb, version = version + 1, status = 'draft',
+                        last_error = NULL, updated_at = now()
+                  WHERE id = %s RETURNING *""",
+              (narration, template, hyperframes.TEMPLATES[template]["visual"], json.dumps(props),
+               json.dumps(check.as_dict()), scene_id))
+    _sync_narration(scene["project_id"])
+    return row
+
+
+def restore_version(scene_id: int, version: int, *, actor_id: int | None = None) -> dict:
+    old = one("SELECT * FROM video_scene_versions WHERE scene_id = %s AND version = %s",
+              (scene_id, version))
+    if old is None:
+        raise ValueError("No such version.")
+    return update_scene(scene_id, narration=old["narration"], template=old["template"],
+                        props=old["props"] or {}, actor_id=actor_id)
+
+
+def versions_of(scene_id: int) -> list[dict]:
+    return q("SELECT * FROM video_scene_versions WHERE scene_id = %s ORDER BY version DESC",
+             (scene_id,))
+
+
+def delete_scene(scene_id: int) -> None:
+    scene = one("DELETE FROM video_scenes WHERE id = %s RETURNING project_id", (scene_id,))
+    if scene:
+        _renumber(scene["project_id"])
+        _sync_narration(scene["project_id"])
+
+
+def move_scene(scene_id: int, offset: int) -> None:
+    scene = one("SELECT project_id, position FROM video_scenes WHERE id = %s", (scene_id,))
+    if not scene:
+        return
+    rows = scenes_of(scene["project_id"])
+    ids = [r["id"] for r in rows]
+    i = ids.index(scene_id)
+    j = max(0, min(len(ids) - 1, i + offset))
+    ids.insert(j, ids.pop(i))
+    for position, sid in enumerate(ids):
+        q("UPDATE video_scenes SET position = %s WHERE id = %s", (position, sid))
+    _sync_narration(scene["project_id"])
+
+
+def add_scene(project_id: int, after_position: int, *, narration: str,
+              actor_id: int | None = None) -> dict:
+    project = one("SELECT org_id FROM video_projects WHERE id = %s", (project_id,))
+    if project is None:
+        raise ValueError("No such project.")
+    narration = " ".join((narration or "").split())
+    check = compliance.check(narration, "video", kind="internal")
+    if not narration or not check.ok:
+        raise ValueError("A new scene needs narration that passes the compliance check.")
+    q("UPDATE video_scenes SET position = position + 1 WHERE project_id = %s AND position > %s",
+      (project_id, after_position))
+    row = one("""INSERT INTO video_scenes (org_id, project_id, position, narration, template,
+                                           props, compliance)
+                 VALUES (%s, %s, %s, %s, 'title', %s::jsonb, %s::jsonb) RETURNING *""",
+              (project["org_id"], project_id, after_position + 1, narration,
+               json.dumps({"headline": " ".join(narration.split()[:7]), "subhead": ""}),
+               json.dumps(check.as_dict())))
+    _sync_narration(project_id)
+    return row
+
+
+def _renumber(project_id: int) -> None:
+    for position, row in enumerate(scenes_of(project_id)):
+        q("UPDATE video_scenes SET position = %s WHERE id = %s", (position, row["id"]))
+
+
+def _sync_narration(project_id: int) -> None:
+    """The project's narration is the scenes' narration, so SEO, captions and the review page
+    describe what is actually said."""
+    text = " ".join(r["narration"] for r in scenes_of(project_id))
+    q("""UPDATE video_projects
+            SET artefacts = jsonb_set(artefacts, '{narration_final}', to_jsonb(%s::text)),
+                updated_at = now()
+          WHERE id = %s""", (text, project_id))
+
+
+# ---------------- cache ----------------
+
+def _hash(*parts) -> str:
+    return hashlib.sha256(json.dumps(parts, sort_keys=True, default=str).encode()).hexdigest()
+
+
+def cache_get(key: str) -> dict | None:
+    row = one("""UPDATE media_cache SET hits = hits + 1, last_used_at = now()
+                  WHERE cache_key = %s RETURNING storage_key, meta""", (key,))
+    if row is None:
+        return None
+    try:
+        present = storage.exists(row["storage_key"])
+    except Exception:  # noqa: BLE001 - an unreachable store is a miss, not an error
+        present = False
+    if not present:
+        q("DELETE FROM media_cache WHERE cache_key = %s", (key,))
+        return None
+    return {"key": row["storage_key"], **(row["meta"] or {})}
+
+
+def cache_put(key: str, kind: str, storage_key: str, meta: dict) -> None:
+    q("""INSERT INTO media_cache (cache_key, kind, storage_key, meta)
+         VALUES (%s, %s, %s, %s::jsonb)
+         ON CONFLICT (cache_key) DO UPDATE SET storage_key = EXCLUDED.storage_key,
+                                              meta = EXCLUDED.meta, last_used_at = now()""",
+      (key, kind, storage_key, json.dumps(meta)))
+
+
+# ---------------- voice ----------------
+
+def voice(project) -> tuple[dict, dict]:
+    """Voice every scene, reusing any scene whose text and voice have been voiced before."""
+    from . import video
+
+    provider = video.voice_provider()
+    if provider is None:
+        raise video.StageBlocked(video.tts_available()[1])
+    rows = scenes_of(project.id)
+    if not rows:
+        raise video.StageBlocked("This video has no scenes. Re-run the storyboard stage.")
+    total, reused, providers = 0.0, 0, set()
+    with tempfile.TemporaryDirectory() as tmp:
+        for row in rows:
+            key = _hash("voice", provider.name, video.tts_voice(), video.TTS_RATE,
+                        os.getenv("VOXCPM_VOICE_PROMPT", "") if provider.name == "voxcpm"
+                        else "", row["narration"])
+            cached = cache_get(key)
+            if cached:
+                audio, reused = cached, reused + 1
+                audio["cached"] = True
+            else:
+                path = Path(tmp) / f"scene-{row['id']}.mp3"
+                synth_started = time.monotonic()
+                used = synthesise_with_fallback(row["narration"], path)
+                synth_seconds = round(time.monotonic() - synth_started, 2)
+                duration = video._probe_duration(path)
+                words = word_times(path, row["narration"], duration)
+                stored = storage.save_path(path, org_id=project.org_id, kind="voiceover",
+                                           filename=f"project-{project.id}-scene-{row['id']}.mp3")
+                audio = {"key": stored.key, "duration_s": duration, "words": words,
+                         "provider": used, "synth_seconds": synth_seconds}
+                cache_put(key, "voice", stored.key,
+                          {k: v for k, v in audio.items() if k != "key"})
+            audio["hash"] = key
+            providers.add(audio.get("provider") or provider.name)
+            total += float(audio.get("duration_s") or 0)
+            q("""UPDATE video_scenes SET audio = %s::jsonb, status = 'voiced', last_error = NULL,
+                                        updated_at = now() WHERE id = %s""",
+              (json.dumps(audio), row["id"]))
+    try:
+        from . import creative
+        spoken = sum(len(r["narration"]) for r in rows)
+        creative.record_voice_usage(org_id=project.org_id, campaign_id=project.id,
+                                    characters=spoken, provider_name=provider.name,
+                                    seconds=total)
+    except Exception:  # noqa: BLE001 - the ledger row must not cost the voiceover
+        log.exception("could not record voice usage for project %s", project.id)
+    return {"voiceover": {"scenes": len(rows), "reused": reused,
+                          "duration_s": round(total, 2),
+                          "provider": ", ".join(sorted(providers))}}, {}
+
+
+def synthesise_with_fallback(text: str, destination: Path) -> str:
+    """The configured provider, then edge-tts when VIDEO_VOICE_FALLBACK allows it. Returns the
+    name of the provider that produced the audio, which the video page shows."""
+    from . import video
+
+    provider = video.voice_provider()
+    try:
+        video._synthesise(text, destination)
+        return provider.name if provider else "unknown"
+    except Exception as exc:  # noqa: BLE001
+        fallback = os.getenv("VIDEO_VOICE_FALLBACK", "edge-tts").strip()
+        if not fallback or provider is None or provider.name == fallback:
+            raise
+        backup = video.VOICE_PROVIDERS.get(fallback)
+        if backup is None or not backup.available()[0]:
+            raise
+        log.warning("%s failed (%s); using %s", provider.name, exc, fallback)
+        backup.synthesise(text, destination, voice=video.tts_voice(), rate=video.TTS_RATE)
+        if not destination.is_file() or destination.stat().st_size == 0:
+            raise
+        return f"{fallback} (fallback)"
+
+
+_WHISPER = None
+
+
+def _whisper():
+    global _WHISPER
+    if _WHISPER is None:
+        from faster_whisper import WhisperModel
+
+        _WHISPER = WhisperModel(CAPTION_MODEL, device="cpu", compute_type="int8")
+    return _WHISPER
+
+
+def _norm(word: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", word.lower())
+
+
+def word_times(audio: Path, text: str, duration: float) -> list[dict]:
+    """[{w, s, e}] for every word of `text`: the script's spelling, the audio's timing."""
+    words = text.split()
+    if not words:
+        return []
+    heard: list[tuple[str, float, float]] = []
+    if os.getenv("VIDEO_CAPTION_TIMING", "whisper") == "whisper":
+        try:
+            segments, _info = _whisper().transcribe(str(audio), word_timestamps=True,
+                                                    vad_filter=False, beam_size=1)
+            for seg in segments:
+                for w in seg.words or []:
+                    heard.append((_norm(w.word), float(w.start), float(w.end)))
+        except Exception:  # noqa: BLE001 - proportional timing below is the fallback
+            log.info("caption timing: whisper unavailable, using proportional timing")
+            heard = []
+    times: list[tuple[float, float] | None] = [None] * len(words)
+    if heard:
+        matcher = difflib.SequenceMatcher(a=[_norm(w) for w in words],
+                                          b=[h[0] for h in heard], autojunk=False)
+        for block in matcher.get_matching_blocks():
+            for k in range(block.size):
+                h = heard[block.b + k]
+                times[block.a + k] = (h[1], h[2])
+    # Fill gaps proportionally to word length between known neighbours.
+    weights = [max(1, len(w)) for w in words]
+    i = 0
+    while i < len(words):
+        if times[i] is not None:
+            i += 1
+            continue
+        j = i
+        while j < len(words) and times[j] is None:
+            j += 1
+        start = times[i - 1][1] if i > 0 else 0.0
+        end = times[j][0] if j < len(words) else max(start, duration)
+        span = max(0.0, end - start)
+        total = sum(weights[i:j]) or 1
+        cursor = start
+        for k in range(i, j):
+            step = span * weights[k] / total
+            times[k] = (cursor, cursor + step)
+            cursor += step
+        i = j
+    return [{"w": w, "s": round(t[0], 3), "e": round(t[1], 3)} for w, t in zip(words, times)]
+
+
+# ---------------- scene render ----------------
+
+def _size(project) -> tuple[int, int]:
+    from . import video
+
+    kind = ((project.artefacts or {}).get("length") or {}).get("kind")
+    return video.VERTICAL if kind == "short" else video.LANDSCAPE
+
+
+def scene_seconds(row: dict) -> float:
+    return round(float((row.get("audio") or {}).get("duration_s") or 3.0) + SCENE_PAD, 2)
+
+
+def render_scene(row: dict, size: tuple[int, int], workdir: Path, *, org_id: int) -> dict:
+    """Render (or reuse) one scene's clip. Returns the clip record."""
+    from . import video
+
+    kit = video.brand()
+    seconds = scene_seconds(row)
+    template, props = row["template"], row["props"] or {}
+    page = f"{PRODUCT_SITE.rstrip('/')}{props.get('path') or '/'}" if template == "screen" else ""
+    key = _hash("scene", hyperframes.TEMPLATE_VERSION, template, props, seconds, size,
+                kit.primary, kit.accent, kit.text_colour, page)
+    cached = cache_get(key)
+    if cached:
+        return {**cached, "hash": key, "cached": True}
+    out = workdir / f"scene-{row['id']}.mp4"
+    how = "hyperframes"
+    try:
+        if template == "stock":
+            how = _render_stock(props, seconds, size, out, workdir)
+        else:
+            assets = {}
+            if template == "screen":
+                shot = _page_capture(page, workdir)
+                if shot:
+                    assets["page.png"] = shot
+            markup = hyperframes.compose(
+                template, props, seconds, size, primary=kit.primary, accent=kit.accent,
+                text=kit.text_colour, brand_name=os.getenv("VIDEO_BRAND_NAME", "VyomQuant"),
+                image="page.png" if assets else "", page_label=page.replace("https://", ""))
+            if hyperframes.available()[0]:
+                hyperframes.render(markup, out, assets=assets)
+            else:
+                how = _render_card(props, seconds, size, out, kit)
+    except Exception as exc:  # noqa: BLE001 - one scene's failure falls back to a card
+        log.warning("scene %s render failed (%s); using a title card", row["id"], exc)
+        how = _render_card(props, seconds, size, out, kit)
+    stored = storage.save_path(out, org_id=org_id, kind="video",
+                               filename=f"scene-{row['id']}-v{row['version']}.mp4")
+    meta = {"seconds": seconds, "size": list(size), "how": how}
+    cache_put(key, "scene", stored.key, meta)
+    return {"key": stored.key, **meta, "hash": key}
+
+
+def _page_capture(url: str, workdir: Path) -> Path | None:
+    """A capture of a product page, cached for a day so a re-render does not refetch it."""
+    day = time.strftime("%Y-%m-%d")
+    key = _hash("page", url, day)
+    cached = cache_get(key)
+    dest = workdir / f"page-{key[:10]}.png"
+    if cached:
+        try:
+            return storage.fetch_to(cached["key"], dest)
+        except Exception:  # noqa: BLE001
+            pass
+    try:
+        hyperframes.screenshot(url, dest)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("page capture failed for %s: %s", url, exc)
+        return None
+    stored = storage.save_path(dest, org_id=1, kind="image", filename=dest.name)
+    cache_put(key, "page", stored.key, {"url": url})
+    return dest
+
+
+def _render_stock(props: dict, seconds: float, size, out: Path, workdir: Path) -> str:
+    from . import video
+
+    api_key = os.getenv(video.PEXELS_API_KEY_ENV, "").strip()
+    url = video._pexels_pick(props.get("query") or "technology", api_key) if api_key else None
+    if not url:
+        raise RuntimeError("no stock footage (PEXELS_API_KEY unset or no match)")
+    import urllib.request
+
+    raw = workdir / f"stock-{abs(hash(url))}.mp4"
+    with urllib.request.urlopen(url, timeout=60) as resp, raw.open("wb") as fh:
+        shutil.copyfileobj(resp, fh)
+    w, h = size
+    video._run_ffmpeg(["-stream_loop", "-1", "-t", f"{seconds:.3f}", "-i", str(raw), "-vf",
+                       f"scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},"
+                       f"setsar=1,fps={video.FPS},format=yuv420p", "-an", *video.INTERMEDIATE,
+                       str(out)])
+    return "pexels"
+
+
+def _render_card(props: dict, seconds: float, size, out: Path, kit) -> str:
+    """A plain branded card with the headline, when HyperFrames is not available."""
+    from . import video
+
+    w, h = size
+    text = props.get("headline") or props.get("heading") or props.get("caption") or \
+        props.get("text") or props.get("value") or ""
+    args = ["-f", "lavfi", "-i", f"color=c={kit.primary}:s={w}x{h}:r={video.FPS}:d={seconds:.3f}"]
+    if kit.font and text:
+        textfile = video._write_text(out.parent, f"{out.stem}.txt", text)
+        args += ["-vf", f"drawtext=fontfile={video._escape_filter_path(kit.font)}"
+                        f":textfile={video._escape_filter_path(textfile)}:fontcolor=white"
+                        f":fontsize={int(min(w, h) * 0.06)}:x=(w-tw)/2:y=(h-th)/2"]
+    video._run_ffmpeg([*args, *video.INTERMEDIATE, str(out)])
+    return "card"
+
+
+# ---------------- assembly ----------------
+
+def _ass_time(t: float) -> str:
+    t = max(0.0, t)
+    return f"{int(t // 3600)}:{int(t % 3600 // 60):02d}:{t % 60:05.2f}"
+
+
+def _ass_colour(hex_colour: str) -> str:
+    raw = (hex_colour or "").lower().replace("0x", "").lstrip("#")
+    raw = raw if len(raw) == 6 else "1e6fd9"
+    return f"&H00{raw[4:6]}{raw[2:4]}{raw[0:2]}&".upper()
+
+
+def build_ass(words: list[dict], size: tuple[int, int], *, highlight: str,
+              chunk: int = 4) -> str:
+    """Karaoke-style captions: a few words at a time, the spoken word highlighted."""
+    w, h = size
+    font = int(min(w, h) * (0.062 if h > w else 0.052))
+    margin_v = int(h * (0.22 if h > w else 0.17))
+    head = (f"[Script Info]\nScriptType: v4.00+\nPlayResX: {w}\nPlayResY: {h}\n"
+            "WrapStyle: 0\n\n[V4+ Styles]\n"
+            "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, "
+            "BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, "
+            "BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n"
+            f"Style: Cap,DejaVu Sans,{font},&H00FFFFFF,&H00FFFFFF,&H00000000,&H64000000,"
+            f"-1,0,0,0,100,100,0,0,1,{max(2, font // 14)},1,2,60,60,{margin_v},1\n\n"
+            "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, "
+            "Effect, Text\n")
+    colour = _ass_colour(highlight)
+    lines = []
+    groups: list[list[dict]] = []
+    current: list[dict] = []
+    for word in words:
+        current.append(word)
+        if len(current) >= chunk or re.search(r"[.!?,;:]$", word["w"]):
+            groups.append(current)
+            current = []
+    if current:
+        groups.append(current)
+    for group in groups:
+        for i, word in enumerate(group):
+            start = word["s"]
+            end = group[i + 1]["s"] if i + 1 < len(group) else word["e"]
+            if end <= start:
+                end = start + 0.05
+            text = " ".join(
+                ("{\\c" + colour + "}" + _ass_escape(g["w"]) + "{\\c&H00FFFFFF&}")
+                if j == i else _ass_escape(g["w"]) for j, g in enumerate(group))
+            lines.append(f"Dialogue: 0,{_ass_time(start)},{_ass_time(end)},Cap,,0,0,0,,{text}")
+    return head + "\n".join(lines) + "\n"
+
+
+def _ass_escape(text: str) -> str:
+    return text.replace("\\", "").replace("{", "(").replace("}", ")")
+
+
+def _srt_from_words(words: list[dict], chunk: int = 7) -> str:
+    from . import video
+
+    cues = []
+    for n, i in enumerate(range(0, len(words), chunk), start=1):
+        group = words[i:i + chunk]
+        cues.append(f"{n}\n{video._srt_time(group[0]['s'])} --> "
+                    f"{video._srt_time(group[-1]['e'])}\n{' '.join(g['w'] for g in group)}\n")
+    return "\n".join(cues)
+
+
+def _assemble(rows: list[dict], clips: list[Path], audios: list[Path], size, tmp: Path,
+              name: str, kit) -> tuple[Path, list[dict], float]:
+    """Scenes -> one captioned visual track + one narration track, both the same length."""
+    from . import video
+
+    # Narration: each scene's audio padded to its scene length, then joined.
+    parts = []
+    for i, (row, audio) in enumerate(zip(rows, audios)):
+        padded = tmp / f"{name}-a{i:03d}.wav"
+        video._run_ffmpeg(["-i", str(audio), "-af", f"apad=whole_dur={scene_seconds(row):.3f}",
+                           "-ar", "48000", "-ac", "1", str(padded)])
+        parts.append(padded)
+    listing = tmp / f"{name}-audio.txt"
+    listing.write_text("".join(f"file '{p}'\n" for p in parts))
+    narration = tmp / f"{name}-narration.m4a"
+    video._run_ffmpeg(["-f", "concat", "-safe", "0", "-i", str(listing), "-c:a", "aac",
+                       "-b:a", "160k", str(narration)])
+
+    # Words on the film's clock.
+    words, offset = [], 0.0
+    for row in rows:
+        for word in (row.get("audio") or {}).get("words") or []:
+            words.append({"w": word["w"], "s": word["s"] + offset, "e": word["e"] + offset})
+        offset += scene_seconds(row)
+
+    ass = tmp / f"{name}.ass"
+    ass.write_text(build_ass(words, size, highlight=kit.accent), encoding="utf-8")
+    w, h = size
+    inputs, chains = [], []
+    for i, clip in enumerate(clips):
+        inputs += ["-i", str(clip)]
+        chains.append(f"[{i}:v]scale={w}:{h}:force_original_aspect_ratio=increase,"
+                      f"crop={w}:{h},setsar=1,fps={video.FPS},format=yuv420p,"
+                      f"trim=duration={scene_seconds(rows[i]):.3f},setpts=PTS-STARTPTS[v{i}]")
+    graph = (";".join(chains) + ";" + "".join(f"[v{i}]" for i in range(len(clips)))
+             + f"concat=n={len(clips)}:v=1:a=0[cat];[cat]subtitles="
+             + video._escape_filter_path(ass) + "[out]")
+    visual = tmp / f"{name}-visual.mp4"
+    video._run_ffmpeg([*inputs, "-filter_complex", graph, "-map", "[out]", *video.INTERMEDIATE,
+                       str(visual)])
+    return visual, words, offset
+
+
+def render(project) -> tuple[dict, dict]:
+    """The render stage for storyboard projects: scenes, assembly, branding, QC."""
+    from . import video
+
+    ok, why = video.ffmpeg_available()
+    if not ok:
+        raise video.StageBlocked(why)
+    rows = scenes_of(project.id)
+    if not rows or any(not (r.get("audio") or {}).get("key") for r in rows):
+        raise video.StageBlocked("Some scenes have no voice yet. Re-run the voiceover stage.")
+    size = _size(project)
+    kit = video.brand()
+    out: dict = {"engine": ENGINE}
+    started = time.monotonic()
+    rendered = reused = 0
+    with tempfile.TemporaryDirectory() as tmp_name:
+        tmp = Path(tmp_name)
+        clips, audios = [], []
+        for row in rows:
+            clip = render_scene(row, size, tmp, org_id=project.org_id)
+            reused += 1 if clip.get("cached") else 0
+            rendered += 0 if clip.get("cached") else 1
+            q("""UPDATE video_scenes SET clip = %s::jsonb, status = 'rendered', updated_at = now()
+                  WHERE id = %s""", (json.dumps(clip), row["id"]))
+            row["clip"] = clip
+            clips.append(storage.fetch_to(clip["key"], tmp / f"c-{row['id']}.mp4"))
+            audios.append(storage.fetch_to(row["audio"]["key"], tmp / f"a-{row['id']}.mp3"))
+
+        visual, words, total = _assemble(rows, clips, audios, size, tmp, "main", kit)
+        narration = tmp / "main-narration.m4a"
+        srt = tmp / "captions.srt"
+        srt.write_text(_srt_from_words(words), encoding="utf-8")
+        stored_srt = storage.save_path(srt, org_id=project.org_id, kind="caption",
+                                       filename=f"project-{project.id}.srt")
+        out["captions"] = {"key": stored_srt.key, "words": len(words), "word_level": True}
+
+        logo = video._fetch_brand_asset(kit.logo_asset_id, project.org_id, tmp / "logo",
+                                        ("image",))
+        music = video._fetch_brand_asset(kit.music_asset_id, project.org_id, tmp / "music",
+                                         ("audio",))
+        disclaimer = video.disclaimer_for(size) if kit.disclaimer_in_video else ""
+        main = video._mux(visual, narration, tmp / "main.mp4", brand_kit=kit, logo=logo,
+                          music=music, cta=kit.cta, disclaimer=disclaimer, size=size)
+        report = quality_check(main, expected_seconds=total, size=size)
+        out["qc"] = report
+        if not report["passed"]:
+            raise video.StageBlocked("Quality check failed: " + "; ".join(
+                c["detail"] for c in report["checks"] if not c["ok"] and c["severity"] == "fail"))
+        asset = video._store_asset(project, main, kind="video",
+                                   filename=f"{video._slug(project)}-main.mp4")
+        q("UPDATE video_projects SET main_asset_id = %s WHERE id = %s", (asset["id"], project.id))
+        out["main"] = {"asset_id": asset["id"], "bytes": asset["bytes"],
+                       "duration_s": float(asset["duration_s"] or 0), "size": list(size)}
+        thumb = video._thumbnail(main, tmp / "thumb.jpg", at_seconds=min(2.0, total / 3))
+        thumb_asset = video._store_asset(project, thumb, kind="image",
+                                         filename=f"{video._slug(project)}-thumb.jpg")
+        out["thumbnail"] = {"asset_id": thumb_asset["id"]}
+        if size[1] > size[0]:
+            q("UPDATE video_projects SET short_asset_ids = array_append(short_asset_ids, %s) "
+              "WHERE id = %s AND NOT (%s = ANY(short_asset_ids))",
+              (asset["id"], project.id, asset["id"]))
+        else:
+            out["short"] = _vertical_short(project, rows, tmp, kit, logo, music)
+    out["scenes"] = {"total": len(rows), "rendered": rendered, "reused": reused,
+                     "seconds": round(time.monotonic() - started, 1)}
+    return {"render": out}, {}
+
+
+def _vertical_short(project, rows, tmp: Path, kit, logo, music) -> dict | None:
+    """The opening scenes again at 9:16, up to the Shorts limit: a teaser cut for the
+    vertical platforms, from the same voice and the same storyboard."""
+    from . import video
+
+    chosen, total = [], 0.0
+    for row in rows:
+        if total + scene_seconds(row) > video.SHORT_MAX_SECONDS:
+            break
+        chosen.append(row)
+        total += scene_seconds(row)
+    if not chosen or total < 8:
+        return None
+    try:
+        size = video.VERTICAL
+        clips = [storage.fetch_to(render_scene(r, size, tmp, org_id=project.org_id)["key"],
+                                  tmp / f"vc-{r['id']}.mp4") for r in chosen]
+        audios = [tmp / f"a-{r['id']}.mp3" for r in chosen]
+        visual, _words, seconds = _assemble(chosen, clips, audios, size, tmp, "short", kit)
+        disclaimer = video.disclaimer_for(size) if kit.disclaimer_in_video else ""
+        short = video._mux(visual, tmp / "short-narration.m4a", tmp / "short.mp4", brand_kit=kit,
+                           logo=logo, music=music, cta=kit.cta, disclaimer=disclaimer, size=size)
+        asset = video._store_asset(project, short, kind="video",
+                                   filename=f"{video._slug(project)}-short.mp4")
+        q("UPDATE video_projects SET short_asset_ids = array_append(short_asset_ids, %s) "
+          "WHERE id = %s AND NOT (%s = ANY(short_asset_ids))",
+          (asset["id"], project.id, asset["id"]))
+        return {"asset_id": asset["id"], "duration_s": round(seconds, 2)}
+    except Exception:  # noqa: BLE001 - the main cut is the deliverable; the short is a bonus
+        log.exception("vertical short failed for project %s", project.id)
+        return None
+
+
+# ---------------- quality check ----------------
+
+def quality_check(path: Path, *, expected_seconds: float, size: tuple[int, int]) -> dict:
+    """Checks on the finished file. 'fail' blocks the video from review; 'warn' is shown."""
+    from . import video
+
+    checks: list[dict] = []
+
+    def add(name, ok, detail, severity="fail"):
+        checks.append({"name": name, "ok": bool(ok), "detail": detail, "severity": severity})
+
+    probe = video.probe_media(path)
+    duration = float(probe.get("duration_s") or 0)
+    add("video stream", probe.get("video_codec"), f"video codec {probe.get('video_codec')}")
+    add("audio stream", probe.get("audio_codec"), f"audio codec {probe.get('audio_codec')}")
+    add("resolution", (probe.get("width"), probe.get("height")) == tuple(size),
+        f"{probe.get('width')}x{probe.get('height')} (expected {size[0]}x{size[1]})")
+    add("length", abs(duration - expected_seconds) <= max(1.5, expected_seconds * 0.03),
+        f"{duration:.1f}s (expected {expected_seconds:.1f}s)")
+    try:
+        result = subprocess.run(
+            ["ffmpeg", "-hide_banner", "-nostats", "-i", str(path), "-af",
+             "ebur128=framelog=quiet,silencedetect=n=-45dB:d=2.5", "-vf",
+             "blackdetect=d=1.5:pix_th=0.08", "-f", "null", "-"],
+            capture_output=True, text=True, timeout=900)
+        log_text = result.stderr
+        m = re.findall(r"I:\s+(-?[\d.]+) LUFS", log_text)
+        if m:
+            lufs = float(m[-1])
+            add("loudness", -24 <= lufs <= -9, f"{lufs:.1f} LUFS (aim -16 to -14)", "warn")
+        silences = re.findall(r"silence_duration: ([\d.]+)", log_text)
+        add("no long silences", not silences,
+            f"{len(silences)} silence(s) over 2.5s" if silences else "none", "warn")
+        blacks = re.findall(r"black_duration:([\d.]+)", log_text)
+        add("no black frames", not blacks,
+            f"{len(blacks)} black stretch(es)" if blacks else "none", "warn")
+    except Exception as exc:  # noqa: BLE001 - the analysis is advisory
+        add("signal analysis", True, f"skipped ({type(exc).__name__})", "warn")
+    passed = all(c["ok"] for c in checks if c["severity"] == "fail")
+    return {"passed": passed, "checks": checks}
+
+
+# ---------------- cost ----------------
+
+def cost_summary(project_id: int) -> dict:
+    """What this video has cost so far, from the event log, and what was saved by reuse."""
+    row = one("""SELECT COALESCE(SUM(cost_usd), 0) AS model_usd,
+                        COALESCE(SUM(input_tokens), 0) AS tokens_in,
+                        COALESCE(SUM(output_tokens), 0) AS tokens_out,
+                        COALESCE(SUM(seconds) FILTER (WHERE stage IN
+                            ('voiceover', 'broll', 'render')), 0) AS worker_seconds
+                   FROM video_project_events WHERE project_id = %s AND outcome = 'ok'""",
+              (project_id,))
+    scenes = scenes_of(project_id)
+    reused_voice = sum(1 for s in scenes if (s.get("audio") or {}).get("cached"))
+    reused_render = sum(1 for s in scenes if (s.get("clip") or {}).get("cached"))
+    # The GPU bill is the time the instance is up; per-scene synthesis time is the part this
+    # video caused (boot and the idle tail are shared by whatever is voiced in that window).
+    voxcpm_rate = float(os.getenv("VOXCPM_USD_PER_HOUR", "0.579") or 0)
+    gpu_seconds = sum(float((s.get("audio") or {}).get("synth_seconds") or 0) for s in scenes
+                      if str((s.get("audio") or {}).get("provider") or "").startswith("voxcpm")
+                      and not (s.get("audio") or {}).get("cached"))
+    worker_usd = float(row["worker_seconds"]) / 3600 * WORKER_USD_PER_HOUR
+    model_usd = float(row["model_usd"])
+    voice_usd = gpu_seconds / 3600 * voxcpm_rate
+    return {"model_usd": round(model_usd, 4), "worker_usd": round(worker_usd, 4),
+            "voice_usd": round(voice_usd, 4),
+            "total_usd": round(model_usd + worker_usd + voice_usd, 4),
+            "tokens": int(row["tokens_in"]) + int(row["tokens_out"]),
+            "worker_minutes": round(float(row["worker_seconds"]) / 60, 1),
+            "scenes": len(scenes), "reused_voice": reused_voice, "reused_render": reused_render}

@@ -569,9 +569,12 @@ def video_overview(user=Depends(require_viewer), msg: str = "", error: str = "")
 <option value="short">Short: under a minute (Short/Reel)</option>
 <option value="standard">Standard: 3-5 minutes</option>
 <option value="long">Long: 9-11 minutes</option></select></label>
+    <label>Video style <select name=engine>
+<option value="storyboard">Storyboard: scene-by-scene motion graphics, product screens, word-by-word captions (recommended)</option>
+<option value="classic">Classic: narration over stock footage</option></select></label>
     <label class=chk><input type=checkbox name=approve_script value=1 checked> Show me the
-      AI-written script first; the video is made as soon as I approve it (not needed for a
-      pasted script)</label>
+      script and scenes first; nothing is voiced or rendered until I press Make the video
+      (a pasted script still gets its scenes shown)</label>
     <button type=submit>Start project</button>
   </form>
 </div>
@@ -612,7 +615,8 @@ async def video_new_route(request: Request):
                                        created_by=current_user()["id"], script=script,
                                        direction=str(form.get("direction") or ""),
                                        approve_script=bool(form.get("approve_script")),
-                                       length=str(form.get("length") or ""))
+                                       length=str(form.get("length") or ""),
+                                       engine=str(form.get("engine") or ""))
     except ValueError as exc:
         return _back("/admin/video", error=str(exc))
     except Exception as exc:                                     # pragma: no cover - defensive
@@ -628,7 +632,7 @@ async def video_new_route(request: Request):
 
 @router.get("/admin/video/{project_id}", response_class=HTMLResponse)
 def video_detail(project_id: int, user=Depends(require_viewer), msg: str = "", error: str = ""):
-    from . import reviewui
+    from . import reviewui, storyboardui
     """Everything known about one project: stage, status, artefacts, assets, events and jobs.
 
     The artefact sections render the keys the stages are documented to produce and additionally
@@ -739,7 +743,7 @@ def video_detail(project_id: int, user=Depends(require_viewer), msg: str = "", e
 
 {reviewui.preview_card(project, user)}
 
-{_script_approval_card(project, script, warnings)}
+{storyboardui.storyboard_card(project, user) or _script_approval_card(project, script, warnings)}
 
 {warn_html}
 
