@@ -422,12 +422,17 @@ def _advance(project: Project, stage_done: str, artefacts: dict) -> None:
     `artefacts` is merged rather than replaced, so a re-run of one stage cannot drop another's
     output.
     """
+    merged = {**project.artefacts, **artefacts}
+    storyboarded = merged.get("engine") == "storyboard"
     nxt = STAGES[STAGES.index(stage_done) + 1]
+    if nxt == "storyboard" and not storyboarded:
+        nxt = "voiceover"            # classic projects have no scenes to design
     status = {"review": "awaiting_review", "done": "ready"}.get(nxt, "queued")
-    # The script-approval pause: after compliance, before anything costly (voice, footage,
-    # render). The stage pointer moves on so approving needs only to queue it.
-    hold = stage_done == "storyboard" and waits_for_script_approval(
-        {**project.artefacts, **artefacts})
+    # The approval pause, before anything costly (voice, footage, render): after the
+    # storyboard for scene projects (script and scenes are approved together), after
+    # compliance for classic ones. The stage pointer moves on so approving only queues it.
+    hold = stage_done == ("storyboard" if storyboarded else "compliance") and \
+        waits_for_script_approval(merged)
     if hold:
         status = "awaiting_script"
     q("""UPDATE video_projects
