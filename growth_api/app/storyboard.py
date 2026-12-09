@@ -621,7 +621,7 @@ def render_scene(row: dict, size: tuple[int, int], workdir: Path, *, org_id: int
                 how = _render_card(props, seconds, size, out, kit)
     except Exception as exc:  # noqa: BLE001 - one scene's failure falls back to a card
         log.warning("scene %s render failed (%s); using a title card", row["id"], exc)
-        how = _render_card(props, seconds, size, out, kit)
+        how = _fallback_title(props, seconds, size, out, kit, font)
     stored = storage.save_path(out, org_id=org_id, kind="video",
                                filename=f"scene-{row['id']}-v{row['version']}.mp4")
     meta = {"seconds": seconds, "size": list(size), "how": how, **meta_extra}
@@ -659,7 +659,11 @@ AI_STYLE = os.getenv("VIDEO_AI_STYLE", "cinematic, premium technology aesthetic,
 
 
 def _keyframes_on() -> bool:
-    return os.getenv("VIDEO_AI_KEYFRAMES", "true").lower() not in ("0", "false", "no", "off")
+    """FLUX keyframes need a Hugging Face token: FLUX.1-schnell is a gated repository (seen in
+    production: 401 without one). Without it Wan makes the shot from the text alone."""
+    if os.getenv("VIDEO_AI_KEYFRAMES", "true").lower() in ("0", "false", "no", "off"):
+        return False
+    return bool(os.getenv("HF_TOKEN", "").strip())
 
 
 def keyframe(prompt: str, size, workdir: Path) -> Path:
@@ -776,6 +780,25 @@ def pixabay_pick(query: str, api_key: str) -> str | None:
     return None
 
 
+def _fallback_title(props: dict, seconds: float, size, out: Path, kit, font: str) -> str:
+    """When a scene's own engine fails (GPU busy, no footage), show its words as a proper
+    motion-graphics title in the video's look, not a bare text card."""
+    text = props.get("caption") or props.get("headline") or props.get("heading") or \
+        props.get("text") or props.get("prompt") or ""
+    if hyperframes.available()[0] and text:
+        try:
+            words = text.split()
+            markup = hyperframes.compose(
+                "title", {"headline": " ".join(words[:9]), "subhead": ""}, seconds, size,
+                primary=kit.primary, accent=kit.accent, text=kit.text_colour, font=font,
+                brand_name=os.getenv("VIDEO_BRAND_NAME", "VyomQuant"))
+            hyperframes.render(markup, out)
+            return "card"
+        except Exception:  # noqa: BLE001 - last resort below
+            log.warning("fallback title render failed", exc_info=True)
+    return _render_card(props, seconds, size, out, kit)
+
+
 def _render_card(props: dict, seconds: float, size, out: Path, kit) -> str:
     """A plain branded card with the headline, when HyperFrames is not available."""
     from . import video
@@ -785,10 +808,16 @@ def _render_card(props: dict, seconds: float, size, out: Path, kit) -> str:
         props.get("text") or props.get("value") or ""
     args = ["-f", "lavfi", "-i", f"color=c={kit.primary}:s={w}x{h}:r={video.FPS}:d={seconds:.3f}"]
     if kit.font and text:
-        textfile = video._write_text(out.parent, f"{out.stem}.txt", text)
+        import textwrap
+
+        size_px = int(min(w, h) * 0.06)
+        per_line = max(10, int(w * 0.8 / (size_px * 0.55)))
+        wrapped = "\n".join(textwrap.wrap(text, per_line)[:4])
+        textfile = video._write_text(out.parent, f"{out.stem}.txt", wrapped)
         args += ["-vf", f"drawtext=fontfile={video._escape_filter_path(kit.font)}"
                         f":textfile={video._escape_filter_path(textfile)}:fontcolor=white"
-                        f":fontsize={int(min(w, h) * 0.06)}:x=(w-tw)/2:y=(h-th)/2"]
+                        f":fontsize={size_px}:line_spacing={size_px // 3}"
+                        f":x=(w-tw)/2:y=(h-th)/2"]
     video._run_ffmpeg([*args, *video.INTERMEDIATE, str(out)])
     return "card"
 

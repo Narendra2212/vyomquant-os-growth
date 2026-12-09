@@ -45,8 +45,11 @@ SERVER_FILE = Path(__file__).parent / "data" / "gpu_media_server.py"
 #: $0.58 on-demand / ~$0.38 spot; g6.xlarge $0.97 / ~$0.42; g5.xlarge $1.21 / ~$0.69.
 #: Voice also prefers the L4: measured, VoxCPM2 runs ~2.3x slower than real time on the T4
 #: (no native bfloat16), so the T4 is the fallback, not the default.
+#: Video needs more than VRAM: Wan 2.2 with its text encoder was OOM-killed on a 16 GB-RAM
+#: g5.xlarge in production. So video runs on the L40S (48 GB VRAM: no CPU offload at all) or
+#: on 2xlarge sizes (32 GB RAM).
 TYPES = {"voice": ("g6.xlarge", "g4dn.xlarge", "g5.xlarge"),
-         "video": ("g6.xlarge", "g5.xlarge", "g6e.xlarge")}
+         "video": ("g6e.xlarge", "g6.2xlarge", "g5.2xlarge")}
 VRAM = {"g4dn": 16, "g6": 24, "g5": 24, "g6e": 48}
 
 
@@ -161,6 +164,8 @@ if [ ! -d /opt/ace-step ]; then
   git clone --depth 1 https://github.com/ACE-Step/ACE-Step-1.5.git /opt/ace-step
   (cd /opt/ace-step && uv sync)
 fi""" if music else ""
+    hf_token = _env("HF_TOKEN")
+    hf = f"HF_TOKEN={hf_token}" if hf_token else ""
     return f"""#!/bin/bash
 exec > /var/log/gpu-media-boot.log 2>&1
 set -x
@@ -180,7 +185,7 @@ pip install voxcpm "diffusers>=0.35" "transformers>=4.51,<4.58" accelerate sente
 aws s3 sync $C/hf /data/hf --only-show-errors || true{ace}
 cd /srv/gpu
 set +x   # the next line carries the token; keep it out of the boot log (copied to S3)
-export HF_HOME=/data/hf GPU_MEDIA_DATA=/data GPU_MEDIA_API_KEY={token} \\
+export HF_HOME=/data/hf GPU_MEDIA_DATA=/data GPU_MEDIA_API_KEY={token} {hf} \\
   GPU_MEDIA_CACHE_URI=$C GPU_MEDIA_IDLE_MINUTES={idle} GPU_MEDIA_MAX_HOURS={hours} \\
   VOXCPM_VOICE_PROMPT="{_env('VOXCPM_VOICE_PROMPT', default='A calm, confident, clear male narrator with a neutral Indian accent').replace('"', '')}"
 nohup python -m uvicorn server:app --host 0.0.0.0 --port {PORT} > /var/log/gpu-media.log 2>&1 &
@@ -255,8 +260,7 @@ def launch(need: str = "voice") -> dict:
 
 
 def _fits(state: dict, need: str) -> bool:
-    family = str(state.get("type") or "").split(".")[0]
-    return need == "voice" or VRAM.get(family, 0) >= 24
+    return need == "voice" or str(state.get("type") or "") in TYPES["video"]
 
 
 def ensure_running(need: str = "voice", wait_seconds: int | None = None) -> None:
