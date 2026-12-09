@@ -94,7 +94,10 @@ def _use(name: str):
     if name == "voice":
         from voxcpm import VoxCPM
 
-        model = VoxCPM.from_pretrained(VOICE_MODEL, load_denoiser=False)
+        # optimize=False: torch.compile warm-up costs minutes on every boot of a short-lived
+        # instance (and stalls on T4), and saves little on a few minutes of narration.
+        model = VoxCPM.from_pretrained(VOICE_MODEL, load_denoiser=False,
+                                       optimize=os.getenv("VOXCPM_COMPILE", "") == "1")
     elif name in ("video", "video_i2v"):
         from diffusers import AutoencoderKLWan, WanImageToVideoPipeline, WanPipeline
 

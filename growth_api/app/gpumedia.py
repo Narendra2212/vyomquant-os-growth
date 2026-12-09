@@ -215,6 +215,9 @@ def launch(need: str = "voice") -> dict:
         MetadataOptions={"HttpTokens": "required"},
         BlockDeviceMappings=[{"DeviceName": root["DeviceName"],
                               "Ebs": {"VolumeSize": size, "VolumeType": "gp3",
+                                      # Faster first reads of the AMI's PyTorch and the
+                                      # restored models; billed per second, so pennies.
+                                      "Iops": 6000, "Throughput": 500,
                                       "DeleteOnTermination": True}}],
         UserData=boot_script(token, music=music),
         TagSpecifications=[{"ResourceType": "instance",
