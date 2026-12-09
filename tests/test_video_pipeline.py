@@ -258,12 +258,12 @@ class TestCapabilityProbes:
         if not ok:
             assert "worker" in why.lower()
 
-    def test_an_absent_pexels_key_is_not_fatal(self):
-        """No stock footage must degrade to a plain background, never fail the stage: the
+    def test_an_absent_stock_footage_key_is_not_fatal(self):
+        """No stock footage must degrade to motion graphics, never fail the stage: the
         voiceover above it in the pipeline has already been produced."""
-        ok, why = video.pexels_available()
+        ok, why = video.pixabay_available()
         if not ok:
-            assert "fall back" in why or "fallback" in why
+            assert "motion graphics" in why
 
     def test_the_storage_probe_reports_the_configured_backend(self):
         ok, why = video.capabilities()["storage"]
@@ -283,7 +283,7 @@ class TestNoHardcodedCredentials:
 
         source = Path(video.__file__).read_text(encoding="utf-8")
         assert "sk-ant-" not in source
-        # The Pexels key is referenced by variable name only.
-        assert 'PEXELS_API_KEY_ENV = "PEXELS_API_KEY"' in source
+        # The stock-footage key is referenced by variable name only.
+        assert 'os.getenv("PIXABAY_API_KEY"' in source
         for leaked in ("sk-ant-api03", "HCOxEab7"):
             assert leaked not in source
