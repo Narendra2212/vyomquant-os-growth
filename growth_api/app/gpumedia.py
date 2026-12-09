@@ -176,6 +176,7 @@ pip install voxcpm "diffusers>=0.35" "transformers>=4.51,<4.58" accelerate sente
 (aws s3 sync /srv/pipcache $C/pipcache --only-show-errors &)
 aws s3 sync $C/hf /data/hf --only-show-errors || true{ace}
 cd /srv/gpu
+set +x   # the next line carries the token; keep it out of the boot log (copied to S3)
 export HF_HOME=/data/hf GPU_MEDIA_DATA=/data GPU_MEDIA_API_KEY={token} \\
   GPU_MEDIA_CACHE_URI=$C GPU_MEDIA_IDLE_MINUTES={idle} GPU_MEDIA_MAX_HOURS={hours} \\
   VOXCPM_VOICE_PROMPT="{_env('VOXCPM_VOICE_PROMPT', default='A calm, confident, clear male narrator with a neutral Indian accent').replace('"', '')}"
