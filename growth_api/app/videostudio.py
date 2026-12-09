@@ -397,13 +397,10 @@ def _back(path: str, *, msg: str = "", error: str = "") -> RedirectResponse:
 #: more than the label: three of the four can produce an empty visual track, and the one that
 #: cannot is the default for exactly that reason.
 VISUAL_SOURCES: dict[str, str] = {
-    "mixed": "Veo scenes lead and Pexels stock fills the rest. The default, and the only choice "
-             "that cannot fail for want of material.",
-    "creative": "Footage this organisation actually produced: OBS recordings first, then Veo "
-                "scenes, then Vizard clips. Needs clips attached to this campaign.",
-    "veo": "Generated scenes only. Needs a Veo scene pack for this campaign.",
-    "pexels": "Stock footage only. Needs PEXELS_API_KEY; without it the render falls back to a "
-              "plain background.",
+    "mixed": "Your recordings lead and Pixabay stock fills the rest. The default, and the only "
+             "choice that cannot fail for want of material.",
+    "creative": "Footage this organisation actually produced (OBS recordings). Needs clips "
+                "attached to this campaign.",
 }
 
 
@@ -570,7 +567,7 @@ def video_overview(user=Depends(require_viewer), msg: str = "", error: str = "")
 <option value="standard">Standard: 3-5 minutes</option>
 <option value="long">Long: 9-11 minutes</option></select></label>
     <label>Narrator <select name=voice>{looks.voice_options()}</select></label>
-    <label>Look <select name=theme>{looks.theme_options()}</select></label>
+    <label>Look</label>{looks.theme_picker("theme", looks.DEFAULT_THEME)}
     <label>Video style <select name=engine>
 <option value="storyboard">Storyboard: scene-by-scene motion graphics, product screens, word-by-word captions (recommended)</option>
 <option value="classic">Classic: narration over stock footage</option></select></label>
@@ -592,7 +589,7 @@ def video_overview(user=Depends(require_viewer), msg: str = "", error: str = "")
 
 <div class=card>
   <h3>Video engine capabilities</h3>
-  <p class=muted>As reported by {esc(cap_where)}. Pexels and Veo are optional: without them
+  <p class=muted>As reported by {esc(cap_where)}. Stock footage and the GPU are optional: without them
   B-roll falls back to a plain background, which still renders.</p>
   <table><tr><th>Capability</th><th>State</th><th>Detail</th></tr>{cap_rows}</table>
 </div>

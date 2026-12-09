@@ -44,13 +44,16 @@ QUICK_DEFAULTS = {
     "tiktok": ("profile", "api"), "pinterest": ("channel", "api"),
 }
 
-FORMATS = (("text", "Text posts", "One post written for each platform's style and limits."),
-           ("carousel", "Image carousel", "4–8 branded slides + caption (Instagram, TikTok "
-                                          "photos, Pinterest, Threads, X, Telegram, Discord, "
-                                          "Facebook, Bluesky, Mastodon)."),
-           ("video", "Narrated video", "Script, voice-over, b-roll, render: long cut to YouTube, "
-                                       "vertical Short to Shorts, Reels, TikTok, Pinterest, X, "
-                                       "Threads, Telegram…"))
+FORMATS = (("text", "Text posts", "One post written for each platform's own style and limits, "
+                                   "compliance-checked."),
+           ("carousel", "Carousel", "7-9 designed slides (cover, points, checklists, big numbers, "
+                                    "charts, quotes, call to action) plus a caption, for "
+                                    "Instagram, LinkedIn, Facebook, Threads, TikTok photos, "
+                                    "Pinterest and more."),
+           ("video", "Video", "A narrated video built scene by scene: motion graphics, real "
+                              "product screens and self-hosted AI footage, with word-by-word "
+                              "captions. The long cut goes to YouTube; the vertical cut to "
+                              "Shorts, Reels and TikTok."))
 
 PENDING_TARGET = ("awaiting_review", "changes_requested", "draft")
 
@@ -359,7 +362,7 @@ def _engine_card(engine: dict) -> str:
     table = f"<table>{caps}</table>" if caps else ""
     return (f'<div class=card id="video-engine"><h3 style="margin-top:0">Video engine</h3>'
             f'<p class=muted>Pipeline: research → script → compliance check → voice-over '
-            f'(edge-tts, free) → b-roll (Pexels and/or Veo) → FFmpeg render (16:9 main, 9:16 '
+            f'(edge-tts, free) → scenes (motion graphics, product screens, Pixabay stock, self-hosted AI footage) → FFmpeg render (16:9 main, 9:16 '
             f'Short, thumbnail) → SEO → review.</p>{status}{table}</div>')
 
 
@@ -579,9 +582,16 @@ def pipeline_create(user=Depends(require_viewer), msg: str = "", error: str = ""
     dests = [d for d in social.list_destinations(org_id)
              if d["status"] in social.PUBLISHABLE_STATUS and d["connection_mode"] != "manual"]
 
-    tabs = " ".join(
-        f'<a class="btn {"" if k == fmt else "ghost"}" href="/admin/pipeline/create?fmt={k}">'
-        f'{esc(label)}</a>' for k, label, _ in FORMATS)
+    icons = {"text": "M4 6h16M4 11h16M4 16h10", "carousel": "M3 6h12v12H3zM17 8h2v8h-2zM21 9v6",
+             "video": "M3 6h13v12H3zM16 10l5-3v10l-5-3z"}
+    minutes = {"text": "about 1 minute", "carousel": "about 2 minutes",
+               "video": "script in 1 min, video 5-15 min"}
+    tabs = "<div class=fmts>" + "".join(
+        f'<a class="fmt {"on" if k == fmt else ""}" href="/admin/pipeline/create?fmt={k}">'
+        f'<svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" '
+        f'stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">'
+        f'<path d="{icons[k]}"/></svg><b>{esc(label)}</b><span>{esc(minutes[k])}</span></a>'
+        for k, label, _ in FORMATS) + "</div>"
     describe = next(d for k, _, d in FORMATS if k == fmt)
     boxes = []
     for d in dests:
@@ -642,24 +652,36 @@ def pipeline_create(user=Depends(require_viewer), msg: str = "", error: str = ""
     owner_box = ('<label class=chk><input type=checkbox name=auto_approve value=1> Approve and '
                  'schedule automatically (owner; compliance gate and destination rules still '
                  'apply)</label>' if user["role"] == "owner" else "")
-    script_box = ('<div style="margin-top:8px"><label>Length</label><select name=length '
-                  'style="width:auto">' + VIDEO_LENGTH_OPTIONS + '</select></div>'
-                  '<div style="margin-top:8px"><label class=chk><input type=checkbox '
-                  'name=approve_script value=1 checked> Show me the script first: the video is '
-                  'made as soon as I approve it on the video page</label></div>'
-                  if fmt == "video" else "")
+    from . import looks
+    look_box = ""
+    if fmt in ("carousel", "video"):
+        look_box = (f'<div class=step><div class=sn>2</div><div class=sb><label>Look</label>'
+                    f'{looks.theme_picker("look", looks.DEFAULT_THEME)}')
+        if fmt == "video":
+            look_box += (f'<div class=two2><div><label>Narrator</label><select name=voice>'
+                         f'{looks.voice_options()}</select></div><div><label>Length</label>'
+                         f'<select name=length>{VIDEO_LENGTH_OPTIONS}</select></div></div>'
+                         f'<label class=chk style="margin-top:10px"><input type=checkbox '
+                         f'name=approve_script value=1 checked> Show me the script and scenes '
+                         f'first; nothing is voiced or rendered until I press Make the video'
+                         f'</label>')
+        look_box += '</div></div>'
+    where_n = "3" if look_box else "2"
     can = _is_admin(user)
-    form = f"""<form method=post action="/admin/pipeline/create/run" class=card>
+    form = f"""<form method=post action="/admin/pipeline/create/run" class="card makeform">
 <input type=hidden name=format value="{fmt}">
-<p class=muted>{esc(describe)}</p>{warn}
-<label>Topic (leave empty and the model picks one from VyomQuant's features and pillars)</label>
-<textarea name=topic rows=2 style="width:100%" placeholder="e.g. Why most crypto backtests lie: overfitting in one example"></textarea>
-<div style="margin-top:8px"><label>Angle</label>
-<select name=angle style="width:auto">{angles}</select></div>
-<div style="margin-top:8px"><label>Post to</label><br>{dest_html}</div>{copy_html}
-{script_box}<div style="margin:8px 0">{owner_box}</div>
-<button {"" if can else "disabled"}>Generate now</button>
-<span class=muted>{"Text: ~1 minute. Carousel: ~2 minutes. Video: the script in ~1 minute; after you approve it, the video in 2–4 minutes, then you watch and approve it." if can else "An administrator starts generation."}</span>
+<p class=muted style="margin-top:0">{esc(describe)}</p>{warn}
+<div class=step><div class=sn>1</div><div class=sb>
+<label>Topic <span class=muted>(optional: leave empty and Grok picks one from VyomQuant's
+features and content pillars)</span></label>
+<textarea name=topic rows=2 placeholder="e.g. Why most crypto backtests lie: overfitting in one example"></textarea>
+<div style="margin-top:10px;max-width:260px"><label>Angle</label>
+<select name=angle>{angles}</select></div></div></div>
+{look_box}
+<div class=step><div class=sn>{where_n}</div><div class=sb><label>Where it goes</label>
+<div>{dest_html}</div>{copy_html}<div style="margin-top:8px">{owner_box}</div></div></div>
+<div class=gobar><button class=big {"" if can else "disabled"}>Generate {esc(dict((k, l) for k, l, _ in FORMATS)[fmt].lower())}</button>
+<span class=muted>{"Everything goes to Review first: nothing is posted until you approve it." if can else "An administrator starts generation."}</span></div>
 </form>"""
 
     runs = q("""SELECT r.*, p.name AS plan_name, v.stage AS v_stage, v.status AS v_status
@@ -708,8 +730,25 @@ def pipeline_create(user=Depends(require_viewer), msg: str = "", error: str = ""
 grouped under their request.</p>
 <table><tr><th>When</th><th>Topic</th><th>Drafts</th><th>Platforms</th><th></th></tr>
 {batch_rows}</table>""" if batch_rows else "")
-    body = f"""{_flash(msg, error)}
-<div class=row style="gap:6px;margin-bottom:8px">{tabs}</div>
+    css = """<style>
+.fmts{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin:4px 0 14px}
+.fmt{display:flex;flex-direction:column;gap:4px;padding:16px 18px;border:1.5px solid var(--line);
+ border-radius:14px;background:var(--panel);color:var(--text)}
+.fmt svg{color:var(--accent);margin-bottom:4px}.fmt span{font-size:13px;color:var(--muted)}
+.fmt:hover{border-color:var(--accent);text-decoration:none}
+.fmt.on{border-color:var(--accent);box-shadow:var(--ring);background:color-mix(in srgb,var(--accent) 6%,var(--panel))}
+.makeform .step{display:flex;gap:14px;padding:14px 0;border-top:1px solid var(--line)}
+.makeform .step:first-of-type{border-top:0}
+.sn{flex:none;width:28px;height:28px;border-radius:50%;background:var(--accent);color:#fff;
+ display:flex;align-items:center;justify-content:center;font-weight:700;font-size:14px}
+.sb{flex:1;min-width:0}.sb>label{display:block;font-weight:650;color:var(--text);font-size:14px;margin-bottom:6px}
+.two2{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:12px}
+.gobar{display:flex;gap:14px;align-items:center;padding-top:14px;border-top:1px solid var(--line)}
+@media(max-width:700px){.fmts{grid-template-columns:1fr}.two2{grid-template-columns:1fr}}
+</style>"""
+    body = f"""{css}{_flash(msg, error)}
+<h2 style="margin-top:0">What do you want to make?</h2>
+{tabs}
 {form}
 <p class=muted>To generate on a cadence instead (e.g. 3 posts a week, a video every Friday), use
 the <a href="/admin/autopilot">Schedules</a> tab. Scheduled firing is
@@ -747,7 +786,9 @@ async def pipeline_create_run(request: Request, user=Depends(require_admin)):
                            topic=topic, angle=angle,
                            auto_approve=bool(form.get("auto_approve")),
                            approve_script=bool(form.get("approve_script")),
-                           length=str(form.get("length") or ""))
+                           length=str(form.get("length") or ""),
+                           look=str(form.get("look") or ""),
+                           voice=str(form.get("voice") or ""))
     except ValueError as exc:
         return RedirectResponse(f"/admin/pipeline/create?fmt={esc(fmt)}&error={esc(str(exc))}",
                                 303)

@@ -205,25 +205,6 @@ def test_visual_track_reads_only_what_it_uses_and_encodes_fast(monkeypatch, tmp_
     assert final[final.index("-profile:v") + 1] == "high"
 
 
-def test_stock_footage_prefers_the_smallest_file_that_is_big_enough(monkeypatch):
-    import urllib.request
-
-    payload = {"videos": [{"duration": 8, "video_files": [
-        {"width": 3840, "link": "4k"}, {"width": 1920, "link": "fhd"},
-        {"width": 1280, "link": "hd"}, {"width": 640, "link": "sd"}]}]}
-
-    class Resp(io.BytesIO):
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *a):
-            return False
-
-    monkeypatch.setattr(urllib.request, "urlopen",
-                        lambda req, timeout=0: Resp(json.dumps(payload).encode()))
-    assert video._pexels_pick("trading desk", "key") == "hd"
-
-
 # ------------------------------------------------------------------ length
 
 def test_length_is_read_from_the_choice_or_the_topic():

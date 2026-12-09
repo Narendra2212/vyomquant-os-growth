@@ -21,7 +21,7 @@ from pydantic import BaseModel
 
 from . import (affiliates, autopilot, engageui, knowledge, postizui, publicapi, reviewui, storyboardui, engines, workspaces, legal, pipeline, compliance, creative, dashboard, ingest, integrations, jobs, launch,
                llm, linking, mailer, media, notify, obsdevice, portal, products, publishing,
-               readiness, referrals, saaslink, socialui, studio, tasks, team, veostudio,
+               readiness, referrals, saaslink, socialui, studio, tasks, team,
                videostudio)
 from .auth import audit, bootstrap_owner, current_user
 from .ui import admin_page
@@ -189,7 +189,6 @@ app.include_router(pipeline.router)
 app.include_router(legal.router)
 app.include_router(linking.router)
 app.include_router(saaslink.router)
-app.include_router(veostudio.router)
 # Creative production: the studio pages and the Vizard/Adobe orchestration, then the OBS device
 # surface. `obsdevice` is included separately rather than folded into `creative` because its
 # agent-facing routes authenticate with a device token instead of a session, and keeping that

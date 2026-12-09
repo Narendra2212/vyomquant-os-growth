@@ -86,7 +86,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, StreamingResponse
 
 from . import (adobe_express, jobs, localclip, media, notify, obsdevice, publishing, storage,
-               veo, video, videostudio, vizard)
+               video, videostudio, vizard)
 from .auth import audit, current_user
 from .common import require_admin, require_editor, require_key, require_viewer
 from .db import one, q
@@ -152,7 +152,6 @@ def provider_states() -> dict[str, dict]:
 
     for key, label, caps, ready_fn in (
         ("obs", "OBS Studio", obsdevice.capabilities, None),
-        ("veo", "Google Veo 3.1", veo.capabilities, veo.ready),
         ("vizard", "Vizard AI", vizard.capabilities, vizard.ready),
         ("adobe_express", "Adobe Express", adobe_express.capabilities, adobe_express.ready),
     ):
@@ -1961,21 +1960,10 @@ def ready_clips_for_project(project_id: int) -> list[dict]:
     clips = [{"key": r["key"], "query": (r["label"] or "")[:120], "source": r["provider"]}
              for r in rows]
 
-    # Veo scenes are owned by veostudio, which already answers this question for its own rows.
-    # Imported inside the function for the reason `video._veo_clips` gives: a module-level
-    # import would close a cycle, and a failure here must cost the Veo clips rather than the
-    # whole list.
-    try:
-        from . import veostudio
-
-        veo_clips = veostudio.ready_clips_for_project(project_id)
-    except Exception:  # noqa: BLE001
-        log.exception("creative: could not read Veo clips for project %s", project_id)
-        veo_clips = []
-    # OBS first, then Veo, then Vizard.
+    # OBS first, then Vizard.
     obs = [c for c in clips if c.get("source") == "obs"]
     rest = [c for c in clips if c.get("source") != "obs"]
-    return obs + list(veo_clips) + rest
+    return obs + rest
 
 
 # ---------------------------------------------------------------------------------------------
@@ -2118,8 +2106,7 @@ def creative_overview(user=Depends(require_viewer), msg: str = "", error: str = 
                   WHERE org_id = %s AND created_at >= date_trunc('month', now())
                   GROUP BY provider ORDER BY provider""", (org_id,))
 
-    cards = "".join(_provider_card(k, states[k]) for k in
-                    ("obs", "veo", "vizard", "adobe_express"))
+    cards = ""  # paid providers (Veo, Vizard, Adobe Express) are retired from the product
 
     kpis = "".join(
         f'<div class="card kpi"><div class=l>{esc(label)}</div><div class=v>{value}</div></div>'
@@ -2128,8 +2115,6 @@ def creative_overview(user=Depends(require_viewer), msg: str = "", error: str = 
             ("Jobs in flight", int(running.get("n") or 0)),
             ("Failed jobs", int(failed.get("n") or 0)),
             ("Recordings", len(recordings)),
-            ("Clip projects", len(projects)),
-            ("Designs", len(designs)),
         ))
 
     project_rows = "".join(
@@ -2176,63 +2161,26 @@ def creative_overview(user=Depends(require_viewer), msg: str = "", error: str = 
     if error:
         flash += f'<div class=badbox>{esc(error)}</div>'
 
-    body = f"""<h1>Creative production studio</h1>
+    body = f"""<h1>Recordings</h1>
 {flash}
-<p class=muted>Recording, generation, clipping and design, feeding the one media library and
-the one approval queue this system already has. Nothing here publishes anything: a finished
-asset goes to <a href="/admin/publishing">publishing approvals</a> like any other.</p>
+<p class=muted>Real screen recordings of the product (made with OBS on your computer) for
+videos. They land in the media library and can be attached to a video campaign; AI footage,
+motion graphics and voice are made inside the <a href="/admin/video">video storyboard</a>.</p>
 
-<h2>Overview</h2>
 <div class=grid>{kpis}</div>
 
-<h2>Providers</h2>
-<div class=two>{cards}</div>
-
-<h2>Where to work</h2>
 <div class=card><div class=row>
-<a class=btn href="/admin/creative/obs">OBS recording</a>
-<a class="btn ghost" href="/admin/video">AI footage (self-hosted, in the storyboard)</a>
-<a class=btn href="/admin/creative/vizard">Vizard AI clipping</a>
-<a class="btn ghost" href="/admin/creative/adobe">Adobe Express design</a>
-<a class=btn href="/admin/creative/composer">FFmpeg composer</a>
-<a class="btn ghost" href="/admin/video">Video pipeline</a>
-<a class="btn ghost" href="/admin/media?provider=obs">Creative asset library</a>
-<a class="btn ghost" href="/admin/creative/usage">Cost and usage</a>
-</div>
-<p class=muted>FFmpeg composition is a stage of the existing video pipeline rather than a
-separate tool, and <a href="/admin/creative/composer">the composer</a> is where you see what
-that stage would do: which recordings, scenes and clips are attached to a campaign, the order
-they would be cut in, and what is missing. The cut itself runs on the media worker, which is the
-host that has FFmpeg. Campaigns are started in <a href="/admin/video">the video pipeline</a>.</p>
-</div>
-
-<h2>Vizard clipping projects</h2>
-<div class=card><table>
-<tr><th>#</th><th>Source</th><th>Status</th><th>Clips</th><th>Est. cost</th><th></th></tr>
-{project_rows}</table></div>
+<a class=btn href="/admin/creative/obs">Record with OBS</a>
+<a class="btn ghost" href="/admin/creative/composer">See a campaign's footage</a>
+<a class="btn ghost" href="/admin/media?provider=obs">Recordings in the media library</a>
+<a class="btn ghost" href="/admin/video">Videos</a>
+</div></div>
 
 <h2>OBS recordings</h2>
 <div class=card><table>
 <tr><th>#</th><th>Title</th><th>Device</th><th>Status</th><th>Seconds</th><th>Asset</th></tr>
-{recording_rows}</table></div>
-
-<h2>Adobe Express designs</h2>
-<div class=card><table>
-<tr><th>#</th><th>Kind</th><th>Path</th><th>Status</th><th>Campaign</th><th>Asset</th></tr>
-{design_rows}</table></div>
-
-<h2>Generation and processing history</h2>
-<div class=card><table>
-<tr><th>When</th><th>Provider</th><th>Work</th><th>Status</th><th>Who</th><th>Campaign</th></tr>
-{history_rows}</table></div>
-
-<h2>This month's usage</h2>
-<div class=card><table><tr><th>Provider</th><th>Estimated</th><th>Unpriced</th></tr>
-{month_rows}</table>
-<p class=muted>An unpriced operation is one this system measured but cannot cost, because no
-rate is configured for that provider. It is shown as unknown rather than as zero.
-<a href="/admin/creative/usage">Full usage and budgets</a>.</p></div>"""
-    return admin_page("Creative studio", body, "creative")
+{recording_rows}</table></div>"""
+    return admin_page("Recordings", body, "creative")
 
 
 # ---------------------------------------------------------------------------------------------

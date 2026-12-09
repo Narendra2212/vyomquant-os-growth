@@ -147,13 +147,12 @@ SECTIONS: tuple[Section, ...] = (
         "video", "Video and voice", "video",
         "Narrated videos: script → voice-over (edge-tts, free) → b-roll → FFmpeg render → "
         "long cut + vertical Short + thumbnail. Rendering runs on the media worker.",
-        (Field("PEXELS_API_KEY", "Pexels API key (stock b-roll)", "secret",
-               "Free at pexels.com/api. Without it videos render over a plain background."),
-         Field("PIXABAY_API_KEY", "Pixabay API key (stock b-roll, second source)", "secret",
-               "Free and instant at pixabay.com/api/docs. Used when Pexels has no match."),
+        (Field("PIXABAY_API_KEY", "Pixabay API key (stock footage)", "secret",
+               "Free and instant at pixabay.com/api/docs. Without it, stock-footage scenes "
+               "become motion graphics."),
          Field("VIDEO_VISUAL_SOURCE", "Footage source", "choice",
-               "Classic engine only. mixed = your recordings first, Pexels fills the rest.",
-               ("mixed", "pexels", "creative")),
+               "Classic engine only. mixed = your recordings first, Pixabay stock fills the rest.",
+               ("mixed", "creative")),
          _flag("VIDEO_DISCLAIMER_IN_VIDEO", "Burn the risk disclaimer into every video"),
          Field("VIDEO_ENGINE", "Video engine", "choice",
                "storyboard = scene-by-scene motion graphics with word-level captions (edit any "
@@ -169,7 +168,7 @@ SECTIONS: tuple[Section, ...] = (
          Field("VOXCPM_VOICE_PROMPT", "VoxCPM voice description", "text",
                "Used when the GPU server has no reference clip, e.g. 'A calm, confident "
                "Indian male narrator'.")),
-        ("Get a free Pexels key at pexels.com/api and paste it here.",
+        ("Get a free Pixabay key at pixabay.com/api/docs and paste it here (optional).",
          "Start the media worker (see the Video engine card above) — the web host has no FFmpeg "
          "by design."),
     ),
@@ -204,11 +203,12 @@ SECTIONS: tuple[Section, ...] = (
     ),
     Section(
         "carousel", "Carousel design", "video",
-        "Branded 1080×1350 slides for Instagram carousels and image posts.",
+        "Designed 1080×1350 slides (cover, points, checklists, big numbers, charts, quotes, "
+        "call to action) for Instagram, LinkedIn, Facebook and Threads carousels.",
         (Field("CAROUSEL_HANDLE", "Handle printed on slides", "text", placeholder="@vyomquant"),
-         Field("CAROUSEL_BG", "Background colour", "text", placeholder="#0B1020"),
-         Field("CAROUSEL_FG", "Text colour", "text", placeholder="#F5F7FF"),
-         Field("CAROUSEL_ACCENT", "Accent colour", "text", placeholder="#4F8CFF")),
+         Field("CAROUSEL_THEME", "Default look", "choice",
+               "Each plan can pick its own look on the Create page.",
+               ("midnight", "aurora", "clean", "terminal", "sunset"))),
     ),
     # ------------------------------------------------------------------ platforms
     Section(
@@ -618,10 +618,8 @@ def live_workers() -> list[dict]:
 
 
 def worker_capabilities() -> dict:
-    from . import carousel, veo, video
-    caps = {k: [ok, why] for k, (ok, why) in {**video.capabilities(),
-                                              **{f"veo {k}": v for k, v in
-                                                 veo.capabilities().items()}}.items()}
+    from . import carousel, video
+    caps = {k: [ok, why] for k, (ok, why) in video.capabilities().items()}
     c_ok, c_why = carousel.available()
     caps["carousel"] = [c_ok, c_why]
     return caps

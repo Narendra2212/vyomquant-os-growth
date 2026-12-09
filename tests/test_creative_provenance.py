@@ -152,7 +152,6 @@ class TestProvenance:
         app = os.path.join(source, "growth_api", "app")
         for filename, expected in (("obsdevice.py", "'obs'"),
                                    ("creative.py", "'vizard'"),
-                                   ("veostudio.py", "'veo'"),
                                    ("media.py", "'upload'"),
                                    ("video.py", "'render'")):
             with open(os.path.join(app, filename), encoding="utf-8") as fh:

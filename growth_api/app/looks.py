@@ -77,3 +77,32 @@ def voice_options(selected: str = DEFAULT_VOICE) -> str:
 def theme_options(selected: str = DEFAULT_THEME) -> str:
     return "".join(f"<option value='{k}'{' selected' if k == selected else ''}>{v['label']}"
                    f"</option>" for k, v in THEMES.items())
+
+
+def _hex(colour: str) -> str:
+    raw = (colour or "").lower().replace("0x", "").lstrip("#")
+    return "#" + raw if len(raw) == 6 else "#0a1628"
+
+
+def theme_picker(name: str = "look", selected: str = DEFAULT_THEME) -> str:
+    """Radio tiles showing each look's colours and font, for the Create and video pages."""
+    tiles = []
+    for key, t in THEMES.items():
+        bg, acc, fg = _hex(t["primary"]), _hex(t["accent"]), _hex(t["text"])
+        label = t["label"].split(":")[0]
+        tiles.append(
+            f"<label class=lookt><input type=radio name={name} value={key}"
+            f"{' checked' if key == selected else ''}>"
+            f"<span class=sw style='background:linear-gradient(150deg,{bg} 55%,{acc}55);"
+            f"color:{fg};font-family:\"{t['font']}\",Inter,sans-serif'>"
+            f"<b>Aa</b><i style='background:{acc}'></i></span>"
+            f"<span class=ln>{label}</span></label>")
+    return ("<style>.looks{display:flex;gap:10px;flex-wrap:wrap}.lookt{cursor:pointer;"
+            "text-align:center;font-size:13px;color:var(--text)}.lookt input{display:none}"
+            ".lookt .sw{display:flex;flex-direction:column;justify-content:space-between;"
+            "width:92px;height:70px;border-radius:12px;padding:8px 10px;border:2px solid "
+            "transparent;box-shadow:0 1px 3px rgba(0,0,0,.15)}.lookt .sw b{font-size:20px;"
+            "text-align:left}.lookt .sw i{display:block;width:34px;height:6px;border-radius:4px}"
+            ".lookt input:checked+.sw{border-color:var(--accent);box-shadow:var(--ring)}"
+            ".lookt .ln{display:block;margin-top:5px}</style>"
+            f"<div class=looks>{''.join(tiles)}</div>")

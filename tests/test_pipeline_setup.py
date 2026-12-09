@@ -77,14 +77,14 @@ def test_catalogue_cannot_touch_infrastructure_secrets():
 
 
 def test_secret_is_encrypted_at_rest_and_applied(monkeypatch):
-    monkeypatch.delenv("PEXELS_API_KEY", raising=False)
-    assert settings.save("PEXELS_API_KEY", "pexels-secret-123", user_id=None) == "saved"
-    row = one("SELECT value, secret FROM app_settings WHERE name = 'PEXELS_API_KEY'")
+    monkeypatch.delenv("PIXABAY_API_KEY", raising=False)
+    assert settings.save("PIXABAY_API_KEY", "pixabay-secret-123", user_id=None) == "saved"
+    row = one("SELECT value, secret FROM app_settings WHERE name = 'PIXABAY_API_KEY'")
     assert row["secret"] and row["value"].startswith("v1:")
-    assert "pexels-secret-123" not in row["value"]
+    assert "pixabay-secret-123" not in row["value"]
     settings.refresh(force=True)
-    assert os.environ["PEXELS_API_KEY"] == "pexels-secret-123"
-    st = settings.status("PEXELS_API_KEY")
+    assert os.environ["PIXABAY_API_KEY"] == "pixabay-secret-123"
+    st = settings.status("PIXABAY_API_KEY")
     assert st["source"] == "set here" and st["value"] == "" and st["fingerprint"]
 
 

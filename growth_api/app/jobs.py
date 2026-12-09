@@ -83,7 +83,6 @@ HANDLERS: dict[str, Callable[[dict], dict | None]] = {}
 HEAVY_KINDS: tuple[str, ...] = (
     "video_voiceover", "video_broll", "video_render",
     "media_probe", "media_build_variant",
-    "veo_submit", "veo_poll", "veo_reap",
     # Creative production. `vizard_fetch` downloads up to a gigabyte of clips and shells out to
     # ffprobe; `creative_remux` runs FFmpeg; `obs_upload_finalise` and `adobe_asset_import` read
     # probe output the worker wrote. `vizard_submit` and `vizard_poll` are network-bound rather
@@ -146,7 +145,7 @@ def handler(kind: str):
 #: Modules that register handlers with `@handler`. Imported for the side effect, by name rather
 #: than by a package scan: a scan would import whatever happened to be in the directory, and the
 #: failure mode of a typo here is a missing handler, which `run_one` reports loudly.
-_HANDLER_MODULES = ("notify", "tasks", "media", "publishing", "video", "crmsync", "veostudio",
+_HANDLER_MODULES = ("notify", "tasks", "media", "publishing", "video", "crmsync",
                     "creative", "obsdevice", "social.sweeps", "autopilot", "webhooks",
                     "social.inbox", "social.plugs")
 

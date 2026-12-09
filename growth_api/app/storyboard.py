@@ -192,6 +192,12 @@ def _safe_props(template: str, props: dict, narration: str) -> tuple[str, dict, 
     props = hyperframes.clean_props(template, props)
     if template == "screen":
         props["path"] = _safe_path(props.get("path"))
+    if template == "ai_video":
+        from . import promptguard
+        # An AI shot must never show invented screens, readable text, balances or returns.
+        if promptguard.prompt_problems(props.get("prompt") or ""):
+            return "title", {"headline": props.get("caption") or " ".join(
+                narration.split()[:8]), "subhead": ""}, {"ok": True, "promptguard": True}
     check = compliance.check(hyperframes.props_text(props), "video", kind="internal")
     if check.ok:
         return template, props, check.as_dict()
@@ -739,13 +745,11 @@ def _render_stock(props: dict, seconds: float, size, out: Path, workdir: Path) -
     from . import video
 
     query = props.get("query") or "technology"
-    api_key = os.getenv(video.PEXELS_API_KEY_ENV, "").strip()
-    url = video._pexels_pick(query, api_key) if api_key else None
-    source = "pexels"
-    if not url and os.getenv("PIXABAY_API_KEY", "").strip():
-        url, source = pixabay_pick(query, os.getenv("PIXABAY_API_KEY", "").strip()), "pixabay"
+    api_key = os.getenv("PIXABAY_API_KEY", "").strip()
+    url = pixabay_pick(query, api_key) if api_key else None
+    source = "pixabay"
     if not url:
-        raise RuntimeError("no stock footage (no Pexels/Pixabay key, or no match)")
+        raise RuntimeError("no stock footage (PIXABAY_API_KEY unset, or no match)")
     import urllib.request
 
     raw = workdir / f"stock-{abs(hash(url))}.mp4"

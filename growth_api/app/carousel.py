@@ -137,27 +137,62 @@ def render_slide(slide: dict, index: int, total: int, destination: Path, *,
     return destination
 
 
-def render(slides: list[dict], *, org_id: int, slug: str, handle: str = "") -> list[dict]:
-    """Render every slide and store each as a `media_assets` image. Returns the rows in order."""
+def _slide_text(slide: dict) -> str:
+    parts = []
+    for value in slide.values():
+        parts.extend(value if isinstance(value, list) else [value])
+    return " ".join(str(p) for p in parts if p and isinstance(p, (str, int, float)))
+
+
+def render(slides: list[dict], *, org_id: int, slug: str, handle: str = "",
+           theme: str = "") -> list[dict]:
+    """Render every slide and store each as a `media_assets` image. Returns the rows in order.
+
+    Designed HTML slides (carouselhtml, HyperFrames on the worker) first; the Pillow renderer
+    below is the fallback when HyperFrames is not available."""
     import json
 
-    from . import compliance, storage
+    from . import carouselhtml, compliance, looks, storage
     from .db import one
 
-    ok, why = available()
-    if not ok:
-        raise RuntimeError(why)
-    slides = [s for s in slides if (s.get("heading") or s.get("text"))][:MAX_SLIDES]
+    slides = [s for s in slides if isinstance(s, dict) and _slide_text(s).strip()][:MAX_SLIDES]
     if len(slides) < 2:
         raise ValueError("A carousel needs at least two slides.")
+    blocked = compliance.check("\n".join(_slide_text(s) for s in slides), "internal",
+                               kind="internal")
+    if not blocked.ok:
+        rules = ", ".join(sorted({b["rule"] for b in blocked.blocking}))
+        raise ValueError(f"The slide copy failed the compliance check ({rules}).")
     handle = handle or os.getenv("CAROUSEL_HANDLE", "@vyomquant")
+    theme = theme if theme in looks.THEMES else os.getenv("CAROUSEL_THEME", "midnight")
     rows = []
     with tempfile.TemporaryDirectory() as tmp:
-        for index, slide in enumerate(slides):
-            last = index == len(slides) - 1
-            path = render_slide(slide, index, len(slides), Path(tmp) / f"slide-{index + 1}.png",
-                                handle=handle,
-                                disclaimer=compliance.ASCI_SHORT if last else "")
+        paths: list[Path] = []
+        how = "html"
+        if carouselhtml.available()[0]:
+            try:
+                paths = carouselhtml.render(slides, Path(tmp) / "html", theme=theme,
+                                            handle=handle,
+                                            brand=os.getenv("VIDEO_BRAND_NAME", "VyomQuant"),
+                                            disclaimer=compliance.ASCI_FULL)
+            except Exception:  # noqa: BLE001 - the Pillow renderer below still works
+                log.exception("designed carousel render failed; using the basic renderer")
+                paths = []
+        if not paths:
+            how = "basic"
+            ok, why = available()
+            if not ok:
+                raise RuntimeError(why)
+            for index, slide in enumerate(slides):
+                last = index == len(slides) - 1
+                plain = {"heading": slide.get("heading") or slide.get("title")
+                         or slide.get("value") or "",
+                         "text": slide.get("text") or slide.get("note") or slide.get("quote")
+                         or "\n".join(slide.get("items") or [])}
+                paths.append(render_slide(plain, index, len(slides),
+                                          Path(tmp) / f"slide-{index + 1}.png", handle=handle,
+                                          disclaimer=compliance.ASCI_SHORT if last else ""))
+        for index, path in enumerate(paths):
             stored = storage.save_path(path, org_id=org_id, kind="image",
                                        filename=f"{slug}-slide-{index + 1}.png")
             rows.append(one(
@@ -166,5 +201,6 @@ def render(slides: list[dict], *, org_id: int, slug: str, handle: str = "") -> l
                    VALUES (%s,'image','generated','render',%s,%s,%s,%s,%s,%s,%s,%s)
                    RETURNING *""",
                 (org_id, stored.filename, stored.mime, stored.bytes, stored.sha256, stored.key,
-                 SIZE[0], SIZE[1], json.dumps({"carousel_slide": index + 1}))))
+                 SIZE[0], SIZE[1], json.dumps({"carousel_slide": index + 1, "renderer": how,
+                                               "theme": theme}))))
     return rows

@@ -567,4 +567,8 @@ class TestDashboard:
         user = make_user()
         response = client_for(user).get("/admin/creative")
         assert response.status_code == 200
-        assert "not configured" in response.text
+        # The page is now Recordings only: paid providers are not offered anywhere.
+        assert "Recordings" in response.text
+        for gone in ("Vizard AI clipping", "Adobe Express design", "Vizard clipping projects",
+                     "Adobe Express designs"):
+            assert gone not in response.text

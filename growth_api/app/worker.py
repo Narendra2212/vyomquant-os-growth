@@ -115,9 +115,9 @@ def main() -> int:
 
     # Reported once at startup so the logs say what this host can actually do. A worker whose
     # image is missing FFmpeg looks identical to a healthy one until a render fails.
-    from . import veo, video
+    from . import video
 
-    for name, (ok, why) in {**video.capabilities(), **veo.capabilities()}.items():
+    for name, (ok, why) in video.capabilities().items():
         log.info("capability %-12s %-13s %s", name, "ok" if ok else "MISSING", why)
 
     last_beat = 0.0

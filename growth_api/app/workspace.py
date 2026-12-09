@@ -65,7 +65,7 @@ STAGES: tuple[Stage, ...] = (
         Tab("Schedules", "/admin/autopilot"),
         Tab("Write a post", "/admin/social/compose"),
         Tab("Videos", "/admin/video"),
-        Tab("Clips & design", "/admin/creative"),
+        Tab("Recordings", "/admin/creative"),
         Tab("Media library", "/admin/media"),
         Tab("Long-form", "/admin/studio", min_role="editor"),
     )),
@@ -181,11 +181,16 @@ STYLE = """
 .ws-stage{flex:1;min-width:120px;padding:8px 10px;border:1px solid var(--line,#d0d7de);
   border-radius:8px;text-decoration:none;color:inherit;background:var(--card,#fff);line-height:1.25}
 .ws-stage span:last-child{display:block;font-size:11px;opacity:.75}
-.ws-stage.on{background:var(--accent,#2563eb);border-color:var(--accent,#2563eb);color:#fff}
+.ws-stage.on{background:var(--accent,#2563eb);border-color:var(--accent,#2563eb);color:#fff;
+  box-shadow:0 4px 14px color-mix(in srgb,var(--accent,#2563eb) 30%,transparent)}
+.ws-stage{border-radius:12px;padding:10px 12px;transition:border-color .12s}
+.ws-stage:hover{border-color:var(--accent,#2563eb);text-decoration:none}
 .ws-stage .badge{font-size:11px}
-.ws-tabs{display:flex;gap:2px;flex-wrap:wrap;margin-top:10px;border-bottom:1px solid var(--line,#d0d7de)}
-.ws-tab{padding:6px 12px;text-decoration:none;color:inherit;border-radius:6px 6px 0 0;
-  border:1px solid transparent;margin-bottom:-1px;font-size:14px}
-.ws-tab.on{border-color:var(--line,#d0d7de);border-bottom-color:var(--bg,#fff);
-  background:var(--bg,#fff);font-weight:600}
+.ws-tabs{display:inline-flex;gap:2px;flex-wrap:wrap;margin-top:12px;padding:4px;
+  border-radius:12px;background:var(--chip,#eef2f8)}
+.ws-tab{padding:6px 14px;text-decoration:none;color:var(--muted,#667085);border-radius:9px;
+  font-size:14px;font-weight:550}
+.ws-tab:hover{color:var(--text,#151a23);text-decoration:none}
+.ws-tab.on{background:var(--panel,#fff);color:var(--text,#151a23);font-weight:650;
+  box-shadow:0 1px 3px rgba(16,24,40,.12)}
 """

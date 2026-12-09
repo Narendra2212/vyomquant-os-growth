@@ -34,7 +34,7 @@ ENGINES: tuple[dict, ...] = (
     {"name": "FLUX.1-schnell", "repo": "https://github.com/black-forest-labs/flux",
      "role": "Keyframes for AI footage (sharper, on-brand shots)", "where": "on-demand GPU",
      "status": "available"},
-    {"name": "Pexels / Pixabay", "repo": "",
+    {"name": "Pixabay", "repo": "",
      "role": "Free stock footage scenes", "where": "free APIs", "status": "available"},
     {"name": "FFmpeg", "repo": "https://github.com/FFmpeg/FFmpeg",
      "role": "Assembly, burned word captions, branding, loudness mastering, encoding, QC",
