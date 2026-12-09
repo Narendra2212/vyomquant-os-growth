@@ -189,6 +189,10 @@ SECTIONS: tuple[Section, ...] = (
          _flag("VIDEO_AI_FOOTAGE", "Let the storyboard use AI footage scenes (a few per video)"),
          _flag("VIDEO_AI_MUSIC", "Generate background music with ACE-Step 1.5 (check its "
                                  "weights licence first)"),
+         Field("HF_TOKEN", "Hugging Face token (optional, for FLUX keyframes)", "secret",
+               "FLUX.1-schnell is gated: accept its terms at huggingface.co/black-forest-labs/"
+               "FLUX.1-schnell, create a read token, paste it here. AI shots then start from a "
+               "sharp FLUX keyframe; without it Wan makes them from text."),
          Field("GPU_MEDIA_URL", "Or: your own always-on GPU server URL", "text",
                "Leave empty to use launch-per-batch.", placeholder="http://10.0.1.20:8808"),
          Field("GPU_MEDIA_API_KEY", "Token for your own server", "secret",

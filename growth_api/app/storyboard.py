@@ -659,7 +659,11 @@ AI_STYLE = os.getenv("VIDEO_AI_STYLE", "cinematic, premium technology aesthetic,
 
 
 def _keyframes_on() -> bool:
-    return os.getenv("VIDEO_AI_KEYFRAMES", "true").lower() not in ("0", "false", "no", "off")
+    """FLUX keyframes need a Hugging Face token: FLUX.1-schnell is a gated repository (seen in
+    production: 401 without one). Without it Wan makes the shot from the text alone."""
+    if os.getenv("VIDEO_AI_KEYFRAMES", "true").lower() in ("0", "false", "no", "off"):
+        return False
+    return bool(os.getenv("HF_TOKEN", "").strip())
 
 
 def keyframe(prompt: str, size, workdir: Path) -> Path:

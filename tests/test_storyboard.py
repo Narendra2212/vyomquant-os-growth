@@ -546,6 +546,7 @@ def test_ai_footage_is_offered_only_with_a_gpu_server_and_capped(owner, monkeypa
 def test_ai_footage_scene_is_generated_on_our_gpu_fitted_and_cached(owner, monkeypatch, files,
                                                                     tmp_path):
     server, seen = _gpu_stub(monkeypatch, tmp_path)
+    monkeypatch.setenv("HF_TOKEN", "hf_test")         # FLUX is gated: keyframes need a token
     try:
         row = {"id": 1, "version": 1, "template": "ai_video",
                "props": {"prompt": "macro shot of circuit traces lighting up", "caption": ""},
@@ -649,7 +650,7 @@ def test_launch_tries_spot_then_on_demand_and_the_instance_deletes_itself(migrat
     info = gpumedia.launch("video")
     assert s3.uploads == [("media-bucket", "gpu-media/server.py")]
     spot = [c for c in ec2.calls if "InstanceMarketOptions" in c]
-    assert spot and spot[0]["InstanceType"] == "g6.xlarge"          # smallest that fits video
+    assert spot and spot[0]["InstanceType"] == "g6e.xlarge"         # enough RAM/VRAM for Wan
     final = ec2.calls[-1]
     assert "InstanceMarketOptions" not in final                    # fell back to on-demand
     assert final["InstanceInitiatedShutdownBehavior"] == "terminate"
@@ -833,3 +834,28 @@ def test_theme_changes_the_scene_render_and_its_cache_key(owner, monkeypatch, fi
     assert a["hash"] != b["hash"] and len(seen) == 2
     assert "#f97316" in seen[0] and '"JetBrains Mono"' in seen[1]
     assert 'tl.to("#fg",{opacity:0' in seen[0]                      # eases out before the cut
+
+
+def test_without_a_hugging_face_token_ai_shots_skip_the_gated_flux_keyframe(owner, monkeypatch,
+                                                                           files, tmp_path):
+    server, seen = _gpu_stub(monkeypatch, tmp_path)
+    monkeypatch.delenv("HF_TOKEN", raising=False)
+    try:
+        row = {"id": 3, "version": 1, "template": "ai_video",
+               "props": {"prompt": "slow aerial over a city at dusk", "caption": ""},
+               "audio": {"duration_s": 2}}
+        work = tmp_path / "w3"
+        work.mkdir()
+        assert storyboard.render_scene(row, (1920, 1080), work, org_id=1)["how"] == "wan2.2"
+        assert [path for path, _ in seen] == ["/v1/video/generations"]
+        assert "image_b64" not in seen[0][1]
+    finally:
+        server.shutdown()
+
+
+def test_a_running_voice_instance_is_replaced_for_video_work(migrated, monkeypatch):  # noqa: F811
+    assert gpumedia._fits({"type": "g4dn.xlarge"}, "voice")
+    assert not gpumedia._fits({"type": "g5.xlarge"}, "video")      # 16 GB RAM: OOM-killed live
+    assert gpumedia._fits({"type": "g6e.xlarge"}, "video")
+    assert "HF_TOKEN=hf_x" in (monkeypatch.setenv("HF_TOKEN", "hf_x") or
+                               gpumedia.boot_script("t", music=False))
