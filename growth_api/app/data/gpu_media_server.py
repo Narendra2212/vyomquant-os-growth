@@ -105,7 +105,13 @@ def _use(name: str):
                                                torch_dtype=torch.float32)
         cls = WanImageToVideoPipeline if name == "video_i2v" else WanPipeline
         model = cls.from_pretrained(VIDEO_MODEL, vae=vae, torch_dtype=torch.bfloat16)
-        model.enable_model_cpu_offload() if _offload() else model.to("cuda")
+        # Measured on an L40S (44 GB usable): with everything resident, decoding 121 frames at
+        # 1280x704 ran out of memory by 2.6 GB. Model offload keeps only the active part on the
+        # GPU (the 11 GB text encoder leaves after encoding), and VAE tiling decodes the frames
+        # in tiles, so a 5 s 720p shot fits a 24 GB or a 48 GB card alike.
+        model.enable_model_cpu_offload()
+        if hasattr(model.vae, "enable_tiling"):
+            model.vae.enable_tiling()
     elif name == "image":
         from diffusers import FluxPipeline
 
