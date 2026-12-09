@@ -753,7 +753,9 @@ def _render_stock(props: dict, seconds: float, size, out: Path, workdir: Path) -
     import urllib.request
 
     raw = workdir / f"stock-{abs(hash(url))}.mp4"
-    with urllib.request.urlopen(url, timeout=60) as resp, raw.open("wb") as fh:
+    # Pixabay's CDN refuses Python's default user agent (403), so name ourselves.
+    req = urllib.request.Request(url, headers={"User-Agent": "VyomQuant-GrowthOS/1.0"})
+    with urllib.request.urlopen(req, timeout=60) as resp, raw.open("wb") as fh:
         shutil.copyfileobj(resp, fh)
     w, h = size
     video._run_ffmpeg(["-stream_loop", "-1", "-t", f"{seconds:.3f}", "-i", str(raw), "-vf",
