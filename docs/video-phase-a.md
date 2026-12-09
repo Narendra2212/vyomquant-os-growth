@@ -84,3 +84,32 @@ stretches over 1.5 s.
 `GPU_MEDIA_USD_PER_HOUR` (2.2), `GPU_MEDIA_VIDEO_STEPS` (30),
 `VIDEO_SCENE_SECONDS` (9), `VIDEO_CAPTION_MODEL` (tiny.en), `VIDEO_PRODUCT_SITE`,
 `VIDEO_WORKER_USD_PER_HOUR` (0.0605), `GPU_MEDIA_IDLE_MINUTES` (10).
+
+
+## Phase A.2: all self-hosted, GPU only per batch
+
+- **No GPU runs between videos.** `gpumedia.py` launches a GPU instance when a stage needs
+  one, reuses it for everything queued, and the instance deletes itself after 3 idle minutes.
+  It tries spot first and falls back to on-demand. It uses `g4dn.xlarge` for voice only, and
+  `g6.xlarge` when the video has AI footage or music. Models are cached in S3, so a launch
+  after the first one restores them in a minute or two. Always-on cost is about $1.5 a month
+  for the S3 cache. A 10-minute video costs about $0.10 for voice only, or about $0.30–0.60
+  with 3 AI shots.
+- **Engines** (full list with reasons: `/admin/video/engines`):
+  - VoxCPM2 for voice;
+  - Wan 2.2 for footage, started from a FLUX.1-schnell keyframe;
+  - ACE-Step 1.5 for music (opt-in);
+  - HyperFrames for motion graphics and bar charts;
+  - Playwright Chrome for product pages;
+  - Pexels and Pixabay for stock;
+  - faster-whisper for word timing;
+  - FFmpeg for assembly, captions, loudness mastering to −14 LUFS, and QC.
+  The only paid API is Grok.
+- **Quality:**
+  - AI shots start from a composed keyframe;
+  - each video's GPU work is grouped by model (voice → images → video → music);
+  - the final mix is mastered to streaming loudness;
+  - a scene that fell back to a plain card is not cached, so the next render tries the real
+    engine again.
+- **Long jobs keep their lease** (renewed every minute), so a 10-minute render or a first GPU
+  boot is never handed to a second worker.

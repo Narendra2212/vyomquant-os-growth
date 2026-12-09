@@ -245,7 +245,7 @@ def storyboard_card(project: dict, user) -> str:
     </div></div>
   <p class=muted>Each scene is one piece of the narration with its own picture. Change what is
   said, the picture type or the words on screen; every save is compliance-checked and the old
-  version is kept. {'Scenes designed by Grok.' if planned in ('', 'grok') else 'Grok was unavailable, so simple title scenes were used: edit them, or press Redesign once Grok works.'}
+  version is kept. <a href='/admin/video/engines'>Which engines make each scene</a>. {'Scenes designed by Grok.' if planned in ('', 'grok') else 'Grok was unavailable, so simple title scenes were used: edit them, or press Redesign once Grok works.'}
   {f"<form method=post action='/admin/video/{pid}/restoryboard' style='display:inline' onsubmit=\"return confirm('Design all scenes again from the script? Your scene edits are replaced.')\"><button type=submit>Redesign all scenes</button></form>" if can_edit else ""}</p>
   <div class=sb-scenes>{cards}</div>
   <div class=sb-make>{action}</div>

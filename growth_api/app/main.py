@@ -19,7 +19,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
 from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse
 from pydantic import BaseModel
 
-from . import (affiliates, autopilot, engageui, knowledge, postizui, publicapi, reviewui, storyboardui, workspaces, legal, pipeline, compliance, creative, dashboard, ingest, integrations, jobs, launch,
+from . import (affiliates, autopilot, engageui, knowledge, postizui, publicapi, reviewui, storyboardui, engines, workspaces, legal, pipeline, compliance, creative, dashboard, ingest, integrations, jobs, launch,
                llm, linking, mailer, media, notify, obsdevice, portal, products, publishing,
                readiness, referrals, saaslink, socialui, studio, tasks, team, veostudio,
                videostudio)
@@ -202,6 +202,7 @@ app.include_router(obsdevice.router)
 # creative studio selects from -- could only be made by hand in SQL.
 # Before videostudio: /admin/video/scene/... must not be read as /admin/video/{project_id}/...
 app.include_router(storyboardui.router)
+app.include_router(engines.router)
 app.include_router(videostudio.router)
 app.include_router(publicapi.router)
 app.include_router(engageui.router)

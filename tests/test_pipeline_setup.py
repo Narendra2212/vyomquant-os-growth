@@ -122,18 +122,16 @@ def test_validation_names_the_problem():
         settings.save("GROWTH_PUBLIC_URL", "http://x", user_id=None)
     with pytest.raises(settings.SettingError, match="choose"):
         settings.save("YOUTUBE_PRIVACY", "everyone", user_id=None)
-    with pytest.raises(settings.SettingError, match="service-account"):
-        settings.save("GOOGLE_SERVICE_ACCOUNT_JSON", '{"a": 1}', user_id=None)
 
 
-def test_service_account_json_becomes_a_private_credentials_file(monkeypatch):
-    monkeypatch.delenv("GOOGLE_APPLICATION_CREDENTIALS", raising=False)
+def test_paid_veo_credentials_are_no_longer_settable_here():
+    """Veo (billed per second) was replaced by the self-hosted GPU (Wan 2.2): its Google
+    service-account key is no longer a Setup field, so nothing can switch the paid path on."""
     key = json.dumps({"type": "service_account", "project_id": "p", "private_key": "k"})
-    settings.save("GOOGLE_SERVICE_ACCOUNT_JSON", key, user_id=None)
-    settings.refresh(force=True)
-    path = os.environ["GOOGLE_APPLICATION_CREDENTIALS"]
-    assert json.load(open(path))["project_id"] == "p"
-    assert oct(os.stat(path).st_mode)[-3:] == "600"
+    with pytest.raises(settings.SettingError, match="cannot be changed here"):
+        settings.save("GOOGLE_SERVICE_ACCOUNT_JSON", key, user_id=None)
+    with pytest.raises(settings.SettingError, match="cannot be changed here"):
+        settings.save("VEO_ENABLED", "true", user_id=None)
 
 
 def test_switching_a_platform_on_in_the_ui_registers_its_connector(monkeypatch):

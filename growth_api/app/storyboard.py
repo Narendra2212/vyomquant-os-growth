@@ -402,6 +402,16 @@ def voice(project) -> tuple[dict, dict]:
     rows = scenes_of(project.id)
     if not rows:
         raise video.StageBlocked("This video has no scenes. Re-run the storyboard stage.")
+    if provider.name == "voxcpm" and (music_on() or any(
+            r["template"] == "ai_video" for r in rows)):
+        # One GPU instance for the whole video: size it for the footage now, so the render
+        # stage does not replace a voice-only instance with a bigger one.
+        from . import gpumedia
+        try:
+            gpumedia.ensure_running("video")
+        except Exception:  # noqa: BLE001 - voice falls back below; footage retries later
+            log.warning("could not start a video-capable GPU for project %s", project.id,
+                        exc_info=True)
     total, reused, providers = 0.0, 0, set()
     with tempfile.TemporaryDirectory() as tmp:
         for row in rows:
@@ -613,23 +623,74 @@ def _page_capture(url: str, workdir: Path) -> Path | None:
     return dest
 
 
+#: Wording added to every AI image prompt: keeps generated footage on-brand.
+AI_STYLE = os.getenv("VIDEO_AI_STYLE", "cinematic, premium technology aesthetic, dark navy and "
+                     "electric blue palette, soft volumetric light, shallow depth of field, "
+                     "high detail")
+
+
+def _keyframes_on() -> bool:
+    return os.getenv("VIDEO_AI_KEYFRAMES", "true").lower() not in ("0", "false", "no", "off")
+
+
+def keyframe(prompt: str, size, workdir: Path) -> Path:
+    """A FLUX.1-schnell still for an AI shot, cached by prompt. Starting Wan from a sharp,
+    composed frame gives cleaner, more on-brand footage than text-to-video alone."""
+    from . import gpumedia
+
+    portrait = size[1] > size[0]
+    key = _hash("keyframe", "flux.1-schnell", prompt, AI_STYLE, portrait)
+    dest = workdir / f"kf-{key[:12]}.png"
+    cached = cache_get(key)
+    if cached:
+        return storage.fetch_to(cached["key"], dest)
+    info = gpumedia.generate_image(f"{prompt}. {AI_STYLE}", dest, size=size)
+    stored = storage.save_path(dest, org_id=1, kind="image", filename=dest.name)
+    cache_put(key, "keyframe", stored.key, {"prompt": prompt, **info})
+    return dest
+
+
+def prepare_gpu_work(rows: list[dict], size, workdir: Path) -> None:
+    """Make every new keyframe before any video, so the GPU loads each model once per
+    video (voice -> images -> video -> music) instead of swapping per scene."""
+    if not _keyframes_on() or not ai_footage_ready():
+        return
+    for row in rows:
+        if row["template"] == "ai_video":
+            props = row["props"] or {}
+            prompt = props.get("prompt") or props.get("caption")
+            if prompt:
+                try:
+                    keyframe(prompt, size, workdir)
+                except Exception:  # noqa: BLE001 - the shot falls back to text-to-video
+                    log.warning("keyframe failed for scene %s", row["id"], exc_info=True)
+
+
 def _render_ai(props: dict, seconds: float, size, out: Path, workdir: Path) -> tuple[str, float]:
     """A Wan 2.2 shot (cached by prompt and orientation), fitted to the scene: played once,
     then held with a slow push-in rather than looped, which reads as intentional."""
     from . import gpumedia, video
 
     if not ai_footage_ready():
-        raise RuntimeError("AI footage needs the GPU media server (GPU_MEDIA_URL).")
+        raise RuntimeError("AI footage needs the self-hosted GPU (Setup → Self-hosted GPU).")
     prompt = props.get("prompt") or props.get("caption") or "abstract data visualisation"
     portrait = size[1] > size[0]
-    key = _hash("ai_video", "wan2.2-ti2v-5b", prompt, portrait)
+    keyframes = _keyframes_on()
+    key = _hash("ai_video", "wan2.2-ti2v-5b", prompt, portrait, keyframes)
     raw = workdir / f"ai-{key[:12]}.mp4"
     cached = cache_get(key)
     gpu = 0.0
     if cached:
         storage.fetch_to(cached["key"], raw)
     else:
-        gpu = gpumedia.generate_video(prompt, raw, size=size, seconds=seconds)["gpu_seconds"]
+        still = None
+        if keyframes:
+            try:
+                still = keyframe(prompt, size, workdir)
+            except Exception:  # noqa: BLE001 - text-to-video still works without it
+                log.warning("keyframe failed; generating from text only", exc_info=True)
+        gpu = gpumedia.generate_video(prompt, raw, size=size, seconds=seconds,
+                                      image=still)["gpu_seconds"]
         stored = storage.save_path(raw, org_id=1, kind="video", filename=raw.name)
         cache_put(key, "ai_video", stored.key, {"prompt": prompt, "gpu_seconds": gpu})
     w, h = size
@@ -644,10 +705,14 @@ def _render_ai(props: dict, seconds: float, size, out: Path, workdir: Path) -> t
 def _render_stock(props: dict, seconds: float, size, out: Path, workdir: Path) -> str:
     from . import video
 
+    query = props.get("query") or "technology"
     api_key = os.getenv(video.PEXELS_API_KEY_ENV, "").strip()
-    url = video._pexels_pick(props.get("query") or "technology", api_key) if api_key else None
+    url = video._pexels_pick(query, api_key) if api_key else None
+    source = "pexels"
+    if not url and os.getenv("PIXABAY_API_KEY", "").strip():
+        url, source = pixabay_pick(query, os.getenv("PIXABAY_API_KEY", "").strip()), "pixabay"
     if not url:
-        raise RuntimeError("no stock footage (PEXELS_API_KEY unset or no match)")
+        raise RuntimeError("no stock footage (no Pexels/Pixabay key, or no match)")
     import urllib.request
 
     raw = workdir / f"stock-{abs(hash(url))}.mp4"
@@ -658,7 +723,28 @@ def _render_stock(props: dict, seconds: float, size, out: Path, workdir: Path) -
                        f"scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},"
                        f"setsar=1,fps={video.FPS},format=yuv420p", "-an", *video.INTERMEDIATE,
                        str(out)])
-    return "pexels"
+    return source
+
+
+def pixabay_pick(query: str, api_key: str) -> str | None:
+    """The smallest Pixabay video rendition at least 1280 wide (free API)."""
+    import urllib.parse
+    import urllib.request
+
+    url = "https://pixabay.com/api/videos/?" + urllib.parse.urlencode(
+        {"key": api_key, "q": query[:100], "per_page": 3, "safesearch": "true"})
+    req = urllib.request.Request(url, headers={"User-Agent": "VyomQuant-GrowthOS/1.0"})
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        hits = json.loads(resp.read().decode()).get("hits") or []
+    for hit in hits:
+        renditions = sorted((v for v in (hit.get("videos") or {}).values()
+                             if isinstance(v, dict) and v.get("url")),
+                            key=lambda v: v.get("width") or 0)
+        good = [v for v in renditions if (v.get("width") or 0) >= 1280]
+        pick = good or renditions[-1:]
+        if pick:
+            return pick[0]["url"]
+    return None
 
 
 def _render_card(props: dict, seconds: float, size, out: Path, kit) -> str:
@@ -806,6 +892,7 @@ def render(project) -> tuple[dict, dict]:
     with tempfile.TemporaryDirectory() as tmp_name:
         tmp = Path(tmp_name)
         clips, audios = [], []
+        prepare_gpu_work(rows, size, tmp)
         for row in rows:
             clip = render_scene(row, size, tmp, org_id=project.org_id)
             reused += 1 if clip.get("cached") else 0
@@ -828,9 +915,15 @@ def render(project) -> tuple[dict, dict]:
                                         ("image",))
         music = video._fetch_brand_asset(kit.music_asset_id, project.org_id, tmp / "music",
                                          ("audio",))
+        if music is None:
+            music = music_bed(project, total, tmp)
+            out["music"] = "ace-step" if music else "none"
+        else:
+            out["music"] = "brand"
         disclaimer = video.disclaimer_for(size) if kit.disclaimer_in_video else ""
-        main = video._mux(visual, narration, tmp / "main.mp4", brand_kit=kit, logo=logo,
-                          music=music, cta=kit.cta, disclaimer=disclaimer, size=size)
+        mixed = video._mux(visual, narration, tmp / "mixed.mp4", brand_kit=kit, logo=logo,
+                           music=music, cta=kit.cta, disclaimer=disclaimer, size=size)
+        main = loudness_normalise(mixed, tmp / "main.mp4")
         report = quality_check(main, expected_seconds=total, size=size)
         out["qc"] = report
         if not report["passed"]:
@@ -854,6 +947,65 @@ def render(project) -> tuple[dict, dict]:
     out["scenes"] = {"total": len(rows), "rendered": rendered, "reused": reused,
                      "seconds": round(time.monotonic() - started, 1)}
     return {"render": out}, {}
+
+
+#: Streaming platforms normalise to about -14 LUFS; mastering to it keeps the narration from
+#: being turned down (or up, with its noise) by YouTube, Instagram and TikTok.
+TARGET_LUFS = float(os.getenv("VIDEO_TARGET_LUFS", "-14"))
+
+
+def loudness_normalise(source: Path, destination: Path) -> Path:
+    """EBU R128 loudness to TARGET_LUFS, true peak -1 dB. The picture is copied, not
+    re-encoded, so this costs seconds."""
+    from . import video
+
+    try:
+        video._run_ffmpeg(["-i", str(source), "-map", "0", "-c:v", "copy", "-c:s", "copy",
+                           "-af", f"loudnorm=I={TARGET_LUFS}:TP=-1.0:LRA=11", "-c:a", "aac",
+                           "-b:a", "192k", "-ar", "48000", "-movflags", "+faststart",
+                           str(destination)])
+        return destination
+    except Exception:  # noqa: BLE001 - an unnormalised mix is still a correct video
+        log.warning("loudness normalisation failed; keeping the mix as it is", exc_info=True)
+        return source
+
+
+def music_on() -> bool:
+    from . import gpumedia
+
+    return os.getenv("VIDEO_AI_MUSIC", "").lower() in ("1", "true", "yes", "on") and \
+        gpumedia.available()[0]
+
+
+def music_bed(project, seconds: float, workdir: Path) -> Path | None:
+    """An instrumental bed from ACE-Step 1.5, made once per style and length band and reused,
+    looped to the video's length. None when music is off or the GPU is unavailable."""
+    if not music_on() or seconds <= 0:
+        return None
+    from . import gpumedia, video
+
+    style = os.getenv("VIDEO_MUSIC_STYLE", "minimal modern electronic background music, calm, "
+                      "warm pads, soft pulse, 100 bpm, no vocals, corporate technology")
+    length = min(600.0, max(30.0, seconds))
+    key = _hash("music", "ace-step-1.5", style, round(length / 30))
+    bed = workdir / f"music-{key[:10]}.wav"
+    cached = cache_get(key)
+    try:
+        if cached:
+            storage.fetch_to(cached["key"], bed)
+        else:
+            info = gpumedia.generate_music(style, bed, seconds=length)
+            stored = storage.save_path(bed, org_id=1, kind="audio", filename=bed.name)
+            cache_put(key, "music", stored.key, {"style": style, **info})
+    except Exception:  # noqa: BLE001 - narration without music is still the video
+        log.warning("music generation failed for project %s", project.id, exc_info=True)
+        return None
+    if seconds <= length:
+        return bed
+    looped = workdir / "music-looped.wav"
+    video._run_ffmpeg(["-stream_loop", "-1", "-i", str(bed), "-t", f"{seconds:.2f}",
+                       "-af", f"afade=t=out:st={max(0.0, seconds - 3):.2f}:d=3", str(looped)])
+    return looped
 
 
 def _vertical_short(project, rows, tmp: Path, kit, logo, music) -> dict | None:

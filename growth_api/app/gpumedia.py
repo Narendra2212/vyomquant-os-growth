@@ -1,29 +1,33 @@
-"""The self-hosted GPU media server: VoxCPM2 voice, Wan 2.2 video, FLUX.1-schnell images.
+"""The self-hosted GPU media server: created for a batch of work, deleted when it is done.
 
-Replaces Google Veo (billed per second) with open models on our own GPU, which is **stopped
-except while it is working**:
+No GPU runs 24/7 and no paid footage API is used. When a stage needs voice, AI footage, an
+image or music:
 
-    a stage needs voice / footage / an image
-      -> server not answering and GPU_MEDIA_INSTANCE_ID set? start the instance, wait for /health
-      -> call it (one model is loaded at a time; the server swaps models, never runs two)
-      -> every call records "last used" in `service_state`
-    sweep (every tick): idle GPU_MEDIA_IDLE_MINUTES -> stop the instance
+    no server answering?
+      -> launch a GPU instance: spot first (about 60 % cheaper), on-demand if spot is refused,
+         smallest type that fits the work (voice: T4 16 GB; video: L4 24 GB ...)
+      -> its boot script installs the server from S3, restores models from the S3 cache (fast,
+         same region, no internet download after the first time) and starts serving
+      -> every video queued meanwhile uses the same instance
+    no request for GPU_MEDIA_IDLE_MINUTES (3)?
+      -> the server copies any new model files to S3 and powers off; the instance is set to
+         terminate on power-off, so it deletes itself. GPU_MEDIA_MAX_HOURS (3) is a hard stop,
+         and the worker's sweep terminates anything left over.
 
-Models, and why these (see infra/gpu-media/README.md):
-    voice   VoxCPM2              Apache-2.0 code + weights, 48 kHz, 30 languages incl. Hindi
-    video   Wan2.2-TI2V-5B       Apache-2.0, text- and image-to-video, 720p 24 fps, fits 24 GB
-    image   FLUX.1-schnell       Apache-2.0, 4-step images (FLUX.1-dev is non-commercial)
-LTX-2.5 was considered and not chosen: 22B parameters, a 66 GB download, and a licence that
-requires a paid agreement above US$10M revenue.
+Fixed cost while idle: the S3 model cache only (~60 GB, about $1.5/month). Everything else is
+per-minute while a video is being made.
 
-Settings: GPU_MEDIA_URL, GPU_MEDIA_API_KEY, GPU_MEDIA_INSTANCE_ID. The VOXCPM_* names from the
-first version still work as fallbacks.
+Models (all open, served by growth_api/app/data/gpu_media_server.py):
+    voice VoxCPM2 · video Wan2.2-TI2V-5B · image FLUX.1-schnell · music ACE-Step 1.5
+
+Modes: GPU_MEDIA_AUTO_LAUNCH=true (the above), or GPU_MEDIA_URL for a server you run yourself.
 """
 from __future__ import annotations
 
 import json
 import logging
 import os
+import secrets
 import time
 import urllib.request
 from pathlib import Path
@@ -33,41 +37,69 @@ from .db import one, q
 log = logging.getLogger(__name__)
 
 STATE = "gpu_media"
+TAG = "vyomquant-gpu-media"
+PORT = 8808
+SERVER_FILE = Path(__file__).parent / "data" / "gpu_media_server.py"
+
+#: Instance types to try, smallest that fits first. Prices (ap-south-1, Dec 2026): g4dn.xlarge
+#: $0.58 on-demand / ~$0.38 spot; g6.xlarge $0.97 / ~$0.42; g5.xlarge $1.21 / ~$0.69.
+TYPES = {"voice": ("g4dn.xlarge", "g6.xlarge", "g5.xlarge"),
+         "video": ("g6.xlarge", "g5.xlarge", "g6e.xlarge")}
+VRAM = {"g4dn": 16, "g6": 24, "g5": 24, "g6e": 48}
 
 
-def _env(name: str, legacy: str = "") -> str:
-    return (os.getenv(name, "") or (os.getenv(legacy, "") if legacy else "")).strip()
+def _env(name: str, legacy: str = "", default: str = "") -> str:
+    return (os.getenv(name, "") or (os.getenv(legacy, "") if legacy else "")).strip() or default
 
 
-def url() -> str:
-    return _env("GPU_MEDIA_URL", "VOXCPM_URL").rstrip("/")
-
-
-def instance() -> str:
-    return _env("GPU_MEDIA_INSTANCE_ID", "VOXCPM_INSTANCE_ID")
+def auto_launch() -> bool:
+    return _env("GPU_MEDIA_AUTO_LAUNCH").lower() in ("1", "true", "yes", "on")
 
 
 def region() -> str:
-    return _env("GPU_MEDIA_REGION", "VOXCPM_REGION") or os.getenv("AWS_REGION", "ap-south-1")
+    return _env("GPU_MEDIA_REGION", "VOXCPM_REGION", os.getenv("AWS_REGION", "ap-south-1"))
+
+
+def _state() -> dict:
+    row = one("SELECT meta FROM service_state WHERE name = %s", (STATE,))
+    return (row or {}).get("meta") or {}
+
+
+def touch(**extra) -> None:
+    q("""INSERT INTO service_state (name, meta, updated_at) VALUES (%s, %s::jsonb, now())
+         ON CONFLICT (name) DO UPDATE SET meta = service_state.meta || EXCLUDED.meta,
+                                          updated_at = now()""",
+      (STATE, json.dumps({"last_used": time.time(), **extra})))
+
+
+def url() -> str:
+    fixed = _env("GPU_MEDIA_URL", "VOXCPM_URL").rstrip("/")
+    if fixed:
+        return fixed
+    ip = _state().get("ip") if auto_launch() else None
+    return f"http://{ip}:{PORT}" if ip else ""
 
 
 def available() -> tuple[bool, str]:
-    if not url():
-        return False, "GPU_MEDIA_URL is not set (see infra/gpu-media/README.md)."
-    if instance():
-        return True, f"on-demand GPU server {instance()} at {url()}"
-    return True, f"GPU server at {url()}"
+    if _env("GPU_MEDIA_URL", "VOXCPM_URL"):
+        return True, f"GPU server at {url()}"
+    if auto_launch():
+        return True, "a GPU instance is launched for each batch and deletes itself afterwards"
+    return False, ("Not configured: switch on 'Launch a GPU only when needed' in Setup → "
+                   "Self-hosted GPU (or set GPU_MEDIA_URL to your own server).")
 
 
 def headers() -> dict:
     out = {"Content-Type": "application/json"}
-    token = _env("GPU_MEDIA_API_KEY", "VOXCPM_API_KEY")
+    token = _env("GPU_MEDIA_API_KEY", "VOXCPM_API_KEY") or _state().get("token", "")
     if token:
         out["Authorization"] = f"Bearer {token}"
     return out
 
 
 def healthy(timeout: float = 5) -> bool:
+    if not url():
+        return False
     try:
         req = urllib.request.Request(f"{url()}/health", headers=headers())
         with urllib.request.urlopen(req, timeout=timeout) as resp:
@@ -82,41 +114,184 @@ def _ec2():
     return boto3.client("ec2", region_name=region())
 
 
-def touch(**extra) -> None:
-    q("""INSERT INTO service_state (name, meta, updated_at) VALUES (%s, %s::jsonb, now())
-         ON CONFLICT (name) DO UPDATE SET meta = service_state.meta || EXCLUDED.meta,
-                                          updated_at = now()""",
-      (STATE, json.dumps({"last_used": time.time(), **extra})))
+def _s3():
+    import boto3
+
+    return boto3.client("s3", region_name=region())
 
 
-def ensure_running(wait_seconds: int | None = None) -> None:
-    """Start the GPU instance when it is configured and the server is not answering."""
-    if healthy():
-        return
-    if not instance():
-        raise RuntimeError(f"GPU media server at {url()} is not answering.")
-    wait_seconds = wait_seconds or int(os.getenv("GPU_MEDIA_BOOT_SECONDS", "600"))
-    log.info("gpu-media: starting instance %s", instance())
+def cache_uri() -> str:
+    bucket = _env("GPU_MEDIA_BUCKET", default=os.getenv("MEDIA_S3_BUCKET", ""))
+    return f"s3://{bucket}/gpu-media" if bucket else ""
+
+
+def _instance_state(instance_id: str) -> str:
     try:
-        _ec2().start_instances(InstanceIds=[instance()])
-    except Exception as exc:  # noqa: BLE001 - already starting is fine
-        log.info("gpu-media: start_instances: %s", exc)
-    touch(started=time.time())
+        res = _ec2().describe_instances(InstanceIds=[instance_id])["Reservations"]
+        return res[0]["Instances"][0]["State"]["Name"] if res else "gone"
+    except Exception:  # noqa: BLE001
+        return "gone"
+
+
+def _ami() -> str:
+    configured = _env("GPU_MEDIA_AMI")
+    if configured:
+        return configured
+    images = _ec2().describe_images(Owners=["amazon"], Filters=[
+        {"Name": "name",
+         "Values": ["Deep Learning OSS Nvidia Driver AMI GPU PyTorch 2.* (Ubuntu 22.04)*"]},
+        {"Name": "architecture", "Values": ["x86_64"]}, {"Name": "state", "Values": ["available"]},
+    ])["Images"]
+    if not images:
+        raise RuntimeError("No AWS Deep Learning GPU AMI found in this region.")
+    return sorted(images, key=lambda i: i["CreationDate"])[-1]["ImageId"]
+
+
+def boot_script(token: str, *, music: bool) -> str:
+    """What the instance runs at boot. Public on purpose: nothing secret but the token, which
+    the instance metadata service only serves to the instance itself (IMDSv2)."""
+    cache = cache_uri()
+    idle = _env("GPU_MEDIA_IDLE_MINUTES", "VOXCPM_IDLE_MINUTES", "3")
+    hours = _env("GPU_MEDIA_MAX_HOURS", default="3")
+    ace = """
+if [ ! -d /opt/ace-step ]; then
+  curl -LsSf https://astral.sh/uv/install.sh | env UV_INSTALL_DIR=/usr/local/bin sh
+  git clone --depth 1 https://github.com/ACE-Step/ACE-Step-1.5.git /opt/ace-step
+  (cd /opt/ace-step && uv sync)
+fi""" if music else ""
+    return f"""#!/bin/bash
+exec > /var/log/gpu-media-boot.log 2>&1
+set -x
+# Hard stop whatever happens: the instance terminates on power-off.
+shutdown -h +{int(float(hours) * 60)}
+C={cache}
+mkdir -p /data/hf /srv/gpu /srv/pipcache
+aws s3 cp $C/server.py /srv/gpu/server.py
+aws s3 cp $C/narrator.wav /data/narrator.wav || true
+aws s3 sync $C/pipcache /srv/pipcache --only-show-errors || true
+source /opt/pytorch/bin/activate || true
+export PIP_CACHE_DIR=/srv/pipcache
+pip install voxcpm "diffusers>=0.35" "transformers>=4.51,<4.58" accelerate sentencepiece \\
+  ftfy imageio imageio-ffmpeg soundfile pillow "fastapi>=0.110" "uvicorn[standard]>=0.29"
+(aws s3 sync /srv/pipcache $C/pipcache --only-show-errors &)
+aws s3 sync $C/hf /data/hf --only-show-errors || true{ace}
+cd /srv/gpu
+export HF_HOME=/data/hf GPU_MEDIA_DATA=/data GPU_MEDIA_API_KEY={token} \\
+  GPU_MEDIA_CACHE_URI=$C GPU_MEDIA_IDLE_MINUTES={idle} GPU_MEDIA_MAX_HOURS={hours} \\
+  VOXCPM_VOICE_PROMPT="{_env('VOXCPM_VOICE_PROMPT', default='A calm, confident, clear male narrator with a neutral Indian accent').replace('"', '')}"
+nohup python -m uvicorn server:app --host 0.0.0.0 --port {PORT} > /var/log/gpu-media.log 2>&1 &
+"""
+
+
+def _types(need: str) -> tuple[str, ...]:
+    configured = _env("GPU_MEDIA_INSTANCE_TYPES")
+    if configured:
+        return tuple(t.strip() for t in configured.split(",") if t.strip())
+    return TYPES["video" if need in ("video", "image", "music") else "voice"]
+
+
+def _subnets() -> list[str]:
+    return [s.strip() for s in _env("GPU_MEDIA_SUBNET_IDS").split(",") if s.strip()]
+
+
+def launch(need: str = "voice") -> dict:
+    """Start one GPU instance for `need`. Spot first, then on-demand, across subnets."""
+    if not cache_uri():
+        raise RuntimeError("Set MEDIA_S3_BUCKET (or GPU_MEDIA_BUCKET) for the model cache.")
+    bucket, prefix = cache_uri()[5:].split("/", 1)
+    _s3().upload_file(str(SERVER_FILE), bucket, f"{prefix}/server.py")
+    token = secrets.token_urlsafe(32)
+    ec2 = _ec2()
+    image = _ami()
+    root = ec2.describe_images(ImageIds=[image])["Images"][0]["BlockDeviceMappings"][0]
+    size = int(root.get("Ebs", {}).get("VolumeSize", 100)) + 80
+    music = _env("VIDEO_AI_MUSIC").lower() in ("1", "true", "yes", "on")
+    base = dict(
+        ImageId=image, MinCount=1, MaxCount=1,
+        SecurityGroupIds=[_env("GPU_MEDIA_SECURITY_GROUP")],
+        IamInstanceProfile={"Name": _env("GPU_MEDIA_INSTANCE_PROFILE", default=TAG)},
+        InstanceInitiatedShutdownBehavior="terminate",
+        MetadataOptions={"HttpTokens": "required"},
+        BlockDeviceMappings=[{"DeviceName": root["DeviceName"],
+                              "Ebs": {"VolumeSize": size, "VolumeType": "gp3",
+                                      "DeleteOnTermination": True}}],
+        UserData=boot_script(token, music=music),
+        TagSpecifications=[{"ResourceType": "instance",
+                            "Tags": [{"Key": "Project", "Value": TAG},
+                                     {"Key": "Name", "Value": f"{TAG}-{need}"}]}])
+    errors = []
+    markets = ("spot", "on-demand") if _env("GPU_MEDIA_SPOT", default="true").lower() != "false" \
+        else ("on-demand",)
+    for market in markets:
+        for itype in _types(need):
+            for subnet in _subnets() or [None]:
+                params = {**base, "InstanceType": itype}
+                if subnet:
+                    params["SubnetId"] = subnet
+                if market == "spot":
+                    params["InstanceMarketOptions"] = {
+                        "MarketType": "spot",
+                        "SpotOptions": {"SpotInstanceType": "one-time",
+                                        "InstanceInterruptionBehavior": "terminate"}}
+                try:
+                    inst = ec2.run_instances(**params)["Instances"][0]
+                except Exception as exc:  # noqa: BLE001 - try the next option
+                    errors.append(f"{market} {itype}: {str(exc)[:120]}")
+                    continue
+                info = {"instance_id": inst["InstanceId"], "type": itype, "market": market,
+                        "ip": inst.get("PrivateIpAddress"), "token": token, "need": need,
+                        "launched_at": time.time()}
+                touch(**info)
+                log.info("gpu-media: launched %s %s (%s)", market, itype, inst["InstanceId"])
+                return info
+    raise RuntimeError("Could not launch a GPU instance: " + "; ".join(errors[-6:]))
+
+
+def _fits(state: dict, need: str) -> bool:
+    family = str(state.get("type") or "").split(".")[0]
+    return need == "voice" or VRAM.get(family, 0) >= 24
+
+
+def ensure_running(need: str = "voice", wait_seconds: int | None = None) -> None:
+    """A server that can do `need` is answering, launching one if allowed and necessary."""
+    if healthy() and (not auto_launch() or _fits(_state(), need) or _env("GPU_MEDIA_URL")):
+        touch()
+        return
+    if not auto_launch():
+        raise RuntimeError(f"GPU media server at {url() or '(not set)'} is not answering.")
+    from .db import tone, tx
+
+    with tx() as c:  # one launcher at a time across workers
+        tone(c, "SELECT pg_advisory_xact_lock(hashtext('gpu_media_launch')) AS ok")
+        state = _state()
+        alive = state.get("instance_id") and _instance_state(state["instance_id"]) in (
+            "pending", "running")
+        if alive and not _fits(state, need):
+            _ec2().terminate_instances(InstanceIds=[state["instance_id"]])
+            alive = False
+        if not alive:
+            launch(need)
+    wait_seconds = wait_seconds or int(_env("GPU_MEDIA_BOOT_SECONDS", default="1500"))
     deadline = time.monotonic() + wait_seconds
     while time.monotonic() < deadline:
         if healthy():
+            touch()
             return
-        time.sleep(10)
+        state = _state()
+        if state.get("instance_id") and _instance_state(state["instance_id"]) in (
+                "shutting-down", "terminated", "gone"):
+            raise RuntimeError("The GPU instance stopped while booting (spot reclaimed?).")
+        time.sleep(15)
     raise RuntimeError(f"GPU media server did not come up within {wait_seconds}s.")
 
 
-def post(path: str, body: dict, destination: Path, *, timeout: int = 1800) -> dict:
+def post(path: str, body: dict, destination: Path, *, timeout: int = 1800,
+         need: str = "voice") -> dict:
     """POST to the server, write the binary answer to `destination`. Returns timing."""
-    ensure_running()
+    ensure_running(need)
     req = urllib.request.Request(f"{url()}{path}", data=json.dumps(body).encode(),
                                  headers=headers(), method="POST")
     started = time.monotonic()
-    touch()  # a long generation must not look idle to the sweep
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         destination.write_bytes(resp.read())
     seconds = round(time.monotonic() - started, 2)
@@ -128,46 +303,55 @@ def post(path: str, body: dict, destination: Path, *, timeout: int = 1800) -> di
 
 def generate_video(prompt: str, destination: Path, *, size: tuple[int, int],
                    seconds: float, image: Path | None = None) -> dict:
-    """Wan 2.2 text-to-video (or image-to-video with `image`), 720p 24 fps, up to ~5 s; the
-    caller fits it to the scene length."""
+    """Wan 2.2: text-to-video, or image-to-video from `image` (sharper, on-brand framing)."""
     import base64
 
     portrait = size[1] > size[0]
     body = {"prompt": prompt, "width": 704 if portrait else 1280,
             "height": 1280 if portrait else 704,
             "num_frames": min(121, max(49, int(min(seconds, 5.0) * 24) // 4 * 4 + 1)),
-            "steps": int(os.getenv("GPU_MEDIA_VIDEO_STEPS", "30")),
-            "negative_prompt": os.getenv(
+            "steps": int(_env("GPU_MEDIA_VIDEO_STEPS", default="30")),
+            "negative_prompt": _env(
                 "GPU_MEDIA_NEGATIVE_PROMPT",
-                "text, watermark, logo, subtitles, faces, people, blurry, distorted, low quality")}
+                default="text, watermark, logo, subtitles, faces, people, blurry, distorted, "
+                        "low quality, jpeg artifacts, flicker")}
     if image is not None:
         body["image_b64"] = base64.b64encode(Path(image).read_bytes()).decode()
-    return post("/v1/video/generations", body, destination)
+    return post("/v1/video/generations", body, destination, need="video")
 
 
 def generate_image(prompt: str, destination: Path, *, size: tuple[int, int]) -> dict:
-    """FLUX.1-schnell, 4 steps."""
+    """FLUX.1-schnell still (also the keyframe for image-to-video)."""
     w, h = (768, 1344) if size[1] > size[0] else (1344, 768)
     return post("/v1/images/generations", {"prompt": prompt, "width": w, "height": h},
-                destination, timeout=600)
+                destination, timeout=900, need="image")
+
+
+def generate_music(prompt: str, destination: Path, *, seconds: float) -> dict:
+    """ACE-Step 1.5 instrumental bed."""
+    return post("/v1/music/generations", {"prompt": prompt, "duration": seconds},
+                destination, timeout=2400, need="music")
 
 
 def sweep_idle() -> None:
-    """Stop the GPU instance after GPU_MEDIA_IDLE_MINUTES without a call."""
-    if not instance():
+    """Backstop to the server's own idle power-off: terminate an instance that has had no
+    call for twice the idle time (a crashed server cannot power itself off)."""
+    if not auto_launch() and not _env("GPU_MEDIA_INSTANCE_ID", "VOXCPM_INSTANCE_ID"):
         return
-    row = one("SELECT meta FROM service_state WHERE name = %s", (STATE,))
-    last = float(((row or {}).get("meta") or {}).get("last_used") or 0)
-    idle = float(_env("GPU_MEDIA_IDLE_MINUTES", "VOXCPM_IDLE_MINUTES") or 10) * 60
-    if last and time.time() - last < idle:
+    state = _state()
+    instance = state.get("instance_id") or _env("GPU_MEDIA_INSTANCE_ID", "VOXCPM_INSTANCE_ID")
+    if not instance:
+        return
+    idle = float(_env("GPU_MEDIA_IDLE_MINUTES", "VOXCPM_IDLE_MINUTES", "3")) * 60
+    last = float(state.get("last_used") or 0)
+    boot = float(_env("GPU_MEDIA_BOOT_SECONDS", default="1500"))
+    if time.time() - last < max(idle * 2, 600) or \
+            time.time() - float(state.get("launched_at") or 0) < boot:
         return
     try:
-        ec2 = _ec2()
-        state = ec2.describe_instances(InstanceIds=[instance()])["Reservations"][0][
-            "Instances"][0]["State"]["Name"]
-        if state == "running":
-            log.info("gpu-media: idle, stopping instance %s", instance())
-            ec2.stop_instances(InstanceIds=[instance()])
-            touch(stopped_at=time.time())
+        if _instance_state(instance) in ("pending", "running", "stopped"):
+            log.info("gpu-media: idle backstop, terminating %s", instance)
+            _ec2().terminate_instances(InstanceIds=[instance])
+            touch(terminated_at=time.time())
     except Exception:  # noqa: BLE001 - a sweep must not break the tick
         log.exception("gpu-media: idle sweep failed")

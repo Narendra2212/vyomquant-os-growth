@@ -432,11 +432,30 @@ def run_one(job: dict) -> str:
     fn = HANDLERS.get(job["kind"])
     if fn is None:
         return fail(job["id"], f"No handler registered for job kind {job['kind']!r}.")
+    # Renew the lease while the handler runs. A 10-minute video's render, or a GPU instance
+    # booting for its voiceover, outlasts LEASE_MINUTES; without this `reap()` would hand the
+    # still-running job to another worker and the work would run twice.
+    import threading
+
+    done = threading.Event()
+
+    def renew():
+        while not done.wait(float(os.getenv("JOB_LEASE_RENEW_SECONDS", "60"))):
+            try:
+                q("UPDATE jobs SET locked_at = now() WHERE id = %s AND status = 'running'",
+                  (job["id"],))
+            except Exception:  # noqa: BLE001 - a missed renewal is retried next minute
+                log.debug("lease renewal failed for job %s", job["id"], exc_info=True)
+
+    renewer = threading.Thread(target=renew, name=f"lease-{job['id']}", daemon=True)
+    renewer.start()
     try:
         result = fn(job)
     except Exception as exc:  # noqa: BLE001 - every handler failure lands here by design
         log.exception("job failed: id=%s kind=%s", job["id"], job["kind"])
         return fail(job["id"], f"{type(exc).__name__}: {exc}")
+    finally:
+        done.set()
     succeed(job["id"], result if isinstance(result, dict) else {})
     return "done"
 
