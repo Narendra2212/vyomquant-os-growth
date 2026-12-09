@@ -663,7 +663,7 @@ def test_launch_tries_spot_then_on_demand_and_the_instance_deletes_itself(migrat
     assert gpumedia.url() == "http://172.31.5.5:8808"
     assert gpumedia.headers()["Authorization"] == f"Bearer {info['token']}"
     voice = gpumedia._types("voice")
-    assert voice[0] == "g4dn.xlarge"                               # cheapest for voice only
+    assert voice[0] == "g6.xlarge" and "g4dn.xlarge" in voice      # L4 first, T4 fallback
 
 
 def test_ensure_running_launches_once_and_waits_for_health(migrated, monkeypatch):  # noqa: F811

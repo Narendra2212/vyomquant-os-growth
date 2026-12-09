@@ -43,7 +43,9 @@ SERVER_FILE = Path(__file__).parent / "data" / "gpu_media_server.py"
 
 #: Instance types to try, smallest that fits first. Prices (ap-south-1, Dec 2026): g4dn.xlarge
 #: $0.58 on-demand / ~$0.38 spot; g6.xlarge $0.97 / ~$0.42; g5.xlarge $1.21 / ~$0.69.
-TYPES = {"voice": ("g4dn.xlarge", "g6.xlarge", "g5.xlarge"),
+#: Voice also prefers the L4: measured, VoxCPM2 runs ~2.3x slower than real time on the T4
+#: (no native bfloat16), so the T4 is the fallback, not the default.
+TYPES = {"voice": ("g6.xlarge", "g4dn.xlarge", "g5.xlarge"),
          "video": ("g6.xlarge", "g5.xlarge", "g6e.xlarge")}
 VRAM = {"g4dn": 16, "g6": 24, "g5": 24, "g6e": 48}
 

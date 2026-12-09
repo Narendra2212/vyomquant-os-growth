@@ -184,13 +184,26 @@ class Speech(BaseModel):
     response_format: str = "wav"
 
 
+def _voice(model, **kwargs):
+    """model.generate with only the options this voxcpm version accepts (its README shows
+    `seed`, the published package rejects it), seeded through torch for a stable voice."""
+    import inspect
+
+    torch.manual_seed(SEED)
+    target = getattr(model, "_generate", model.generate)
+    params = inspect.signature(target).parameters
+    if not any(p.kind == p.VAR_KEYWORD for p in params.values()):
+        kwargs = {k: v for k, v in kwargs.items() if k in params}
+    return model.generate(**kwargs)
+
+
 def _reference(model) -> Path:
     if REFERENCE.is_file():
         return REFERENCE
     REFERENCE.parent.mkdir(parents=True, exist_ok=True)
-    wav = model.generate(text=f"({VOICE_PROMPT})Welcome. In this video we walk through one "
-                              f"idea, step by step, and keep it practical.",
-                         cfg_value=2.0, inference_timesteps=10, seed=SEED)
+    wav = _voice(model, text=f"({VOICE_PROMPT})Welcome. In this video we walk through one "
+                             f"idea, step by step, and keep it practical.",
+                 cfg_value=2.0, inference_timesteps=10)
     sf.write(REFERENCE, wav, model.tts_model.sample_rate)
     if CACHE_URI:  # the same narrator on every future launch
         subprocess.run(["aws", "s3", "cp", str(REFERENCE), f"{CACHE_URI}/narrator.wav",
@@ -206,8 +219,8 @@ def speech(body: Speech, authorization: str = Header(default="")):
         raise HTTPException(400, "input must be 1-5000 characters")
     with _lock, _Busy():
         model = _use("voice")
-        wav = model.generate(text=text, reference_wav_path=str(_reference(model)),
-                             cfg_value=2.0, inference_timesteps=10, seed=SEED)
+        wav = _voice(model, text=text, reference_wav_path=str(_reference(model)),
+                     cfg_value=2.0, inference_timesteps=10)
         buf = io.BytesIO()
         sf.write(buf, np.asarray(wav), model.tts_model.sample_rate, format="WAV")
     return Response(buf.getvalue(), media_type="audio/wav")
