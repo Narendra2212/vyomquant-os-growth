@@ -171,6 +171,11 @@ TEMPLATES: dict[str, dict] = {
     "stock": {"label": "Stock footage", "visual": "stock",
               "fields": {"query": 60, "caption": 90},
               "use": "atmosphere; `query` is a 2-4 word stock video search"},
+    "ai_video": {"label": "AI footage (self-hosted Wan 2.2)", "visual": "generated",
+                 "fields": {"prompt": 300, "caption": 90},
+                 "use": "cinematic b-roll generated on our GPU: `prompt` describes one shot "
+                        "(subject, setting, camera move, lighting); no people, faces, text or "
+                        "logos. Slow and costly: at most a few per video"},
 }
 
 

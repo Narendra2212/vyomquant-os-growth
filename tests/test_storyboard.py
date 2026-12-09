@@ -14,8 +14,8 @@ import pytest
 from tests.test_all_formats import SAFE, client_for, fakes, owner  # noqa: F401,I001
 from tests.test_social_meta import clean, migrated, user  # noqa: F401
 
-from growth_api.app import (hyperframes, jobs, llm, storage, storyboard,  # noqa: E402
-                            storyboardui, video, voxcpm)
+from growth_api.app import (gpumedia, hyperframes, jobs, llm, storage,  # noqa: E402
+                            storyboard, storyboardui, video, voxcpm)
 from growth_api.app.db import one, q  # noqa: E402
 
 FFMPEG = shutil.which("ffmpeg") is not None
@@ -267,10 +267,27 @@ def test_failed_voice_falls_back_to_edge_tts_and_says_so(monkeypatch, tmp_path):
 
 # ------------------------------------------------------------------ render, QC, cache
 
+def _fake_hyperframes(monkeypatch):
+    """A quick stand-in for the HyperFrames render: a clip of the composition's length."""
+    import re as _re
+
+    def render(markup, destination, *, assets=None):
+        seconds = float(_re.search(r'data-duration="([\d.]+)"', markup).group(1))
+        w = _re.search(r'data-width="(\d+)"', markup).group(1)
+        h = _re.search(r'data-height="(\d+)"', markup).group(1)
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i",
+                        f"color=c=navy:s={w}x{h}:r=30:d={seconds}", "-pix_fmt", "yuv420p",
+                        str(destination)], check=True)
+        return destination
+
+    monkeypatch.setattr(hyperframes, "available", lambda: (True, "fake"))
+    monkeypatch.setattr(hyperframes, "render", render)
+
+
 @pytest.mark.skipif(not FFMPEG, reason="needs ffmpeg")
 def test_render_assembles_checks_quality_and_reuses_unchanged_scenes(owner, monkeypatch, files,
                                                                     voice_calls):
-    monkeypatch.setattr(hyperframes, "available", lambda: (False, "not in tests"))
+    _fake_hyperframes(monkeypatch)
     _plan(monkeypatch, [])
     p = _project(owner)
     _run("storyboard", p["id"])
@@ -398,8 +415,8 @@ def test_a_queued_job_wakes_a_listening_worker_at_once(migrated):  # noqa: F811
 # ------------------------------------------------------------------ VoxCPM2
 
 def test_voxcpm_is_unavailable_until_configured_and_never_stops_without_an_instance(monkeypatch):
-    monkeypatch.delenv("VOXCPM_URL", raising=False)
-    monkeypatch.delenv("VOXCPM_INSTANCE_ID", raising=False)
+    for name in ("VOXCPM_URL", "VOXCPM_INSTANCE_ID", "GPU_MEDIA_URL", "GPU_MEDIA_INSTANCE_ID"):
+        monkeypatch.delenv(name, raising=False)
     assert voxcpm.available()[0] is False
     voxcpm.sweep_idle()                                         # a no-op, no AWS call
     monkeypatch.setenv("VOXCPM_URL", "http://10.0.0.5:8808")
@@ -438,14 +455,14 @@ def test_voxcpm_speaks_through_the_openai_style_endpoint(monkeypatch, tmp_path, 
     server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
-        monkeypatch.setenv("VOXCPM_URL", f"http://127.0.0.1:{server.server_port}")
-        monkeypatch.setenv("VOXCPM_API_KEY", "t0k")
+        monkeypatch.setenv("GPU_MEDIA_URL", f"http://127.0.0.1:{server.server_port}")
+        monkeypatch.setenv("GPU_MEDIA_API_KEY", "t0k")
         monkeypatch.setenv("VOXCPM_VOICE_PROMPT", "calm narrator")
         out = voxcpm.synthesise("Hello there.", tmp_path / "o.mp3", voice="v", rate="+0%")
         assert out.stat().st_size > 1000
         assert seen["auth"] == "Bearer t0k"
         assert seen["body"]["input"] == "(calm narrator)Hello there."
-        assert one("SELECT meta FROM service_state WHERE name = 'voxcpm'")["meta"]["last_used"]
+        assert one("SELECT meta FROM service_state WHERE name = 'gpu_media'")["meta"]["last_used"]
     finally:
         server.shutdown()
 
@@ -457,3 +474,114 @@ def test_storyboard_ui_module_is_routed_before_project_pages():
     assert paths.index("/admin/video/scene/{scene_id}/{what}") < paths.index(
         "/admin/video/{project_id}")
     assert storyboardui.router
+
+
+# ------------------------------------------------------------------ AI footage (replaces Veo)
+
+def _gpu_stub(monkeypatch, tmp_path):
+    """A fake GPU server answering /health and /v1/video/generations with a real clip."""
+    import http.server
+
+    clip = tmp_path / "wan.mp4"
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i",
+                    "testsrc=s=1280x704:d=2:r=24", "-pix_fmt", "yuv420p", str(clip)], check=True)
+    seen = []
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_GET(self):
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"{}")
+
+        def do_POST(self):
+            seen.append((self.path, json.loads(self.rfile.read(int(self.headers["Content-Length"])))))
+            data = clip.read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    monkeypatch.setenv("GPU_MEDIA_URL", f"http://127.0.0.1:{server.server_port}")
+    monkeypatch.setenv("GPU_MEDIA_API_KEY", "t")
+    return server, seen
+
+
+def test_ai_footage_is_offered_only_with_a_gpu_server_and_capped(owner, monkeypatch):
+    for name in ("GPU_MEDIA_URL", "VOXCPM_URL"):
+        monkeypatch.delenv(name, raising=False)
+    prompts = []
+
+    def fake(prompt, **kw):
+        prompts.append(prompt)
+        n = len(storyboard.split_narration(NARRATION))
+        return {"scenes": [{"i": i, "template": "ai_video",
+                            "props": {"prompt": "slow dolly over a glowing trading desk",
+                                      "caption": f"c{i}"}} for i in range(n)]}
+
+    monkeypatch.setattr(llm, "complete_json", fake)
+    p = _project(owner)
+    _run("storyboard", p["id"])
+    assert "ai_video" not in prompts[-1]
+    assert not [r for r in storyboard.scenes_of(p["id"]) if r["template"] == "ai_video"]
+
+    monkeypatch.setenv("GPU_MEDIA_URL", "http://10.0.0.9:8808")
+    monkeypatch.setattr(storyboard, "MAX_AI_SCENES", 2)
+    p2 = _project(owner)
+    _run("storyboard", p2["id"])
+    assert "ai_video" in prompts[-1]
+    rows = storyboard.scenes_of(p2["id"])
+    assert sum(r["template"] == "ai_video" for r in rows) == 2
+    assert all(r["visual"] == "generated" for r in rows if r["template"] == "ai_video")
+
+
+@pytest.mark.skipif(not FFMPEG, reason="needs ffmpeg")
+def test_ai_footage_scene_is_generated_on_our_gpu_fitted_and_cached(owner, monkeypatch, files,
+                                                                    tmp_path):
+    server, seen = _gpu_stub(monkeypatch, tmp_path)
+    try:
+        row = {"id": 1, "version": 1, "template": "ai_video",
+               "props": {"prompt": "macro shot of circuit traces lighting up", "caption": ""},
+               "audio": {"duration_s": 3.75}}
+        work = tmp_path / "w"
+        work.mkdir()
+        clip = storyboard.render_scene(row, (1080, 1920), work, org_id=1)
+        assert clip["how"] == "wan2.2"
+        assert seen[0][0] == "/v1/video/generations"
+        assert (seen[0][1]["width"], seen[0][1]["height"]) == (704, 1280)   # vertical shot
+        local = storage.fetch_to(clip["key"], tmp_path / "out.mp4")
+        probe = video.probe_media(local)
+        assert (probe["width"], probe["height"]) == (1080, 1920)
+        assert abs(float(probe["duration_s"]) - 4.0) < 0.2      # 2 s shot held to the scene
+        again = storyboard.render_scene(row, (1080, 1920), work, org_id=1)
+        assert again.get("cached") and len(seen) == 1           # no second GPU call
+    finally:
+        server.shutdown()
+
+
+@pytest.mark.skipif(not FFMPEG, reason="needs ffmpeg")
+def test_ai_footage_without_a_gpu_falls_back_and_is_retried_next_time(owner, monkeypatch, files,
+                                                                     tmp_path):
+    monkeypatch.delenv("GPU_MEDIA_URL", raising=False)
+    monkeypatch.delenv("VOXCPM_URL", raising=False)
+    monkeypatch.setattr(hyperframes, "available", lambda: (False, "tests"))
+    row = {"id": 2, "version": 1, "template": "ai_video",
+           "props": {"prompt": "x", "caption": "Rules beat hunches"}, "audio": {"duration_s": 2}}
+    work = tmp_path / "w2"
+    work.mkdir()
+    first = storyboard.render_scene(row, (1920, 1080), work, org_id=1)
+    assert first["how"] == "card" and not first.get("cached")
+    assert not storyboard.render_scene(row, (1920, 1080), work, org_id=1).get("cached")
+
+
+def test_veo_is_gone_from_setup_and_the_menus():
+    from growth_api.app import settings, workspace
+
+    assert "veo" not in {s.key for s in settings.SECTIONS}
+    assert "gpu" in {s.key for s in settings.SECTIONS}
+    tabs = [t.href for st in workspace.STAGES for t in st.tabs]
+    assert "/admin/veo" not in tabs

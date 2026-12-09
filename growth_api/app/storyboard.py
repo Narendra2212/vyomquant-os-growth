@@ -114,8 +114,26 @@ def _fallback_plan(texts: list[str]) -> list[dict]:
     return plan
 
 
+#: AI footage scenes per video: each costs GPU minutes, so the model may pick only a few.
+MAX_AI_SCENES = int(os.getenv("VIDEO_MAX_AI_SCENES", "3"))
+
+
+def ai_footage_ready() -> bool:
+    from . import gpumedia
+
+    return gpumedia.available()[0] and os.getenv("VIDEO_AI_FOOTAGE", "true").lower() not in (
+        "0", "false", "no", "off")
+
+
+def _catalogue(ai: bool) -> str:
+    names = [n for n in hyperframes.TEMPLATES if ai or n != "ai_video"]
+    return json.dumps({n: json.loads(hyperframes.preview_json())[n] for n in names}, indent=1)
+
+
 def plan_with_model(texts: list[str], *, title: str, aspect: str, knowledge: str) -> list[dict]:
     from . import llm
+
+    ai = ai_footage_ready()
 
     numbered = "\n".join(f"{i}. {t}" for i, t in enumerate(texts))
     prompt = f"""You are the motion designer for a {aspect} explainer video titled "{title}".
@@ -124,7 +142,7 @@ one template and write its on-screen text. The on-screen text supports what is b
 short, concrete, no new claims, no profit/return/win-rate figures, no promises.
 
 Templates (name -> when to use, and its props):
-{hyperframes.preview_json()}
+{_catalogue(ai)}
 
 Rules:
 - Vary templates; do not use the same one more than twice in a row.
@@ -132,6 +150,7 @@ Rules:
 - Use "screen" only for a scene that talks about the product itself; its `path` is a page path
   on {PRODUCT_SITE} such as "/" or "/pricing".
 - Use "stock" sparingly, for atmosphere only.
+{f'- Use "ai_video" for at most {MAX_AI_SCENES} scenes, where a moving picture helps most.' if ai else ''}
 - Headlines are 3-8 words. Bullets/steps are 2-6 words each.
 
 Scenes:
@@ -149,9 +168,16 @@ per scene index, in order."""
             continue
     fallback = _fallback_plan(texts)
     plan = []
+    ai_used = 0
     for i in range(len(texts)):
         entry = by_index.get(i) or {}
         template = str(entry.get("template") or "")
+        if template == "ai_video":
+            ai_used += 1
+            if not ai or ai_used > MAX_AI_SCENES:
+                template = "title"
+                entry = {"props": {"headline": (entry.get("props") or {}).get("caption")
+                                   or fallback[i]["props"]["headline"]}}
         if template not in hyperframes.TEMPLATES:
             plan.append(fallback[i])
             continue
@@ -532,9 +558,14 @@ def render_scene(row: dict, size: tuple[int, int], workdir: Path, *, org_id: int
         return {**cached, "hash": key, "cached": True}
     out = workdir / f"scene-{row['id']}.mp4"
     how = "hyperframes"
+    meta_extra: dict = {}
     try:
         if template == "stock":
             how = _render_stock(props, seconds, size, out, workdir)
+        elif template == "ai_video":
+            how = _render_ai(props, seconds, size, out, workdir)
+            meta_extra["gpu_seconds"] = how[1]
+            how = how[0]
         else:
             assets = {}
             if template == "screen":
@@ -554,8 +585,10 @@ def render_scene(row: dict, size: tuple[int, int], workdir: Path, *, org_id: int
         how = _render_card(props, seconds, size, out, kit)
     stored = storage.save_path(out, org_id=org_id, kind="video",
                                filename=f"scene-{row['id']}-v{row['version']}.mp4")
-    meta = {"seconds": seconds, "size": list(size), "how": how}
-    cache_put(key, "scene", stored.key, meta)
+    meta = {"seconds": seconds, "size": list(size), "how": how, **meta_extra}
+    if how != "card":
+        # A fallback card is not what was asked for: the next render tries again.
+        cache_put(key, "scene", stored.key, meta)
     return {"key": stored.key, **meta, "hash": key}
 
 
@@ -578,6 +611,34 @@ def _page_capture(url: str, workdir: Path) -> Path | None:
     stored = storage.save_path(dest, org_id=1, kind="image", filename=dest.name)
     cache_put(key, "page", stored.key, {"url": url})
     return dest
+
+
+def _render_ai(props: dict, seconds: float, size, out: Path, workdir: Path) -> tuple[str, float]:
+    """A Wan 2.2 shot (cached by prompt and orientation), fitted to the scene: played once,
+    then held with a slow push-in rather than looped, which reads as intentional."""
+    from . import gpumedia, video
+
+    if not ai_footage_ready():
+        raise RuntimeError("AI footage needs the GPU media server (GPU_MEDIA_URL).")
+    prompt = props.get("prompt") or props.get("caption") or "abstract data visualisation"
+    portrait = size[1] > size[0]
+    key = _hash("ai_video", "wan2.2-ti2v-5b", prompt, portrait)
+    raw = workdir / f"ai-{key[:12]}.mp4"
+    cached = cache_get(key)
+    gpu = 0.0
+    if cached:
+        storage.fetch_to(cached["key"], raw)
+    else:
+        gpu = gpumedia.generate_video(prompt, raw, size=size, seconds=seconds)["gpu_seconds"]
+        stored = storage.save_path(raw, org_id=1, kind="video", filename=raw.name)
+        cache_put(key, "ai_video", stored.key, {"prompt": prompt, "gpu_seconds": gpu})
+    w, h = size
+    video._run_ffmpeg(["-i", str(raw), "-vf",
+                       f"scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},"
+                       f"setsar=1,fps={video.FPS},tpad=stop_mode=clone:stop_duration={seconds},"
+                       f"format=yuv420p", "-t", f"{seconds:.3f}", "-an", *video.INTERMEDIATE,
+                       str(out)])
+    return "wan2.2", gpu
 
 
 def _render_stock(props: dict, seconds: float, size, out: Path, workdir: Path) -> str:
@@ -884,15 +945,18 @@ def cost_summary(project_id: int) -> dict:
     scenes = scenes_of(project_id)
     reused_voice = sum(1 for s in scenes if (s.get("audio") or {}).get("cached"))
     reused_render = sum(1 for s in scenes if (s.get("clip") or {}).get("cached"))
-    # The GPU bill is the time the instance is up; per-scene synthesis time is the part this
-    # video caused (boot and the idle tail are shared by whatever is voiced in that window).
-    voxcpm_rate = float(os.getenv("VOXCPM_USD_PER_HOUR", "0.579") or 0)
+    # The GPU bill is the time the instance is up; synthesis/generation time is the part this
+    # video caused (boot and the idle tail are shared by whatever runs in that window).
+    gpu_rate = float(os.getenv("GPU_MEDIA_USD_PER_HOUR", os.getenv("VOXCPM_USD_PER_HOUR",
+                                                                     "2.2")) or 0)
     gpu_seconds = sum(float((s.get("audio") or {}).get("synth_seconds") or 0) for s in scenes
                       if str((s.get("audio") or {}).get("provider") or "").startswith("voxcpm")
                       and not (s.get("audio") or {}).get("cached"))
+    gpu_seconds += sum(float((s.get("clip") or {}).get("gpu_seconds") or 0) for s in scenes
+                       if not (s.get("clip") or {}).get("cached"))
+    voice_usd = gpu_seconds / 3600 * gpu_rate
     worker_usd = float(row["worker_seconds"]) / 3600 * WORKER_USD_PER_HOUR
     model_usd = float(row["model_usd"])
-    voice_usd = gpu_seconds / 3600 * voxcpm_rate
     return {"model_usd": round(model_usd, 4), "worker_usd": round(worker_usd, 4),
             "voice_usd": round(voice_usd, 4),
             "total_usd": round(model_usd + worker_usd + voice_usd, 4),

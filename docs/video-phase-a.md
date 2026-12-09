@@ -45,8 +45,11 @@ storyboard stage passes them straight through.
 - **No idle polling.** Workers `LISTEN growth_jobs`; an insert trigger notifies them. They wake
   at once for new work and otherwise only when a scheduled job falls due (fallback 60 s, was
   10 s polling).
-- **GPU only when needed.** VoxCPM2 runs on a stopped-by-default GPU instance, started for a
-  voiceover and stopped after 10 idle minutes (`infra/voxcpm`).
+- **GPU only when needed, no paid footage API.** Google Veo (billed per second) is removed from
+  Setup and the menus. One self-hosted GPU server (`infra/gpu-media`) runs VoxCPM2 (voice),
+  Wan2.2-TI2V-5B (AI footage) and FLUX.1-schnell (images), one model at a time. The instance is
+  started when needed and stopped after 10 idle minutes. AI footage is limited to
+  `VIDEO_MAX_AI_SCENES` (3) scenes per video and cached by prompt.
 - **Spend is shown.** Every stage records its Grok tokens and dollars (`llm.usage_meter`) and
   worker seconds; the storyboard card totals them and estimates the next render.
 
@@ -75,7 +78,9 @@ stretches over 1.5 s.
 
 ## Settings (Setup → Video and voice)
 
-`VIDEO_ENGINE`, `VIDEO_VOICE_PROVIDER` (edge-tts | voxcpm), `VIDEO_TTS_VOICE`, `VOXCPM_URL`,
-`VOXCPM_API_KEY`, `VOXCPM_INSTANCE_ID`, `VOXCPM_VOICE_PROMPT`. Environment-only:
+`VIDEO_ENGINE`, `VIDEO_VOICE_PROVIDER` (edge-tts | voxcpm), `VIDEO_TTS_VOICE`,
+`VOXCPM_VOICE_PROMPT`; Setup → Self-hosted GPU: `GPU_MEDIA_URL`, `GPU_MEDIA_API_KEY`,
+`GPU_MEDIA_INSTANCE_ID`, `VIDEO_AI_FOOTAGE`. Environment-only: `VIDEO_MAX_AI_SCENES` (3),
+`GPU_MEDIA_USD_PER_HOUR` (2.2), `GPU_MEDIA_VIDEO_STEPS` (30),
 `VIDEO_SCENE_SECONDS` (9), `VIDEO_CAPTION_MODEL` (tiny.en), `VIDEO_PRODUCT_SITE`,
-`VIDEO_WORKER_USD_PER_HOUR` (0.0605), `VOXCPM_IDLE_MINUTES` (10), `VOXCPM_USD_PER_HOUR` (0.579).
+`VIDEO_WORKER_USD_PER_HOUR` (0.0605), `GPU_MEDIA_IDLE_MINUTES` (10).

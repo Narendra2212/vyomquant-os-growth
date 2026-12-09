@@ -150,52 +150,44 @@ SECTIONS: tuple[Section, ...] = (
         (Field("PEXELS_API_KEY", "Pexels API key (stock b-roll)", "secret",
                "Free at pexels.com/api. Without it videos render over a plain background."),
          Field("VIDEO_VISUAL_SOURCE", "Footage source", "choice",
-               "mixed = Veo scenes first, Pexels fills the rest.",
-               ("mixed", "pexels", "veo", "creative")),
+               "Classic engine only. mixed = your recordings first, Pexels fills the rest.",
+               ("mixed", "pexels", "creative")),
          _flag("VIDEO_DISCLAIMER_IN_VIDEO", "Burn the risk disclaimer into every video"),
          Field("VIDEO_ENGINE", "Video engine", "choice",
                "storyboard = scene-by-scene motion graphics with word-level captions (edit any "
                "scene, only changed scenes re-render). classic = narration over b-roll.",
                ("storyboard", "classic")),
          Field("VIDEO_VOICE_PROVIDER", "Voice", "choice",
-               "edge-tts is free. voxcpm is VoxCPM2 on your own GPU server (infra/voxcpm), "
+               "edge-tts is free. voxcpm is VoxCPM2 on your self-hosted GPU server (below), "
                "started only while a video is voiced; edge-tts is used if it is unreachable.",
                ("edge-tts", "voxcpm")),
          Field("VIDEO_TTS_VOICE", "edge-tts voice", "text",
                "e.g. en-US-GuyNeural, en-IN-PrabhatNeural, hi-IN-MadhurNeural.",
                placeholder="en-US-GuyNeural"),
-         Field("VOXCPM_URL", "VoxCPM server URL", "text",
-               "Private address of the GPU server, e.g. http://10.0.1.20:8808",
-               placeholder="http://10.0.1.20:8808"),
-         Field("VOXCPM_API_KEY", "VoxCPM server token", "secret",
-               "The VOXCPM_API_KEY the server was started with."),
-         Field("VOXCPM_INSTANCE_ID", "VoxCPM GPU instance id (on-demand)", "text",
-               "When set, the worker starts this EC2 instance for a voiceover and stops it "
-               "after VOXCPM_IDLE_MINUTES (default 10) idle."),
          Field("VOXCPM_VOICE_PROMPT", "VoxCPM voice description", "text",
-               "Used when the server has no reference clip, e.g. 'A calm, confident Indian "
-               "male narrator'.")),
+               "Used when the GPU server has no reference clip, e.g. 'A calm, confident "
+               "Indian male narrator'.")),
         ("Get a free Pexels key at pexels.com/api and paste it here.",
          "Start the media worker (see the Video engine card above) — the web host has no FFmpeg "
          "by design."),
     ),
     Section(
-        "veo", "Google Veo (AI-generated footage, optional)", "video",
-        "Generates cinematic b-roll scenes. Billed per second by Google Cloud.",
-        (_flag("VEO_ENABLED", "Enable Veo generation"),
-         Field("GOOGLE_CLOUD_PROJECT", "Google Cloud project id", "text"),
-         Field("GOOGLE_CLOUD_LOCATION", "Region", "text", "Veo 3.1 is served from us-central1.",
-               placeholder="us-central1"),
-         Field("GOOGLE_SERVICE_ACCOUNT_JSON", "Service-account key (JSON)", "json",
-               "A key for a service account with the Vertex AI User role. Stored encrypted and "
-               "written to a private file for the Google SDK."),
-         Field("VEO_FAST_USD_PER_SECOND", "Veo fast price, USD per second", "number"),
-         Field("VEO_STANDARD_USD_PER_SECOND", "Veo standard price, USD per second", "number"),
-         Field("VEO_MAX_USD_PER_REQUEST", "Spend ceiling per request, USD", "number")),
-        ("Enable the Vertex AI API in a Google Cloud project.",
-         "Create a service account with the Vertex AI User role and download a JSON key.",
-         "Paste the project id and the JSON key here, set the per-second prices from the "
-         "Vertex AI price list, then switch Veo on."),
+        "gpu", "Self-hosted GPU: voice and AI footage (optional)", "video",
+        "One GPU server you own runs VoxCPM2 (voice), Wan 2.2 (AI video footage) and "
+        "FLUX.1-schnell (images), all open models with no per-use fees. It is stopped except "
+        "while a video is being voiced or its AI scenes generated. Replaces paid Google Veo.",
+        (Field("GPU_MEDIA_URL", "GPU server URL", "text",
+               "Private address of the server, e.g. http://10.0.1.20:8808",
+               placeholder="http://10.0.1.20:8808"),
+         Field("GPU_MEDIA_API_KEY", "GPU server token", "secret",
+               "The GPU_MEDIA_API_KEY the server was started with."),
+         Field("GPU_MEDIA_INSTANCE_ID", "GPU EC2 instance id (on-demand)", "text",
+               "When set, the worker starts this instance when it is needed and stops it after "
+               "GPU_MEDIA_IDLE_MINUTES (default 10) idle."),
+         _flag("VIDEO_AI_FOOTAGE", "Let the storyboard use AI footage scenes (a few per video)")),
+        ("Launch the GPU server with infra/gpu-media/README.md (one command on a GPU instance).",
+         "Paste its private URL, token and instance id here.",
+         "Set Voice to voxcpm above to narrate with VoxCPM2."),
     ),
     Section(
         "carousel", "Carousel design", "video",

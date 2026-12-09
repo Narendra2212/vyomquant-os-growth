@@ -174,7 +174,7 @@ _SWEEPS: tuple[tuple[str, str], ...] = (("publishing", "sweep_due"),
                                         ("social.inbox", "sweep_comments"),
                                         ("social.plugs", "sweep_plugs"),
                                         ("webhooks", "sweep_events"),
-                                        ("voxcpm", "sweep_idle"))
+                                        ("gpumedia", "sweep_idle"))
 
 
 def run_sweeps() -> list[str]:

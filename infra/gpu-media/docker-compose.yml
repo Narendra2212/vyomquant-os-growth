@@ -1,16 +1,19 @@
 # On the GPU instance: docker compose up -d --build
-# The model (~5 GB) downloads into the voxcpm-data volume on first start and is reused after.
+# Models download into the gpu-media-data volume on first use and are reused after
+# (VoxCPM2 ~5 GB, Wan2.2-TI2V-5B ~20 GB, FLUX.1-schnell ~33 GB; only what is used is fetched).
 services:
-  voxcpm:
+  gpu-media:
     build: .
-    restart: always          # comes back by itself every time the instance is started
+    restart: always          # back by itself every time the instance is started
     ports:
       - "8808:8808"          # reachable only through the security group (worker's private IP)
     environment:
-      VOXCPM_API_KEY: ${VOXCPM_API_KEY:?set VOXCPM_API_KEY in .env}
+      GPU_MEDIA_API_KEY: ${GPU_MEDIA_API_KEY:?set GPU_MEDIA_API_KEY in .env}
       VOXCPM_VOICE_PROMPT: ${VOXCPM_VOICE_PROMPT:-A calm, confident, clear male narrator with a neutral Indian accent}
+      GPU_MEDIA_OFFLOAD: ${GPU_MEDIA_OFFLOAD:-auto}
     volumes:
-      - voxcpm-data:/data
+      - gpu-media-data:/data
+    shm_size: 8gb
     deploy:
       resources:
         reservations:
@@ -19,4 +22,4 @@ services:
               count: 1
               capabilities: [gpu]
 volumes:
-  voxcpm-data:
+  gpu-media-data:

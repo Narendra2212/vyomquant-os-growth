@@ -1153,8 +1153,8 @@ def _broll(project: Project) -> tuple[dict, dict]:
         if not generated:
             raise StageBlocked(
                 "This project is set to use generated or recorded footage only, and none has "
-                "been stored for it yet. Generate the campaign's scenes at /admin/veo, record "
-                "it at /admin/creative/obs, or switch the project's visual source to mixed.")
+                "been stored for it yet. Record the product "
+                "at /admin/creative/obs, or switch the project's visual source to mixed.")
         return {"broll": {"clips": generated, "source": source,
                           "note": f"{len(generated)} {source} clip(s)."}}, {}
 

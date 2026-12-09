@@ -240,7 +240,7 @@ def storyboard_card(project: dict, user) -> str:
       <span>Spent so far ≈ <b>${cost['total_usd']}</b></span>
       <span>Grok ${cost['model_usd']} ({cost['tokens']} tokens)</span>
       <span>Worker {cost['worker_minutes']} min ≈ ${cost['worker_usd']}</span>
-      {f"<span>GPU voice ≈ ${cost['voice_usd']}</span>" if cost['voice_usd'] else ""}
+      {f"<span>GPU (voice + AI footage) ≈ ${cost['voice_usd']}</span>" if cost['voice_usd'] else ""}
       <span>Reused: {cost['reused_voice']} voice, {cost['reused_render']} scene renders</span>
     </div></div>
   <p class=muted>Each scene is one piece of the narration with its own picture. Change what is
