@@ -642,7 +642,9 @@ def pipeline_create(user=Depends(require_viewer), msg: str = "", error: str = ""
     owner_box = ('<label class=chk><input type=checkbox name=auto_approve value=1> Approve and '
                  'schedule automatically (owner; compliance gate and destination rules still '
                  'apply)</label>' if user["role"] == "owner" else "")
-    script_box = ('<div style="margin-top:8px"><label class=chk><input type=checkbox '
+    script_box = ('<div style="margin-top:8px"><label>Length</label><select name=length '
+                  'style="width:auto">' + VIDEO_LENGTH_OPTIONS + '</select></div>'
+                  '<div style="margin-top:8px"><label class=chk><input type=checkbox '
                   'name=approve_script value=1 checked> Show me the script first: the video is '
                   'made as soon as I approve it on the video page</label></div>'
                   if fmt == "video" else "")
@@ -731,7 +733,8 @@ async def pipeline_create_run(request: Request, user=Depends(require_admin)):
         autopilot.run_once(org_id=org_id, user=user, fmt=fmt, destination_ids=ids,
                            topic=topic, angle=angle,
                            auto_approve=bool(form.get("auto_approve")),
-                           approve_script=bool(form.get("approve_script")))
+                           approve_script=bool(form.get("approve_script")),
+                           length=str(form.get("length") or ""))
     except ValueError as exc:
         return RedirectResponse(f"/admin/pipeline/create?fmt={esc(fmt)}&error={esc(str(exc))}",
                                 303)
@@ -744,6 +747,14 @@ async def pipeline_create_run(request: Request, user=Depends(require_admin)):
                        "the Short reach Review when rendering finishes.")}[fmt]
     return RedirectResponse(
         f"/admin/pipeline/create?fmt={esc(fmt)}&msg={esc('Started. ' + where + batch_note)}", 303)
+
+
+#: Length choices for a narrated video (video.LENGTHS).
+VIDEO_LENGTH_OPTIONS = (
+    '<option value="">From the topic, else long (9-11 min)</option>'
+    '<option value="short">Short: under a minute (Short/Reel)</option>'
+    '<option value="standard">Standard: 3-5 minutes</option>'
+    '<option value="long">Long: 9-11 minutes</option>')
 
 
 #: Channels the model can write for (llm.PLATFORM_SPECS) that are offered as copy-and-post

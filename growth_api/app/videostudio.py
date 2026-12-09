@@ -564,6 +564,11 @@ def video_overview(user=Depends(require_viewer), msg: str = "", error: str = "")
     <label>Direction for the AI (optional): tone, visuals, audience
       <textarea name=direction rows=3 maxlength=2000 style="width:100%"
         placeholder="e.g. calm explainer for Indian beginners; dark trading-desk visuals; keep the Short on the fees example"></textarea></label>
+    <label>Length <select name=length>
+<option value="">From the topic, else long (9-11 min)</option>
+<option value="short">Short: under a minute (Short/Reel)</option>
+<option value="standard">Standard: 3-5 minutes</option>
+<option value="long">Long: 9-11 minutes</option></select></label>
     <label class=chk><input type=checkbox name=approve_script value=1 checked> Show me the
       AI-written script first; the video is made as soon as I approve it (not needed for a
       pasted script)</label>
@@ -606,7 +611,8 @@ async def video_new_route(request: Request):
         project = video.create_project(org_id=org_id, topic=topic, pillar=pillar,
                                        created_by=current_user()["id"], script=script,
                                        direction=str(form.get("direction") or ""),
-                                       approve_script=bool(form.get("approve_script")))
+                                       approve_script=bool(form.get("approve_script")),
+                                       length=str(form.get("length") or ""))
     except ValueError as exc:
         return _back("/admin/video", error=str(exc))
     except Exception as exc:                                     # pragma: no cover - defensive

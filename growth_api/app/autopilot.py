@@ -485,7 +485,8 @@ def _start_video(plan: dict, user: dict, topic: str, angle: str, skipped: list[s
                if not ok and k in ("ffmpeg", "voice")]
     project = video.create_project(org_id=plan["org_id"], topic=topic, pillar=angle,
                                    created_by=user["id"],
-                                   approve_script=bool(plan.get("approve_script")))
+                                   approve_script=bool(plan.get("approve_script")),
+                                   length=str(plan.get("video_length") or ""))
     detail = (f"Video project #{project['id']} started: script, voiceover, b-roll, render and "
               f"SEO run on the worker, then the long cut and the short are filed here.")
     if plan.get("approve_script"):
@@ -622,7 +623,7 @@ def sweep() -> int:
 
 def run_once(*, org_id: int, user: dict, fmt: str, destination_ids: list[int], topic: str = "",
              angle: str = "educational", auto_approve: bool = False,
-             approve_script: bool = False) -> dict:
+             approve_script: bool = False, length: str = "") -> dict:
     """Generate one piece of content now, through exactly the path a scheduled plan takes.
 
     Backed by a one-off plan row so the run, its retries and its result appear in the same run
@@ -642,11 +643,12 @@ def run_once(*, org_id: int, user: dict, fmt: str, destination_ids: list[int], t
     row = one("""INSERT INTO autopilot_plans
                    (org_id, name, enabled, destination_ids, topics, angles, posts_per_week,
                     post_hour_utc, auto_approve, created_by, format, one_off, next_due_at,
-                    approve_script)
-                 VALUES (%s,%s,true,%s,%s,%s,1,%s,%s,%s,%s,true,now(),%s) RETURNING *""",
+                    approve_script, video_length)
+                 VALUES (%s,%s,true,%s,%s,%s,1,%s,%s,%s,%s,true,now(),%s,%s) RETURNING *""",
               (org_id, f"Now: {label}", valid, [topic] if topic else [], [angle],
                datetime.now(timezone.utc).hour, auto, user["id"], fmt,
-               bool(approve_script) and fmt == "video"))
+               bool(approve_script) and fmt == "video",
+               length if length in ("short", "standard", "long") else ""))
     jobs.enqueue("autopilot_generate", {"plan_id": row["id"]}, org_id=org_id, max_attempts=2,
                  idempotency_key=f"autopilot:{row['id']}:0")
     audit("autopilot_run_once", f"plan #{row['id']}",

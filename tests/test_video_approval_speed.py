@@ -216,3 +216,58 @@ def test_stock_footage_prefers_the_smallest_file_that_is_big_enough(monkeypatch)
     monkeypatch.setattr(urllib.request, "urlopen",
                         lambda req, timeout=0: Resp(json.dumps(payload).encode()))
     assert video._pexels_pick("trading desk", "key") == "hd"
+
+
+# ------------------------------------------------------------------ length
+
+def test_length_is_read_from_the_choice_or_the_topic():
+    assert video.resolve_length("short")["kind"] == "short"
+    assert video.resolve_length("", "create me video regarding algotrading 20 second") == {
+        "kind": "short", "seconds": 20}
+    assert video.resolve_length("", "a 4 minute explainer")["kind"] == "standard"
+    assert video.resolve_length("", "walk-forward testing")["kind"] == "long"
+
+
+def _research_artefact():
+    return {"topic": "Fees", "hook": "Fees decide.", "audience": "traders",
+            "knowledge_gap": "they ignore fees", "facts": [{"claim": "fees compound"}],
+            "beats": [{"title": "t", "point": "p", "takeaway": "k"}], "reengage": []}
+
+
+def test_a_short_video_asks_for_a_short_script_and_uses_it_for_the_short(owner, monkeypatch):
+    from growth_api.app import llm
+    prompts = []
+    words = " ".join(["word"] * 50)
+    monkeypatch.setattr(llm, "complete_json", lambda prompt, **kw: prompts.append(prompt) or {
+        "narration": words, "sections": [], "short_hook": "ignored"})
+    row = video.create_project(org_id=1, topic="algotrading 20 second", pillar="educational",
+                               created_by=owner["id"])
+    q("UPDATE video_projects SET artefacts = artefacts || %s::jsonb WHERE id = %s",
+      (json.dumps({"research": _research_artefact()}), row["id"]))
+    out, _ = video._script(video.Project.load(row["id"]))
+    assert "short (under a minute)" in prompts[0] and "about 48 words" in prompts[0]
+    assert out["script"]["short_hook"] == words
+
+
+def test_narration_only_in_sections_is_joined_and_a_short_answer_is_retried(owner, monkeypatch):
+    from growth_api.app import llm
+    answers = [{"narration": "too short", "sections": []},
+               {"narration": "", "sections": [{"narration": " ".join(["a"] * 300)},
+                                              {"narration": " ".join(["b"] * 200)}]}]
+    monkeypatch.setattr(llm, "complete_json", lambda prompt, **kw: answers.pop(0))
+    row = video.create_project(org_id=1, topic="Fees", pillar="educational",
+                               created_by=owner["id"], length="long")
+    q("UPDATE video_projects SET artefacts = artefacts || %s::jsonb WHERE id = %s",
+      (json.dumps({"research": _research_artefact()}), row["id"]))
+    out, _ = video._script(video.Project.load(row["id"]))
+    assert len(out["script"]["narration"].split()) == 500 and not answers
+
+
+def test_length_choice_on_both_forms(owner):
+    c = client_for(owner)
+    assert 'name=length' in c.get("/admin/video").text
+    assert 'name=length' in c.get("/admin/pipeline/create?fmt=video").text
+    c.post("/admin/video/new", data={"topic": "Fees", "pillar": "educational",
+                                     "length": "standard"}, follow_redirects=False)
+    row = one("SELECT artefacts FROM video_projects ORDER BY id DESC LIMIT 1")
+    assert row["artefacts"]["length"]["kind"] == "standard"
