@@ -170,6 +170,7 @@ C={cache}
 mkdir -p /data/hf /srv/gpu /srv/pipcache
 aws s3 cp $C/server.py /srv/gpu/server.py
 aws s3 cp $C/narrator.wav /data/narrator.wav || true
+aws s3 sync $C/narrators /data/narrators --only-show-errors || true
 aws s3 sync $C/pipcache /srv/pipcache --only-show-errors || true
 source /opt/pytorch/bin/activate || true
 export PIP_CACHE_DIR=/srv/pipcache

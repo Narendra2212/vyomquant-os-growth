@@ -60,7 +60,7 @@ import urllib.parse
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 
-from . import jobs, video
+from . import jobs, looks, video
 from .auth import audit, current_user
 from .common import require_editor, require_viewer
 from .db import one, q
@@ -569,6 +569,8 @@ def video_overview(user=Depends(require_viewer), msg: str = "", error: str = "")
 <option value="short">Short: under a minute (Short/Reel)</option>
 <option value="standard">Standard: 3-5 minutes</option>
 <option value="long">Long: 9-11 minutes</option></select></label>
+    <label>Narrator <select name=voice>{looks.voice_options()}</select></label>
+    <label>Look <select name=theme>{looks.theme_options()}</select></label>
     <label>Video style <select name=engine>
 <option value="storyboard">Storyboard: scene-by-scene motion graphics, product screens, word-by-word captions (recommended)</option>
 <option value="classic">Classic: narration over stock footage</option></select></label>
@@ -616,7 +618,9 @@ async def video_new_route(request: Request):
                                        direction=str(form.get("direction") or ""),
                                        approve_script=bool(form.get("approve_script")),
                                        length=str(form.get("length") or ""),
-                                       engine=str(form.get("engine") or ""))
+                                       engine=str(form.get("engine") or ""),
+                                       voice=str(form.get("voice") or ""),
+                                       theme=str(form.get("theme") or ""))
     except ValueError as exc:
         return _back("/admin/video", error=str(exc))
     except Exception as exc:                                     # pragma: no cover - defensive

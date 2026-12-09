@@ -197,29 +197,39 @@ def _voice(model, **kwargs):
     return model.generate(**kwargs)
 
 
-def _reference(model) -> Path:
-    if REFERENCE.is_file():
-        return REFERENCE
-    REFERENCE.parent.mkdir(parents=True, exist_ok=True)
-    wav = _voice(model, text=f"({VOICE_PROMPT})Welcome. In this video we walk through one "
-                             f"idea, step by step, and keep it practical.",
+def _reference(model, voice: str, design: str) -> Path:
+    """This narrator's pinned clip: designed once from its description, saved to S3, and
+    cloned for every later line, so the voice is identical across scenes and videos."""
+    voice = re.sub(r"[^a-z0-9_-]", "", (voice or "narrator").lower())[:40] or "narrator"
+    ref = DATA / "narrators" / f"{voice}.wav"
+    if ref.is_file():
+        return ref
+    legacy = DATA / "narrator.wav"
+    if voice == "narrator" and legacy.is_file():
+        return legacy
+    ref.parent.mkdir(parents=True, exist_ok=True)
+    wav = _voice(model, text=f"({design or VOICE_PROMPT})Welcome. In this video we walk "
+                             f"through one idea, step by step, and keep it practical.",
                  cfg_value=2.0, inference_timesteps=10)
-    sf.write(REFERENCE, wav, model.tts_model.sample_rate)
-    if CACHE_URI:  # the same narrator on every future launch
-        subprocess.run(["aws", "s3", "cp", str(REFERENCE), f"{CACHE_URI}/narrator.wav",
+    sf.write(ref, wav, model.tts_model.sample_rate)
+    if CACHE_URI:
+        subprocess.run(["aws", "s3", "cp", str(ref), f"{CACHE_URI}/narrators/{ref.name}",
                         "--only-show-errors"], timeout=300)
-    return REFERENCE
+    return ref
 
 
 @app.post("/v1/audio/speech")
 def speech(body: Speech, authorization: str = Header(default="")):
     _auth(authorization)
+    found = re.match(r"^\(([^)]{0,300})\)", body.input.strip())
+    design = found.group(1).strip() if found else ""
     text = re.sub(r"^\([^)]{0,300}\)", "", body.input.strip()).strip()
     if not text or len(text) > 5000:
         raise HTTPException(400, "input must be 1-5000 characters")
     with _lock, _Busy():
         model = _use("voice")
-        wav = _voice(model, text=text, reference_wav_path=str(_reference(model)),
+        wav = _voice(model, text=text,
+                     reference_wav_path=str(_reference(model, body.voice or "", design)),
                      cfg_value=2.0, inference_timesteps=10)
         buf = io.BytesIO()
         sf.write(buf, np.asarray(wav), model.tts_model.sample_rate, format="WAV")

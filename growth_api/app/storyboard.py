@@ -413,11 +413,22 @@ def voice(project) -> tuple[dict, dict]:
             log.warning("could not start a video-capable GPU for project %s", project.id,
                         exc_info=True)
     total, reused, providers = 0.0, 0, set()
+    from . import looks
+    narrator = looks.voice_of(project.artefacts)
+    token = looks.CURRENT_VOICE.set(narrator)
+    try:
+        return _voice_scenes(project, provider, rows, narrator, total, reused, providers)
+    finally:
+        looks.CURRENT_VOICE.reset(token)
+
+
+def _voice_scenes(project, provider, rows, narrator, total, reused, providers):
+    from . import video
+
     with tempfile.TemporaryDirectory() as tmp:
         for row in rows:
-            key = _hash("voice", provider.name, video.tts_voice(), video.TTS_RATE,
-                        os.getenv("VOXCPM_VOICE_PROMPT", "") if provider.name == "voxcpm"
-                        else "", row["narration"])
+            key = _hash("voice", provider.name, video.tts_voice(), video.TTS_RATE, narrator,
+                        row["narration"])
             cached = cache_get(key)
             if cached:
                 audio, reused = cached, reused + 1
@@ -553,16 +564,33 @@ def scene_seconds(row: dict) -> float:
     return round(float((row.get("audio") or {}).get("duration_s") or 3.0) + SCENE_PAD, 2)
 
 
-def render_scene(row: dict, size: tuple[int, int], workdir: Path, *, org_id: int) -> dict:
+def _themed_kit(theme: str | None):
+    """The brand kit with the project's theme colours (the logo, CTA and disclaimer stay)."""
+    import dataclasses
+
+    from . import looks, video
+
+    kit = video.brand()
+    if not theme:
+        return kit
+    t = looks.THEMES.get(theme, looks.THEMES[looks.DEFAULT_THEME])
+    return dataclasses.replace(kit, primary=t["primary"], accent=t["accent"],
+                               text_colour=t["text"])
+
+
+def render_scene(row: dict, size: tuple[int, int], workdir: Path, *, org_id: int,
+                 theme: str | None = None) -> dict:
     """Render (or reuse) one scene's clip. Returns the clip record."""
     from . import video
 
-    kit = video.brand()
+    kit = _themed_kit(theme)
     seconds = scene_seconds(row)
     template, props = row["template"], row["props"] or {}
     page = f"{PRODUCT_SITE.rstrip('/')}{props.get('path') or '/'}" if template == "screen" else ""
+    from . import looks
+    font = looks.THEMES.get(theme or "", {}).get("font", "Inter")
     key = _hash("scene", hyperframes.TEMPLATE_VERSION, template, props, seconds, size,
-                kit.primary, kit.accent, kit.text_colour, page)
+                kit.primary, kit.accent, kit.text_colour, font, page)
     cached = cache_get(key)
     if cached:
         return {**cached, "hash": key, "cached": True}
@@ -584,7 +612,8 @@ def render_scene(row: dict, size: tuple[int, int], workdir: Path, *, org_id: int
                     assets["page.png"] = shot
             markup = hyperframes.compose(
                 template, props, seconds, size, primary=kit.primary, accent=kit.accent,
-                text=kit.text_colour, brand_name=os.getenv("VIDEO_BRAND_NAME", "VyomQuant"),
+                text=kit.text_colour, font=font,
+                brand_name=os.getenv("VIDEO_BRAND_NAME", "VyomQuant"),
                 image="page.png" if assets else "", page_label=page.replace("https://", ""))
             if hyperframes.available()[0]:
                 hyperframes.render(markup, out, assets=assets)
@@ -860,11 +889,20 @@ def _assemble(rows: list[dict], clips: list[Path], audios: list[Path], size, tmp
     ass.write_text(build_ass(words, size, highlight=kit.accent), encoding="utf-8")
     w, h = size
     inputs, chains = [], []
+    # A short dip through the theme's background colour at every cut: scenes flow into each
+    # other instead of jumping, and the film's length (and so the narration sync) is unchanged.
+    dip = float(os.getenv("VIDEO_SCENE_FADE_SECONDS", "0.22"))
+    colour = "#" + (kit.primary or "0x0A1628").lower().replace("0x", "")
     for i, clip in enumerate(clips):
         inputs += ["-i", str(clip)]
-        chains.append(f"[{i}:v]scale={w}:{h}:force_original_aspect_ratio=increase,"
-                      f"crop={w}:{h},setsar=1,fps={video.FPS},format=yuv420p,"
-                      f"trim=duration={scene_seconds(rows[i]):.3f},setpts=PTS-STARTPTS[v{i}]")
+        seconds = scene_seconds(rows[i])
+        fades = ""
+        if dip > 0 and seconds > dip * 4:
+            fades = (f",fade=t=in:st=0:d={dip:.2f}:color={colour}"
+                     f",fade=t=out:st={seconds - dip:.3f}:d={dip:.2f}:color={colour}")
+        chains.append(f"[{i}:v]scale={w}:{h}:force_original_aspect_ratio=increase:"
+                      f"flags=lanczos,crop={w}:{h},setsar=1,fps={video.FPS},format=yuv420p,"
+                      f"trim=duration={seconds:.3f},setpts=PTS-STARTPTS{fades}[v{i}]")
     graph = (";".join(chains) + ";" + "".join(f"[v{i}]" for i in range(len(clips)))
              + f"concat=n={len(clips)}:v=1:a=0[cat];[cat]subtitles="
              + video._escape_filter_path(ass) + "[out]")
@@ -885,8 +923,10 @@ def render(project) -> tuple[dict, dict]:
     if not rows or any(not (r.get("audio") or {}).get("key") for r in rows):
         raise video.StageBlocked("Some scenes have no voice yet. Re-run the voiceover stage.")
     size = _size(project)
-    kit = video.brand()
-    out: dict = {"engine": ENGINE}
+    from . import looks
+    theme = looks.theme_of(project.artefacts)
+    kit = _themed_kit(theme)
+    out: dict = {"engine": ENGINE, "theme": theme, "voice": looks.voice_of(project.artefacts)}
     started = time.monotonic()
     rendered = reused = 0
     with tempfile.TemporaryDirectory() as tmp_name:
@@ -894,7 +934,7 @@ def render(project) -> tuple[dict, dict]:
         clips, audios = [], []
         prepare_gpu_work(rows, size, tmp)
         for row in rows:
-            clip = render_scene(row, size, tmp, org_id=project.org_id)
+            clip = render_scene(row, size, tmp, org_id=project.org_id, theme=theme)
             reused += 1 if clip.get("cached") else 0
             rendered += 0 if clip.get("cached") else 1
             q("""UPDATE video_scenes SET clip = %s::jsonb, status = 'rendered', updated_at = now()
@@ -1023,7 +1063,9 @@ def _vertical_short(project, rows, tmp: Path, kit, logo, music) -> dict | None:
         return None
     try:
         size = video.VERTICAL
-        clips = [storage.fetch_to(render_scene(r, size, tmp, org_id=project.org_id)["key"],
+        theme = (project.artefacts or {}).get("theme")
+        clips = [storage.fetch_to(render_scene(r, size, tmp, org_id=project.org_id,
+                                               theme=theme)["key"],
                                   tmp / f"vc-{r['id']}.mp4") for r in chosen]
         audios = [tmp / f"a-{r['id']}.mp3" for r in chosen]
         visual, _words, seconds = _assemble(chosen, clips, audios, size, tmp, "short", kit)

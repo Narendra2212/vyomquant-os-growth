@@ -247,10 +247,29 @@ def storyboard_card(project: dict, user) -> str:
   said, the picture type or the words on screen; every save is compliance-checked and the old
   version is kept. <a href='/admin/video/engines'>Which engines make each scene</a>. {'Scenes designed by Grok.' if planned in ('', 'grok') else 'Grok was unavailable, so simple title scenes were used: edit them, or press Redesign once Grok works.'}
   {f"<form method=post action='/admin/video/{pid}/restoryboard' style='display:inline' onsubmit=\"return confirm('Design all scenes again from the script? Your scene edits are replaced.')\"><button type=submit>Redesign all scenes</button></form>" if can_edit else ""}</p>
+  {_style_form(project, can_edit)}
   <div class=sb-scenes>{cards}</div>
   <div class=sb-make>{action}</div>
 </div>
 <script>function sbTpl(sel){{var f=sel.closest('form');f.querySelectorAll('[data-tpl]').forEach(function(d){{d.hidden=d.dataset.tpl!==sel.value}});}}</script>"""
+
+
+def _style_form(project: dict, can_edit: bool) -> str:
+    from . import looks
+
+    art = project.get("artefacts") or {}
+    voice, theme = looks.voice_of(art), looks.theme_of(art)
+    if not can_edit:
+        return (f"<p class=muted>Narrator: {esc(looks.VOICES[voice]['label'])} · Look: "
+                f"{esc(looks.THEMES[theme]['label'])}</p>")
+    return f"""<form method=post action='/admin/video/{project['id']}/style' class=row
+      style="gap:10px;align-items:end;flex-wrap:wrap">
+  <label>Narrator <select name=voice>{looks.voice_options(voice)}</select></label>
+  <label>Look <select name=theme>{looks.theme_options(theme)}</select></label>
+  <button type=submit>Apply to all scenes</button>
+  <span class=muted>Changing the narrator re-voices every scene; changing the look re-renders
+  them. Both are free with the default voice; with VoxCPM2 they use GPU minutes.</span>
+</form>"""
 
 
 # ------------------------------------------------------------------ actions
@@ -371,6 +390,25 @@ def video_make(project_id: int):
     audit("video.make", str(project_id), json.dumps({"status": project["status"]}))
     return _back(project_id, msg="Making the video. Changed scenes are voiced and rendered; "
                                  "the rest are reused.", anchor="top")
+
+
+@router.post("/admin/video/{project_id}/style", dependencies=[Depends(require_editor)])
+async def video_style(project_id: int, request: Request):
+    from . import looks
+    from .db import q
+
+    _org_project(project_id)
+    form = await request.form()
+    voice, theme = str(form.get("voice") or ""), str(form.get("theme") or "")
+    if voice not in looks.VOICES or theme not in looks.THEMES:
+        return _back(project_id, error="Choose a narrator and a look from the lists.")
+    q("""UPDATE video_projects SET artefacts = artefacts || %s::jsonb, updated_at = now()
+          WHERE id = %s""", (json.dumps({"voice": voice, "theme": theme}), project_id))
+    # Scenes count as changed so "Make new version" re-makes them in the new voice and look.
+    q("UPDATE video_scenes SET status = 'draft' WHERE project_id = %s", (project_id,))
+    audit("video.style", str(project_id), f"{voice}/{theme}")
+    return _back(project_id, msg=f"Narrator {voice}, look {theme}. Press Make the video to "
+                                 f"apply them.")
 
 
 @router.post("/admin/video/{project_id}/restoryboard", dependencies=[Depends(require_editor)])
