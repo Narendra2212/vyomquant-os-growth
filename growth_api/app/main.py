@@ -19,7 +19,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
 from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse
 from pydantic import BaseModel
 
-from . import (affiliates, autopilot, engageui, knowledge, postizui, publicapi, workspaces, legal, pipeline, compliance, creative, dashboard, ingest, integrations, jobs, launch,
+from . import (affiliates, autopilot, engageui, knowledge, postizui, publicapi, reviewui, workspaces, legal, pipeline, compliance, creative, dashboard, ingest, integrations, jobs, launch,
                llm, linking, mailer, media, notify, obsdevice, portal, products, publishing,
                readiness, referrals, saaslink, socialui, studio, tasks, team, veostudio,
                videostudio)
@@ -205,6 +205,7 @@ app.include_router(publicapi.router)
 app.include_router(engageui.router)
 app.include_router(knowledge.router)
 app.include_router(postizui.router)
+app.include_router(reviewui.router)
 app.include_router(workspaces.router)
 
 JOIN_URL = f"{affiliates.PUBLIC_URL}/join"

@@ -330,11 +330,11 @@ def _file_card(project: dict, render: dict, seo: dict, user) -> str:
     filed_html = f"<p>Already sent:</p><ul>{filed_html}</ul>" if filed_html else ""
     run = _autopilot_run(project["id"])
     if run and run["status"] == "rendering":
-        return (f'<div class=card><h3>Send to Review</h3><p class=muted>This video came from '
+        return (f'<div class=card id=send-to-review><h3>Send to Review</h3><p class=muted>This video came from '
                 f'Generate with AI, which sends it to the Review inbox by itself within a few '
                 f'minutes.</p>{filed_html}</div>')
     if (user or {}).get("role") not in ("owner", "admin", "manager", "editor"):
-        return f'<div class=card><h3>Send to Review</h3>{filed_html or "<p class=muted>Not sent yet.</p>"}</div>'
+        return f'<div class=card id=send-to-review><h3>Send to Review</h3>{filed_html or "<p class=muted>Not sent yet.</p>"}</div>'
     main_id = project.get("main_asset_id") or (render.get("main") or {}).get("asset_id")
     shorts = project.get("short_asset_ids") or []
     short_id = shorts[0] if shorts else (render.get("short") or {}).get("asset_id")
@@ -345,7 +345,7 @@ def _file_card(project: dict, render: dict, seo: dict, user) -> str:
         cuts += ('<option value=short selected>Vertical short (Shorts, Reels, TikTok, '
                  'X, Telegram...)</option>')
     if not cuts:
-        return ('<div class=card><h3>Send to Review</h3><p class=muted>The render produced no '
+        return ('<div class=card id=send-to-review><h3>Send to Review</h3><p class=muted>The render produced no '
                 'video. Re-run the render stage below.</p></div>')
     dests = [d for d in social.list_destinations(project["org_id"]) if d["status"] == "active"]
     boxes = "".join(
@@ -362,7 +362,7 @@ def _file_card(project: dict, render: dict, seo: dict, user) -> str:
     text = (seo.get("short_text") or seo.get("description") or "").strip()
     if hashtags and hashtags not in text:
         text = f"{text}\n\n{hashtags}".strip()
-    return f"""<div class=card><h3>Send to Review</h3>{filed_html}
+    return f"""<div class=card id=send-to-review><h3>Send to Review</h3>{filed_html}
 <p class=muted>Creates a post with this video in the Review inbox. Nothing is published until
 it is approved there, and the text goes through the compliance check like any other post.</p>
 <form method=post action="/admin/video/{project["id"]}/file" class=stack>
@@ -628,6 +628,7 @@ async def video_new_route(request: Request):
 
 @router.get("/admin/video/{project_id}", response_class=HTMLResponse)
 def video_detail(project_id: int, user=Depends(require_viewer), msg: str = "", error: str = ""):
+    from . import reviewui
     """Everything known about one project: stage, status, artefacts, assets, events and jobs.
 
     The artefact sections render the keys the stages are documented to produce and additionally
@@ -729,11 +730,14 @@ def video_detail(project_id: int, user=Depends(require_viewer), msg: str = "", e
      {esc(project["created_by_name"] or "unknown")} on
      {project["created_at"]:%Y-%m-%d %H:%M} &middot; updated
      {project["updated_at"]:%Y-%m-%d %H:%M}</p>
-  {_stage_strip(project)}
+  {reviewui.CSS}{reviewui.steps_html(reviewui.journey(project))}
+  <details><summary class=muted>Pipeline stages</summary>{_stage_strip(project)}</details>
   {f'<div class="card bad" style="margin-top:8px">{esc(project["last_error"])}</div>'
      if project["last_error"] else ""}
   <p><a href="/admin/video">&larr; all projects</a></p>
 </div>
+
+{reviewui.preview_card(project, user)}
 
 {_script_approval_card(project, script, warnings)}
 
