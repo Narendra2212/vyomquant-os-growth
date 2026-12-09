@@ -124,6 +124,7 @@ def _auth(authorization: str) -> None:
 class _Busy:
     def __enter__(self):
         _state["busy"] += 1
+        _state["served"] = True
         _state["last"] = time.time()
 
     def __exit__(self, *exc):
@@ -131,15 +132,28 @@ class _Busy:
         _state["last"] = time.time()
 
 
+#: Before the first request the idle clock does not run: the worker may still be waiting for
+#: /health while this instance boots and installs. After that, IDLE_MINUTES applies.
+FIRST_REQUEST_GRACE = float(os.getenv("GPU_MEDIA_FIRST_REQUEST_MINUTES", "20")) * 60
+
+
 def _watchdog() -> None:
-    """Delete the machine when the work is done: idle -> sync cache -> power off."""
+    """Delete the machine when the work is done: idle -> sync cache and logs -> power off."""
     while True:
         time.sleep(20)
         idle = time.time() - _state["last"]
         age = time.time() - _state["started"]
-        if (_state["busy"] == 0 and idle > IDLE_MINUTES * 60) or age > MAX_HOURS * 3600:
+        waiting_for_first = not _state.get("served") and age < FIRST_REQUEST_GRACE
+        if (_state["busy"] == 0 and idle > IDLE_MINUTES * 60 and not waiting_for_first) \
+                or age > MAX_HOURS * 3600:
             try:
                 _sync_up(DATA / "hf", "hf")
+                if CACHE_URI:
+                    stamp = time.strftime("%Y%m%d-%H%M%S")
+                    for log in ("/var/log/gpu-media-boot.log", "/var/log/gpu-media.log"):
+                        subprocess.run(["aws", "s3", "cp", log,
+                                        f"{CACHE_URI}/logs/{stamp}-{Path(log).name}",
+                                        "--only-show-errors"], timeout=120)
             finally:
                 subprocess.run(["shutdown", "-h", "now"])
             return
