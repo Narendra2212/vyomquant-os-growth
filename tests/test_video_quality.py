@@ -300,3 +300,35 @@ def test_the_silent_end_card_is_not_a_quality_warning(tmp_path):
     report = storyboard.quality_check(film, expected_seconds=total, size=(320, 568))
     silence = next(c for c in report["checks"] if c["name"] == "no long silences")
     assert silence["ok"], silence
+
+
+def test_a_pasted_youtube_package_becomes_a_topic_and_a_brief():
+    """Project 15 in production: the topic box held a whole JSON package, the script was
+    written from the raw JSON and the compliance gate blocked it."""
+    from growth_api.app import video
+
+    pasted = ('{\r\n  "title": "Why Most Drag-and-Drop Backtests Fail",\r\n'
+              '  "thumbnail_text": "The Hidden Killer",\r\n'
+              '  "chapters": [{"time": "0:00", "title": "The Promise vs Reality"}]\r\n}')
+    topic, direction = video.clean_topic(pasted, "Keep it calm.")
+    assert topic == "Why Most Drag-and-Drop Backtests Fail"
+    assert direction.startswith("Keep it calm.") and "The Hidden Killer" in direction
+    assert "The Promise vs Reality" in direction and "{" not in direction
+    assert video.clean_topic("Plain topic", "d") == ("Plain topic", "d")
+    assert video.clean_topic("{not json", "") == ("{not json", "")
+
+
+def test_the_storyboard_asks_for_at_least_one_ai_shot_when_ai_is_on(monkeypatch):
+    from growth_api.app import llm
+
+    monkeypatch.setattr(storyboard, "ai_footage_ready", lambda: True)
+    seen = {}
+
+    def fake(prompt, **kw):
+        seen["p"] = prompt
+        return {"scenes": []}
+
+    monkeypatch.setattr(llm, "complete_json", fake)
+    storyboard.plan_with_model(["a.", "b.", "c.", "d.", "e."], title="t", aspect="vertical",
+                               knowledge="")
+    assert '"ai_video" for at least 1' in seen["p"]

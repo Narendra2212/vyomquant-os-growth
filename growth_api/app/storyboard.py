@@ -156,7 +156,7 @@ Rules:
 - Use "screen" only for a scene that talks about the product itself; its `path` is a page path
   on {PRODUCT_SITE} such as "/" or "/pricing".
 - Use "stock" sparingly, for atmosphere only.
-{f'- Use "ai_video" for at most {MAX_AI_SCENES} scenes, where a moving picture helps most.' if ai else ''}
+{f'- Use "ai_video" for at least 1 and at most {MAX_AI_SCENES} scenes, where a moving picture helps most (an opening atmosphere shot, a pause between ideas). Never for a scene that carries numbers or steps.' if ai and len(texts) >= 4 else ''}
 - Headlines are 3-8 words. Bullets/steps are 2-6 words each.
 - Show, don't list: when a scene explains a process, a count or something changing over time,
   prefer a visual that builds while it is said -- "tiles" for a count (days, trades, rules),

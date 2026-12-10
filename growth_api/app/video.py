@@ -318,6 +318,7 @@ def create_project(*, org_id: int, topic: str, pillar: str, created_by: int,
     is wrong costs one model call rather than a render. A pasted script is the operator's own
     words, so it never waits.
     """
+    topic, direction = clean_topic(topic, direction)
     script = (script or "").strip()[:MAX_PASTED_CHARS]
     if script and len(script.split()) < MIN_PASTED_WORDS:
         raise ValueError(f"The pasted script has {len(script.split())} words; a video needs at "
@@ -353,6 +354,40 @@ def create_project(*, org_id: int, topic: str, pillar: str, created_by: int,
 
 #: A direction can carry a whole draft script or outline that the video is to be based on.
 MAX_DIRECTION_CHARS = 8000
+
+
+def clean_topic(topic: str, direction: str = "") -> tuple[str, str]:
+    """A topic box sometimes receives a whole pasted object (a YouTube package: title,
+    thumbnail text, chapters, description). Seen in production: the script was written from the
+    raw JSON and tripped the compliance gate. Its title becomes the topic and the rest is kept as
+    direction, so nothing pasted is lost."""
+    raw = (topic or "").strip()
+    body = re.sub(r"^```(?:json)?|```$", "", raw, flags=re.MULTILINE).strip()
+    if not body.startswith("{"):
+        return raw, direction
+    try:
+        data = json.loads(body)
+    except ValueError:
+        return raw, direction
+    if not isinstance(data, dict):
+        return raw, direction
+    title = next((str(data[k]).strip() for k in ("title", "topic", "headline", "thumbnail_text")
+                  if isinstance(data.get(k), str) and data[k].strip()), "")
+    if not title:
+        return raw, direction
+    rest = {k: v for k, v in data.items() if k not in ("title", "topic", "headline")}
+    lines = []
+    for key, value in rest.items():
+        if isinstance(value, list):
+            items = [v.get("title") or v.get("text") or json.dumps(v, ensure_ascii=False)
+                     if isinstance(v, dict) else str(v) for v in value]
+            lines.append(f"{key.replace('_', ' ')}: " + "; ".join(i for i in items if i))
+        elif value not in (None, ""):
+            lines.append(f"{key.replace('_', ' ')}: {value}")
+    extra = "Pasted brief (use as guidance, not as text to read out):\n" + "\n".join(lines) \
+        if lines else ""
+    merged = "\n\n".join(x for x in ((direction or "").strip(), extra) if x)
+    return title[:300], merged[:MAX_DIRECTION_CHARS]
 
 
 def waits_for_script_approval(artefacts: dict) -> bool:
