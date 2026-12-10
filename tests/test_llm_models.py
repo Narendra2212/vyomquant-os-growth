@@ -41,7 +41,7 @@ def test_each_format_gets_its_model_and_budget(calls):
     llm.complete("x", fast=True)
     llm.complete("x")
     assert [(c["model"], (c.get("reasoning") or {}).get("effort")) for c in calls] == [
-        ("grok-4.7", "low"), ("grok-4.7", "medium"), ("grok-4.7", "high"),
+        ("grok-4.7", "low"), ("grok-4.7", "low"), ("grok-4.7", "medium"),
         (llm.MODEL_FAST, None), (llm.MODEL_SMART, None)]
 
 
@@ -78,4 +78,4 @@ def test_an_outage_is_not_retried_on_another_model(monkeypatch):
 def test_video_script_channels_use_the_video_model(calls):
     llm.draft_content("fees", "youtube_short")
     llm.draft_content("fees", "linkedin")
-    assert [(c.get("reasoning") or {}).get("effort") for c in calls] == ["high", "low"]
+    assert [(c.get("reasoning") or {}).get("effort") for c in calls] == ["medium", "low"]

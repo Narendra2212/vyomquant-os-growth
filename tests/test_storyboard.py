@@ -824,7 +824,7 @@ def test_new_projects_store_voice_and_look_and_the_style_route_changes_them(owne
     assert (p["artefacts"]["voice"], p["artefacts"]["theme"]) == ("dev", "aurora")
     junk = video.create_project(org_id=1, topic="Fees", pillar="educational",
                                 created_by=owner["id"], voice="nope", theme="nope")
-    assert (junk["artefacts"]["voice"], junk["artefacts"]["theme"]) == ("arjun", "midnight")
+    assert (junk["artefacts"]["voice"], junk["artefacts"]["theme"]) == ("arjun", "signal")
     c = client_for(owner)
     r = c.post(f"/admin/video/{p['id']}/style", data={"voice": "maya", "theme": "clean"},
                follow_redirects=False)
