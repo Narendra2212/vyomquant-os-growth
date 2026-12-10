@@ -219,7 +219,9 @@ def test_carousel_renders_branded_slides_as_assets():
                             {"heading": "Fees", "text": "A long explanation " * 20},
                             {"heading": "Takeaway", "text": "Model costs."}],
                            org_id=1, slug="t")
-    assert [r["filename"] for r in rows] == ["t-slide-1.png", "t-slide-2.png", "t-slide-3.png"]
+    # The copy had no closing slide, so the QR call-to-action slide is added as the fourth.
+    assert [r["filename"] for r in rows] == ["t-slide-1.png", "t-slide-2.png", "t-slide-3.png",
+                                             "t-slide-4.png"]
     assert all(r["kind"] == "image" and r["width"] == 1080 for r in rows)
     from PIL import Image
     path = storage.MEDIA_ROOT / rows[0]["storage_key"]
@@ -268,10 +270,10 @@ def test_carousel_plan_renders_and_files_one_item_with_ordered_slides(owner, mon
         "slides": [{"heading": f"H{i}", "text": "t"} for i in range(5)],
         "caption": "Carousel caption #algo"})
     result = autopilot.autopilot_carousel_job({"payload": {"run_id": out["run_id"]}})
-    assert result["slides"] == 5
+    assert result["slides"] == 6              # five slides + the closing QR slide
     item_assets = social.assets_of(result["item_id"])
     assert [a["filename"].rsplit("-", 1)[-1] for a in item_assets] == \
-        [f"{i}.png" for i in range(1, 6)]
+        [f"{i}.png" for i in range(1, 7)]
     targets = {t["platform"]: t for t in publishing.targets_of(result["item_id"])}
     assert set(targets) == {"instagram", "telegram", "linkedin"}  # LinkedIn via Postiz
     assert targets["instagram"]["body"].startswith("Carousel caption")

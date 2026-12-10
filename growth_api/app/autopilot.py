@@ -412,14 +412,16 @@ def carousel_copy(topic: str, angle: str) -> dict:
         f"{topic}\nAngle: {llm.ANGLES.get(angle, '')}\n"
         "Each slide has a `kind` and that kind's fields:\n"
         f"{carouselhtml.prompt_spec()}\n"
-        "Rules: slide 1 is `cover` (a scroll-stopping hook). The last slide is `cta` (a soft "
-        "invitation to try VyomQuant's free backtester). In between, vary the kinds -- teach "
+        "Rules: slide 1 is `cover` (a scroll-stopping hook). The last slide is `cta`: a "
+        "clear, direct ask to go to vyomquant.in now and do one concrete thing there (the "
+        "slide adds a QR code and a 'Go to vyomquant.in' button itself). In between, vary "
+        "the kinds -- teach "
         "with `point` and `list`, make one idea memorable with `quote`, and use `stat`, "
         "`chart` or `compare` only for real, factual numbers or trade-offs. Keep every field "
         "within its word limit. No profit, return or win-rate claims, no guarantees, no "
         "testimonials.\n"
-        "JSON keys: slides (list of slide objects), caption (under 1500 characters, ends "
-        "with 5 relevant hashtags).", max_tokens=3500,
+        "JSON keys: slides (list of slide objects), caption (under 1500 characters; its "
+        "last sentence sends readers to vyomquant.in; then 5 relevant hashtags).", max_tokens=3500,
         knowledge=f"{topic} {angle}", channel="instagram", task="carousel")
     slides = [s for s in (out.get("slides") or []) if isinstance(s, dict)]
     if len(slides) < 2:

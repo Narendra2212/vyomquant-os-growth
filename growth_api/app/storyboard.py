@@ -1009,27 +1009,21 @@ def end_card_on() -> bool:
 
 def qr_url(project_id: int) -> str:
     """The platform address the QR opens, tagged so a visit is credited to this video."""
-    base = os.getenv("VIDEO_QR_URL", "").strip() or PRODUCT_SITE.rstrip("/") + "/"
-    sep = "&" if "?" in base else "?"
-    return f"{base}{sep}utm_source=video&utm_medium=qr&utm_campaign=v{project_id}"
+    from . import qr
+
+    return qr.tracked_url("video", f"v{project_id}")
 
 
 def site_label() -> str:
-    """What the card prints under the code: the bare domain people can type."""
-    site = os.getenv("VIDEO_QR_LABEL", "").strip() or PRODUCT_SITE
-    return re.sub(r"^https?://(www\.)?", "", site).rstrip("/")
+    from . import qr
+
+    return qr.site_label()
 
 
 def qr_svg(url: str, box_px: int) -> tuple[str, int]:
-    """(inline SVG, padding px) for a QR code drawn `box_px` wide on a white tile. Vector, so
-    it stays sharp at any resolution; the padding is the four-module quiet zone the QR spec asks
-    for, which is what scanners need to find the code on a busy background."""
-    import segno
+    from . import qr
 
-    code = segno.make(url, error="m")
-    modules = code.symbol_size(border=0)[0]
-    svg = code.svg_inline(scale=10, border=0, omitsize=True, dark="#0b111b")
-    return svg, int(box_px * 4 / (modules + 8))
+    return qr.svg(url, box_px)
 
 
 def end_card_props(project_id: int, portrait: bool, *, headline: str = "") -> dict:
@@ -1072,22 +1066,17 @@ def end_card_clip(project, size: tuple[int, int], workdir: Path, kit, theme: str
 
 def _end_card_still(props: dict, size, out: Path, kit, url: str) -> None:
     """Without HyperFrames: the same card drawn with Pillow and held. Still scannable."""
-    import io
-
-    import segno
     from PIL import Image, ImageDraw, ImageFont
 
+    from . import qr as qrcode
     from . import video
 
     w, h = size
     colour = "#" + (kit.primary or "0x0B111B").lower().replace("0x", "")
     img = Image.new("RGB", (w, h), colour)
     side = int(min(w, h) * 0.48)
-    buf = io.BytesIO()
-    segno.make(url, error="m").save(buf, kind="png", scale=20, border=4)
-    qr = Image.open(io.BytesIO(buf.getvalue())).convert("RGB").resize((side, side),
-                                                                     Image.NEAREST)
-    img.paste(qr, ((w - side) // 2, int(h * 0.30) if h > w else (h - side) // 2))
+    code = qrcode.image(url, side)
+    img.paste(code, ((w - side) // 2, int(h * 0.30) if h > w else (h - side) // 2))
     draw = ImageDraw.Draw(img)
     font_path = kit.font or ""
     try:
