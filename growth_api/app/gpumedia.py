@@ -129,20 +129,45 @@ def healthy(timeout: float = 5) -> bool:
         return False
 
 
-def _ec2():
+def sites() -> list[dict]:
+    """Where a GPU may be launched, in order: the home region, then the fallback region when
+    one is configured. Seen in production: ap-south-1 had no GPU of any size in any zone for
+    hours, while us-east-1 had plenty. Each site has its own subnets, security group and
+    model-cache bucket (a copy, so a boot never pulls ~80 GB across the world); the fallback
+    VPC is peered with the home one, so the worker still reaches the server privately."""
+    home = {"region": region(), "subnets": _subnets(),
+            "security_group": _env("GPU_MEDIA_SECURITY_GROUP"),
+            "bucket": _env("GPU_MEDIA_BUCKET", default=os.getenv("MEDIA_S3_BUCKET", ""))}
+    out = [home]
+    fallback = _env("GPU_MEDIA_FALLBACK_REGION")
+    if fallback and fallback != home["region"]:
+        out.append({"region": fallback,
+                    "subnets": [x.strip() for x in _env("GPU_MEDIA_FALLBACK_SUBNET_IDS")
+                                .split(",") if x.strip()],
+                    "security_group": _env("GPU_MEDIA_FALLBACK_SECURITY_GROUP"),
+                    "bucket": _env("GPU_MEDIA_FALLBACK_BUCKET")})
+    return [site for site in out if site["bucket"] and site["security_group"]] or [home]
+
+
+def _instance_region() -> str:
+    """The region of the instance in the shared state (older states predate regions)."""
+    return str(_state().get("region") or region())
+
+
+def _ec2(where: str | None = None):
     import boto3
 
-    return boto3.client("ec2", region_name=region())
+    return boto3.client("ec2", region_name=where or _instance_region())
 
 
-def _s3():
+def _s3(where: str | None = None):
     import boto3
 
-    return boto3.client("s3", region_name=region())
+    return boto3.client("s3", region_name=where or region())
 
 
-def cache_uri() -> str:
-    bucket = _env("GPU_MEDIA_BUCKET", default=os.getenv("MEDIA_S3_BUCKET", ""))
+def cache_uri(bucket: str | None = None) -> str:
+    bucket = bucket or _env("GPU_MEDIA_BUCKET", default=os.getenv("MEDIA_S3_BUCKET", ""))
     return f"s3://{bucket}/gpu-media" if bucket else ""
 
 
@@ -154,11 +179,11 @@ def _instance_state(instance_id: str) -> str:
         return "gone"
 
 
-def _ami() -> str:
+def _ami(where: str | None = None) -> str:
     configured = _env("GPU_MEDIA_AMI")
-    if configured:
-        return configured
-    images = _ec2().describe_images(Owners=["amazon"], Filters=[
+    if configured and (where or region()) == region():
+        return configured  # an AMI id is per region: a configured one is the home region's
+    images = _ec2(where or region()).describe_images(Owners=["amazon"], Filters=[
         {"Name": "name",
          "Values": ["Deep Learning OSS Nvidia Driver AMI GPU PyTorch 2.* (Ubuntu 22.04)*"]},
         {"Name": "architecture", "Values": ["x86_64"]}, {"Name": "state", "Values": ["available"]},
@@ -168,10 +193,12 @@ def _ami() -> str:
     return sorted(images, key=lambda i: i["CreationDate"])[-1]["ImageId"]
 
 
-def boot_script(token: str, *, music: bool) -> str:
+def boot_script(token: str, *, music: bool, cache: str | None = None,
+                where: str | None = None) -> str:
     """What the instance runs at boot. Public on purpose: nothing secret but the token, which
     the instance metadata service only serves to the instance itself (IMDSv2)."""
-    cache = cache_uri()
+    cache = cache or cache_uri()
+    where = where or region()
     idle = _env("GPU_MEDIA_IDLE_MINUTES", "VOXCPM_IDLE_MINUTES", "3")
     hours = _env("GPU_MEDIA_MAX_HOURS", default="3")
     ace = """
@@ -188,6 +215,7 @@ set -x
 # Hard stop whatever happens: the instance terminates on power-off.
 shutdown -h +{int(float(hours) * 60)}
 C={cache}
+export AWS_DEFAULT_REGION={where}
 mkdir -p /data/hf /srv/gpu /srv/pipcache
 aws s3 cp $C/server.py /srv/gpu/server.py
 aws s3 cp $C/narrator.wav /data/narrator.wav || true
@@ -220,60 +248,74 @@ def _subnets() -> list[str]:
 
 
 def launch(need: str = "voice") -> dict:
-    """Start one GPU instance for `need`. Spot first, then on-demand, across subnets."""
+    """Start one GPU instance for `need`: in each site in turn (home region, then fallback),
+    spot first, then on-demand, across that site's subnets."""
     if not cache_uri():
         raise RuntimeError("Set MEDIA_S3_BUCKET (or GPU_MEDIA_BUCKET) for the model cache.")
-    bucket, prefix = cache_uri()[5:].split("/", 1)
-    _s3().upload_file(str(SERVER_FILE), bucket, f"{prefix}/server.py")
     token = secrets.token_urlsafe(32)
-    ec2 = _ec2()
-    image = _ami()
-    root = ec2.describe_images(ImageIds=[image])["Images"][0]["BlockDeviceMappings"][0]
-    size = int(root.get("Ebs", {}).get("VolumeSize", 100)) + 80
     music = _env("VIDEO_AI_MUSIC").lower() in ("1", "true", "yes", "on")
-    base = dict(
-        ImageId=image, MinCount=1, MaxCount=1,
-        SecurityGroupIds=[_env("GPU_MEDIA_SECURITY_GROUP")],
-        IamInstanceProfile={"Name": _env("GPU_MEDIA_INSTANCE_PROFILE", default=TAG)},
-        InstanceInitiatedShutdownBehavior="terminate",
-        MetadataOptions={"HttpTokens": "required"},
-        BlockDeviceMappings=[{"DeviceName": root["DeviceName"],
-                              "Ebs": {"VolumeSize": size, "VolumeType": "gp3",
-                                      # Faster first reads of the AMI's PyTorch and the
-                                      # restored models; billed per second, so pennies.
-                                      "Iops": 6000, "Throughput": 500,
-                                      "DeleteOnTermination": True}}],
-        UserData=boot_script(token, music=music),
-        TagSpecifications=[{"ResourceType": "instance",
-                            "Tags": [{"Key": "Project", "Value": TAG},
-                                     {"Key": "Name", "Value": f"{TAG}-{need}"}]}])
-    errors = []
     markets = ("spot", "on-demand") if _env("GPU_MEDIA_SPOT", default="true").lower() != "false" \
         else ("on-demand",)
-    for market in markets:
-        for itype in _types(need):
-            for subnet in _subnets() or [None]:
-                params = {**base, "InstanceType": itype}
-                if subnet:
-                    params["SubnetId"] = subnet
-                if market == "spot":
-                    params["InstanceMarketOptions"] = {
-                        "MarketType": "spot",
-                        "SpotOptions": {"SpotInstanceType": "one-time",
-                                        "InstanceInterruptionBehavior": "terminate"}}
-                try:
-                    inst = ec2.run_instances(**params)["Instances"][0]
-                except Exception as exc:  # noqa: BLE001 - try the next option
-                    errors.append(f"{market} {itype}: {str(exc)[:120]}")
-                    continue
-                info = {"instance_id": inst["InstanceId"], "type": itype, "market": market,
-                        "ip": inst.get("PrivateIpAddress"), "token": token, "need": need,
-                        "launched_at": time.time()}
-                touch(**info, capacity_failed_at=0)
-                log.info("gpu-media: launched %s %s (%s)", market, itype, inst["InstanceId"])
-                return info
+    errors: list[str] = []
+    for site in sites():
+        where, cache = site["region"], cache_uri(site["bucket"])
+        try:
+            bucket, prefix = cache[5:].split("/", 1)
+            _s3(where).upload_file(str(SERVER_FILE), bucket, f"{prefix}/server.py")
+            ec2 = _ec2(where)
+            image = _ami(where)
+            root = ec2.describe_images(ImageIds=[image])["Images"][0]["BlockDeviceMappings"][0]
+        except Exception as exc:  # noqa: BLE001 - a broken site must not hide the next one
+            errors.append(f"{where}: {str(exc)[:160]}")
+            continue
+        size = int(root.get("Ebs", {}).get("VolumeSize", 100)) + 80
+        base = dict(
+            ImageId=image, MinCount=1, MaxCount=1,
+            SecurityGroupIds=[site["security_group"]],
+            IamInstanceProfile={"Name": _env("GPU_MEDIA_INSTANCE_PROFILE", default=TAG)},
+            InstanceInitiatedShutdownBehavior="terminate",
+            MetadataOptions={"HttpTokens": "required"},
+            BlockDeviceMappings=[{"DeviceName": root["DeviceName"],
+                                  "Ebs": {"VolumeSize": size, "VolumeType": "gp3",
+                                          # Faster first reads of the AMI's PyTorch and the
+                                          # restored models; billed per second, so pennies.
+                                          "Iops": 6000, "Throughput": 500,
+                                          "DeleteOnTermination": True}}],
+            UserData=boot_script(token, music=music, cache=cache, where=where),
+            TagSpecifications=[{"ResourceType": "instance",
+                                "Tags": [{"Key": "Project", "Value": TAG},
+                                         {"Key": "Name", "Value": f"{TAG}-{need}"}]}])
+        unsupported: set[tuple[str, str]] = set()
+        for market in markets:
+            for itype in _types(need):
+                for subnet in site["subnets"] or [None]:
+                    if (itype, subnet) in unsupported:
+                        continue  # this zone does not offer the type: no point asking twice
+                    params = {**base, "InstanceType": itype}
+                    if subnet:
+                        params["SubnetId"] = subnet
+                    if market == "spot":
+                        params["InstanceMarketOptions"] = {
+                            "MarketType": "spot",
+                            "SpotOptions": {"SpotInstanceType": "one-time",
+                                            "InstanceInterruptionBehavior": "terminate"}}
+                    try:
+                        inst = ec2.run_instances(**params)["Instances"][0]
+                    except Exception as exc:  # noqa: BLE001 - try the next option
+                        text = str(exc)
+                        if "Unsupported" in text:
+                            unsupported.add((itype, subnet))
+                        errors.append(f"{where} {market} {itype}: {text[:120]}")
+                        continue
+                    info = {"instance_id": inst["InstanceId"], "type": itype, "market": market,
+                            "ip": inst.get("PrivateIpAddress"), "token": token, "need": need,
+                            "region": where, "launched_at": time.time()}
+                    touch(**info, capacity_failed_at=0)
+                    log.info("gpu-media: launched %s %s in %s (%s)", market, itype, where,
+                             inst["InstanceId"])
+                    return info
     if any("InsufficientInstanceCapacity" in e or "MaxSpotInstanceCountExceeded" in e
-           for e in errors):
+           or "VcpuLimitExceeded" in e for e in errors):
         touch(capacity_failed_at=time.time())
     raise RuntimeError("Could not launch a GPU instance: " + "; ".join(errors[-6:]))
 

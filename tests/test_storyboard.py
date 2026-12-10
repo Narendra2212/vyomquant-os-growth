@@ -635,12 +635,12 @@ def _launch_env(monkeypatch):
     monkeypatch.setenv("GPU_MEDIA_SECURITY_GROUP", "sg-gpu")
     monkeypatch.setenv("GPU_MEDIA_SUBNET_IDS", "subnet-a")
     for name in ("GPU_MEDIA_URL", "VOXCPM_URL", "GPU_MEDIA_INSTANCE_TYPES", "GPU_MEDIA_API_KEY",
-                 "VOXCPM_API_KEY"):
+                 "VOXCPM_API_KEY", "GPU_MEDIA_FALLBACK_REGION", "GPU_MEDIA_REGION"):
         monkeypatch.delenv(name, raising=False)
     q("DELETE FROM service_state WHERE name = 'gpu_media'")
     ec2, s3 = _FakeEC2(), _FakeS3()
-    monkeypatch.setattr(gpumedia, "_ec2", lambda: ec2)
-    monkeypatch.setattr(gpumedia, "_s3", lambda: s3)
+    monkeypatch.setattr(gpumedia, "_ec2", lambda where=None: ec2)
+    monkeypatch.setattr(gpumedia, "_s3", lambda where=None: s3)
     return ec2, s3
 
 
@@ -908,3 +908,60 @@ def test_setup_inputs_opt_out_of_browser_autofill():
     secret = pipeline._field_input(settings.CATALOGUE["GPU_MEDIA_API_KEY"],
                                    {"value": "", "is_set": False, "source": "not set"}, "")
     assert "autocomplete=new-password" in secret
+
+
+def test_launch_falls_back_to_the_second_region_when_home_has_no_gpu(migrated,  # noqa: F811
+                                                                      monkeypatch):
+    """Production, Dec 2026: ap-south-1 had no GPU of any size in any zone for hours."""
+    _launch_env(monkeypatch)
+    monkeypatch.setenv("GPU_MEDIA_REGION", "ap-south-1")
+    monkeypatch.setenv("GPU_MEDIA_FALLBACK_REGION", "us-east-1")
+    monkeypatch.setenv("GPU_MEDIA_FALLBACK_SUBNET_IDS", "subnet-use1a,subnet-use1b")
+    monkeypatch.setenv("GPU_MEDIA_FALLBACK_SECURITY_GROUP", "sg-use1")
+    monkeypatch.setenv("GPU_MEDIA_FALLBACK_BUCKET", "cache-use1")
+
+    class Full(_FakeEC2):
+        def run_instances(self, **kw):
+            self.calls.append(kw)
+            raise RuntimeError("InsufficientInstanceCapacity: We currently do not have "
+                               "sufficient capacity")
+
+    class Open(_FakeEC2):
+        def run_instances(self, **kw):
+            self.calls.append(kw)
+            if "InstanceMarketOptions" in kw:
+                raise RuntimeError("MaxSpotInstanceCountExceeded")
+            return {"Instances": [{"InstanceId": "i-use1", "PrivateIpAddress": "10.77.3.4"}]}
+
+    clients = {"ap-south-1": Full(), "us-east-1": Open()}
+    uploads = []
+    monkeypatch.setattr(gpumedia, "_ec2",
+                        lambda where=None: clients[where or gpumedia._instance_region()])
+    monkeypatch.setattr(gpumedia, "_s3", lambda where=None: type("S", (), {
+        "upload_file": lambda self, p, b, k: uploads.append((where, b, k))})())
+    info = gpumedia.launch("video")
+    assert info["region"] == "us-east-1" and info["instance_id"] == "i-use1"
+    assert clients["ap-south-1"].calls                      # home was tried first
+    final = clients["us-east-1"].calls[-1]
+    assert final["SecurityGroupIds"] == ["sg-use1"]
+    assert final["SubnetId"].startswith("subnet-use1")
+    assert "s3://cache-use1/gpu-media" in final["UserData"]
+    assert "AWS_DEFAULT_REGION=us-east-1" in final["UserData"]
+    assert ("us-east-1", "cache-use1", "gpu-media/server.py") in uploads
+    assert gpumedia.url() == "http://10.77.3.4:8808"
+    assert gpumedia._instance_region() == "us-east-1"       # later checks ask the right region
+
+
+def test_an_unsupported_zone_is_not_asked_again(migrated, monkeypatch):  # noqa: F811
+    ec2, _s3 = _launch_env(monkeypatch)
+    monkeypatch.setenv("GPU_MEDIA_SUBNET_IDS", "subnet-c")
+
+    def unsupported(**kw):
+        ec2.calls.append(kw)
+        raise RuntimeError("Unsupported: not supported in your requested Availability Zone")
+
+    ec2.run_instances = unsupported
+    with pytest.raises(RuntimeError):
+        gpumedia.launch("voice")
+    asked = [(c["InstanceType"], "InstanceMarketOptions" in c) for c in ec2.calls]
+    assert len(asked) == len(set(t for t, _ in asked))     # each type once, not per market

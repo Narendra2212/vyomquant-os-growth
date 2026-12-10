@@ -63,3 +63,27 @@ video:
 Launch a GPU only when needed: on. Security group: `sg-08483bf81780fcfbc`. Subnets: the three
 subnets of the worker's VPC. Then set Voice to `voxcpm`, and turn on AI footage, and music if
 you want it.
+
+## Fallback region (us-east-1)
+
+ap-south-1 can run out of GPUs entirely (December 2026: every g4dn/g5/g6/g6e size refused in
+every zone, spot and on-demand, for hours). The launcher then tries a second region:
+
+| | ap-south-1 (home) | us-east-1 (fallback) |
+|---|---|---|
+| VPC | `vpc-083ef926dc9c1f16c` 172.31.0.0/16 (worker) | `vpc-00806896178720543` 10.77.0.0/16 |
+| Peering | `pcx-00675dd75095a6a58`, routes both ways | |
+| Subnets | `GPU_MEDIA_SUBNET_IDS` | `subnet-076e18062cf6a417c,subnet-07859728c12cf79ad,subnet-0cf303cd65a472475,subnet-0fdc7181c3add904d` (1a–1d, public, S3 gateway endpoint) |
+| Security group | `sg-08483bf81780fcfbc` | `sg-0b9d69ed530e9d48c`: tcp 8808 from 172.31.0.0/16 only |
+| Model cache | `s3://vyomquant-growth-media-947018/gpu-media` | `s3://vyomquant-gpu-media-use1-947018/gpu-media` (a copy, ~80 GB) |
+
+Settings (Setup → Self-hosted GPU): `GPU_MEDIA_FALLBACK_REGION=us-east-1`,
+`GPU_MEDIA_FALLBACK_SUBNET_IDS`, `GPU_MEDIA_FALLBACK_SECURITY_GROUP`,
+`GPU_MEDIA_FALLBACK_BUCKET=vyomquant-gpu-media-use1-947018`.
+
+IAM: `vyomquant-growth-ec2/gpu-media-launch` allows RunInstances in both regions (same tag and
+type conditions) and both cache buckets; `vyomquant-gpu-media/model-cache` reads/writes both.
+Quotas in us-east-1: on-demand G 32 vCPU; spot G requested (8 vCPU).
+
+New models land in the home cache first. To refresh the copy:
+`aws s3 sync s3://vyomquant-growth-media-947018/gpu-media/hf s3://vyomquant-gpu-media-use1-947018/gpu-media/hf --source-region ap-south-1 --region us-east-1`
