@@ -332,3 +332,15 @@ def test_the_storyboard_asks_for_at_least_one_ai_shot_when_ai_is_on(monkeypatch)
     storyboard.plan_with_model(["a.", "b.", "c.", "d.", "e."], title="t", aspect="vertical",
                                knowledge="")
     assert '"ai_video" for at least 1' in seen["p"]
+
+
+def test_a_cut_off_json_topic_is_still_understood():
+    """Project 15's stored topic was the JSON cut at 500 characters: not valid JSON."""
+    from growth_api.app import video
+
+    cut = ('{\r\n  "title": "Why Most Drag-and-Drop Backtests Fail",\r\n'
+           '  "thumbnail_text": "The Hidden Killer",\r\n  "chapters": [\r\n'
+           '    {"time": "0:00", "title": "The Promise vs Reality"},\r\n    {"time": "0')
+    topic, direction = video.clean_topic(cut)
+    assert topic == "Why Most Drag-and-Drop Backtests Fail"
+    assert "The Hidden Killer" in direction and "The Promise vs Reality" in direction
