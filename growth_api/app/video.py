@@ -185,6 +185,16 @@ PILLARS: dict[str, str] = {
 }
 
 
+class StageDeferred(RuntimeError):
+    """A stage should run again later, not fail or block: the self-hosted GPU could not be
+    started because AWS had no capacity. `_run_stage` re-queues the same stage after `seconds`
+    and leaves the project queued, with the reason shown on its page."""
+
+    def __init__(self, reason: str, seconds: int = 900):
+        super().__init__(reason)
+        self.seconds = seconds
+
+
 class StageBlocked(RuntimeError):
     """A stage cannot proceed for a reason a retry will not fix: a compliance finding, a missing
     binary, an absent credential. Raised rather than returned so a handler cannot forget to
@@ -569,6 +579,16 @@ def _run_stage(stage: str, job: dict, fn) -> dict:
             usage = {**(usage or {}), "input_tokens": metered["input_tokens"],
                      "output_tokens": metered["output_tokens"],
                      "cost_usd": round(metered["cost_usd"], 6)}
+    except StageDeferred as exc:
+        _event(project.id, project.org_id, stage, "skipped", f"Waiting: {exc}",
+               round(time.monotonic() - started, 2))
+        q("""UPDATE video_projects SET status = 'queued', last_error = %s, updated_at = now()
+              WHERE id = %s""", (f"Waiting: {exc}"[:2000], project.id))
+        # A fresh key: the stage's own key belongs to the job that is running now.
+        jobs.enqueue(f"video_{stage}", {"project_id": project.id}, org_id=project.org_id,
+                     run_after_seconds=exc.seconds, max_attempts=3,
+                     idempotency_key=f"video:{project.id}:{stage}:wait:{int(time.time())}")
+        return {"deferred": str(exc), "retry_in_s": exc.seconds}
     except StageBlocked as exc:
         _block(project, str(exc))
         _event(project.id, project.org_id, stage, "skipped", str(exc),

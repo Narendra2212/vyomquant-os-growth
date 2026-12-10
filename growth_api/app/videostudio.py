@@ -215,6 +215,20 @@ def _rendered(project: dict) -> str:
     return "yes" if not shorts else f"yes +{shorts} short"
 
 
+def _quality_warnings(project) -> str:
+    """Why a finished video is below its usual quality (no GPU: fallback voice, no AI shots,
+    no music), so it is not approved without anyone noticing."""
+    art = project.get("artefacts") or {}
+    notes = {str((art.get(k) or {}).get("warning") or "") for k in ("voiceover", "render")}
+    notes.discard("")
+    if not notes:
+        return ""
+    return ('<div class="card warnbox" style="margin-top:8px"><b>Made without the GPU.</b> '
+            + " ".join(esc(n) for n in sorted(notes))
+            + " Re-run the voiceover stage to remake it with the GPU voice, AI shots and "
+              "music.</div>")
+
+
 def _stage_strip(project: dict) -> str:
     """The pipeline as a row of stages, with the pending one marked.
 
@@ -741,6 +755,7 @@ def video_detail(project_id: int, user=Depends(require_viewer), msg: str = "", e
   <details><summary class=muted>Pipeline stages</summary>{_stage_strip(project)}</details>
   {f'<div class="card bad" style="margin-top:8px">{esc(project["last_error"])}</div>'
      if project["last_error"] else ""}
+  {_quality_warnings(project)}
   <p><a href="/admin/video">&larr; all projects</a></p>
 </div>
 

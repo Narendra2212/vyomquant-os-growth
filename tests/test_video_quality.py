@@ -344,3 +344,76 @@ def test_a_cut_off_json_topic_is_still_understood():
     topic, direction = video.clean_topic(cut)
     assert topic == "Why Most Drag-and-Drop Backtests Fail"
     assert "The Hidden Killer" in direction and "The Promise vs Reality" in direction
+
+
+def _gpu_down(monkeypatch, *, capacity: bool):
+    from growth_api.app import gpumedia
+
+    monkeypatch.setattr(gpumedia, "auto_launch", lambda: True)
+    monkeypatch.setattr(gpumedia, "available", lambda: (True, "auto"))
+
+    def boom(need):
+        raise RuntimeError("Could not launch a GPU instance: InsufficientInstanceCapacity")
+
+    monkeypatch.setattr(gpumedia, "ensure_running", boom)
+    monkeypatch.setattr(gpumedia, "capacity_wait", lambda: 300 if capacity else 0)
+
+
+def test_no_gpu_capacity_defers_the_stage_instead_of_degrading(owner, monkeypatch):  # noqa: F811
+    """Project 19 in production: AWS had no GPU in the region, and the video quietly shipped
+    with the fallback voice, a card instead of the AI shot and no music."""
+    from growth_api.app import video
+    from growth_api.app.db import one
+
+    p = video.create_project(org_id=owner["org_id"], topic="t", pillar="educational",
+                             created_by=owner["id"])
+    _gpu_down(monkeypatch, capacity=True)
+    with pytest.raises(video.StageDeferred):
+        storyboard.need_gpu(type("P", (), {"id": p["id"]})(), [], "video")
+    since = one("SELECT artefacts->>'gpu_wait_since' AS s FROM video_projects WHERE id = %s",
+                (p["id"],))["s"]
+    assert since
+
+    # Past the window: carry on with the fallbacks, and say so.
+    monkeypatch.setattr(storyboard, "GPU_WAIT_MINUTES", 0)
+    note = storyboard.need_gpu(type("P", (), {"id": p["id"]})(), [], "video")
+    assert "No GPU after" in note["gpu_unavailable"]
+
+
+def test_a_gpu_failure_that_is_not_capacity_does_not_wait(owner, monkeypatch):  # noqa: F811
+    from growth_api.app import video
+
+    p = video.create_project(org_id=owner["org_id"], topic="t", pillar="educational",
+                             created_by=owner["id"])
+    _gpu_down(monkeypatch, capacity=False)
+    note = storyboard.need_gpu(type("P", (), {"id": p["id"]})(), [], "voice")
+    assert note["gpu_unavailable"]
+
+
+def test_a_deferred_stage_is_queued_again_not_failed(owner, monkeypatch):  # noqa: F811
+    from growth_api.app import video
+    from growth_api.app.db import one
+
+    p = video.create_project(org_id=owner["org_id"], topic="t", pillar="educational",
+                             created_by=owner["id"])
+
+    def wait(project):
+        raise video.StageDeferred("no GPU", 600)
+
+    out = video._run_stage("voiceover", {"payload": {"project_id": p["id"]}}, wait)
+    assert out["deferred"] == "no GPU" and out["retry_in_s"] == 600
+    row = one("SELECT status, last_error FROM video_projects WHERE id = %s", (p["id"],))
+    assert row["status"] == "queued" and "no GPU" in row["last_error"]
+    job = one("""SELECT run_after > now() + interval '9 minutes' AS later FROM jobs
+                  WHERE kind = 'video_voiceover' AND idempotency_key LIKE %s""",
+              (f"video:{p['id']}:voiceover:wait:%",))
+    assert job and job["later"]
+
+
+def test_the_video_page_says_when_it_was_made_without_the_gpu():
+    from growth_api.app import videostudio
+
+    html = videostudio._quality_warnings({"artefacts": {
+        "voiceover": {"warning": "No GPU after 180 min of trying"}, "render": {}}})
+    assert "Made without the GPU" in html and "180 min" in html
+    assert videostudio._quality_warnings({"artefacts": {}}) == ""
