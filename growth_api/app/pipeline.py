@@ -309,7 +309,8 @@ have no posting API, so they land in a one-click manual queue.</p>
 def _field_input(fld: settings.Field, st: dict, disabled: str) -> str:
     name = esc(fld.name)
     if fld.kind == "flag":
-        checked = " checked" if str(st["value"]).lower() in ("1", "true", "yes", "on") else ""
+        value = st["value"] if st["is_set"] else fld.default
+        checked = " checked" if str(value).lower() in ("1", "true", "yes", "on") else ""
         return (f'<input type=hidden name="{name}" value="false">'
                 f'<label class=chk><input type=checkbox name="{name}" value="true"{checked}'
                 f'{disabled}> {esc(fld.label)}</label>')
@@ -777,6 +778,10 @@ def pipeline_create(user=Depends(require_viewer), msg: str = "", error: str = ""
             look_box += (f'<div class=two2><div><label>Narrator</label><select name=voice>'
                          f'{looks.voice_options()}</select></div><div><label>Length</label>'
                          f'<select name=length>{VIDEO_LENGTH_OPTIONS}</select></div></div>'
+                         f'<div style="margin-top:10px"><label>AI footage style</label>'
+                         f'<select name=ai_style>{looks.ai_style_options()}</select>'
+                         f'<span class=muted style="font-size:13px"> Used for the self-hosted '
+                         f'GPU shots; Auto picks the style that suits the topic.</span></div>'
                          f'<label class=chk style="margin-top:10px"><input type=checkbox '
                          f'name=approve_script value=1 checked> Show me the script and scenes '
                          f'first; nothing is voiced or rendered until I press Make the video'
@@ -904,7 +909,8 @@ async def pipeline_create_run(request: Request, user=Depends(require_admin)):
                            approve_script=bool(form.get("approve_script")),
                            length=str(form.get("length") or ""),
                            look=str(form.get("look") or ""),
-                           voice=str(form.get("voice") or ""))
+                           voice=str(form.get("voice") or ""),
+                           ai_style=str(form.get("ai_style") or ""))
     except ValueError as exc:
         return RedirectResponse(f"/admin/pipeline/create?fmt={esc(fmt)}&error={esc(str(exc))}",
                                 303)

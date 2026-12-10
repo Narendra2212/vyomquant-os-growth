@@ -36,7 +36,7 @@ log = logging.getLogger(__name__)
 
 #: Bumped whenever a template's look changes, so cached scene renders made with the old look
 #: are not reused.
-TEMPLATE_VERSION = "3"
+TEMPLATE_VERSION = "4"
 
 HOME = Path(os.getenv("HYPERFRAMES_HOME", "/opt/hyperframes"))
 RENDER_TIMEOUT = int(os.getenv("HYPERFRAMES_TIMEOUT_SECONDS", "900"))
@@ -144,8 +144,28 @@ def screenshot(url: str, destination: Path, *, width: int = 1440, height: int = 
 #: to clean what it returns.
 TEMPLATES: dict[str, dict] = {
     "title": {"label": "Title card", "visual": "motion",
-              "fields": {"headline": 70, "subhead": 110},
-              "use": "opening, a new section, or one key idea"},
+              "fields": {"headline": 70, "emphasis": 70, "subhead": 110},
+              "use": "opening, a new section, or one key idea; `emphasis` is an optional "
+                     "second line revealed a beat later in the warning colour (the twist: "
+                     "'14 days won't prove an edge.' / 'It will break a fragile one.')"},
+    "line": {"label": "Line chart that draws itself", "visual": "motion",
+             "fields": {"title": 60, "emphasis": 60, "values": [24, 10], "event_at": 3,
+                        "event_label": 24, "threshold": 10, "threshold_label": 30,
+                        "end_label": 24, "note": 90},
+             "use": "explain a concept over time (drawdown, a volatility spike, a stop-loss "
+                    "level): `values` are 8-24 plain numbers forming the shape; `event_at` is "
+                    "the 0-based index of one point to flag (drawn in the warning colour, "
+                     "labelled `event_label`, e.g. 'vol spike'); `threshold` draws a dashed "
+                    "level labelled `threshold_label` (e.g. 'your risk limit'); `end_label` "
+                    "marks the last point (e.g. 'rule applies'). Always shown as "
+                    "illustrative. Never a return, profit or equity-growth story"},
+    "tiles": {"label": "Counter tiles", "visual": "motion",
+              "fields": {"title": 60, "emphasis": 60, "count": 3, "highlight": [6, 3],
+                         "label": 30, "note": 90},
+              "use": "a count that builds up one by one (days, trades, steps, rules): "
+                     "`count` tiles numbered 1..count (max 30) appear in sequence; "
+                     "`highlight` lists tile numbers to flag in the warning colour (e.g. the "
+                     "two losing days)"},
     "bullets": {"label": "Bullet list", "visual": "motion",
                 "fields": {"heading": 60, "items": [4, 70]},
                 "use": "two to four parallel points"},
@@ -220,27 +240,34 @@ def _hex(colour: str, fallback: str) -> str:
 def compose(template: str, props: dict, seconds: float, size: tuple[int, int], *,
             primary: str = "0x0A1628", accent: str = "0x1E6FD9", text: str = "0xFFFFFF",
             brand_name: str = "VyomQuant", image: str = "", page_label: str = "",
-            font: str = "Inter") -> str:
-    """One standalone HyperFrames composition for a scene."""
+            font: str = "Inter", alert: str = "0xFF7A6B", warn: str = "0xFBBF24") -> str:
+    """One standalone HyperFrames composition for a scene. `alert` flags what goes wrong (a
+    spike, a losing day); `warn` marks notes and rules (illustrative tags, 'rule applies')."""
     width, height = size
     seconds = max(1.0, round(float(seconds), 2))
     unit = min(width, height) / 1080          # 1.0 at 1080p, either orientation
     portrait = height > width
     bg, acc, fg = _hex(primary, "#0a1628"), _hex(accent, "#1e6fd9"), _hex(text, "#ffffff")
+    red, amber = _hex(alert, "#ff7a6b"), _hex(warn, "#fbbf24")
     e = lambda s: html.escape(str(s or ""))   # noqa: E731
-    p = clean_props(template, props)
-    body, script = _template_body(template, p, e, portrait, page_label, bool(image), seconds)
+    # The end card is built by the render stage (QR, address, disclaimer), never by the model,
+    # so its props are not a template's fields.
+    p = dict(props or {}) if template == "endcard" else clean_props(template, props)
+    ctx = {"w": width, "h": height, "unit": unit, "bg": bg, "acc": acc, "fg": fg, "red": red,
+           "amber": amber}
+    body, script = _template_body(template, p, e, portrait, page_label, bool(image), seconds,
+                                  ctx)
 
     css = f"""
 html,body{{margin:0;background:{bg}}}
 #root{{position:absolute;inset:0;overflow:hidden;font-family:"{e(font)}",Inter,sans-serif;
  color:{fg}}}
 #bg{{position:absolute;inset:0;background:
- radial-gradient(circle at 20% 25%,{acc}55,transparent 45%),
- radial-gradient(circle at 85% 80%,{acc}33,transparent 50%),{bg}}}
+ radial-gradient(circle at 20% 22%,{acc}2b,transparent 48%),
+ radial-gradient(circle at 85% 82%,{acc}1c,transparent 52%),{bg}}}
 #orb{{position:absolute;left:{int(width*0.55)}px;top:{int(height*0.1)}px;width:{int(520*unit)}px;
- height:{int(520*unit)}px;border-radius:50%;background:radial-gradient(circle,{acc}40,transparent 70%)}}
-#grid{{position:absolute;inset:0;opacity:.10;background-image:
+ height:{int(520*unit)}px;border-radius:50%;background:radial-gradient(circle,{acc}1f,transparent 70%)}}
+#grid{{position:absolute;inset:0;opacity:.05;background-image:
  linear-gradient({fg}22 1px,transparent 1px),linear-gradient(90deg,{fg}22 1px,transparent 1px);
  background-size:{int(60*unit)}px {int(60*unit)}px}}
 .wrap{{position:absolute;left:{int((90 if portrait else 160)*unit)}px;
@@ -249,7 +276,9 @@ html,body{{margin:0;background:{bg}}}
  justify-content:center}}
 .kicker{{font-size:{int(26*unit)}px;letter-spacing:.18em;text-transform:uppercase;color:{acc};
  font-weight:700;margin:0 0 {int(18*unit)}px}}
-h1{{font-size:{int((84 if portrait else 92)*unit)}px;line-height:1.05;margin:0;font-weight:900}}
+h1{{font-size:{int((84 if portrait else 92)*unit)}px;line-height:1.05;margin:0;font-weight:900;
+ text-wrap:balance}}
+h1 span,h2,.quote,.sub,.vnote,.disc{{text-wrap:balance}}
 h2{{font-size:{int(60*unit)}px;line-height:1.1;margin:0 0 {int(36*unit)}px;font-weight:800}}
 .sub{{font-size:{int(40*unit)}px;line-height:1.3;color:{fg}cc;margin-top:{int(28*unit)}px}}
 .bar{{height:{int(8*unit)}px;width:{int(140*unit)}px;background:{acc};border-radius:9px;
@@ -292,7 +321,39 @@ h2{{font-size:{int(60*unit)}px;line-height:1.1;margin:0 0 {int(36*unit)}px;font-
 .caption{{position:absolute;left:{int(80*unit)}px;right:{int(80*unit)}px;
  bottom:{int((380 if portrait else 120)*unit)}px;text-align:center;font-size:{int(44*unit)}px;
  font-weight:800}}
+.emph{{color:{red}}}
+.top{{position:absolute;left:{int((70 if portrait else 160)*unit)}px;
+ right:{int((70 if portrait else 160)*unit)}px;top:{int((190 if portrait else 90)*unit)}px;
+ text-align:center}}
+.top h1{{font-size:{int((80 if portrait else 76)*unit)}px;line-height:1.12;letter-spacing:-.01em}}
+.top .kicker{{margin-bottom:{int(22*unit)}px}}
+.viz{{position:absolute;left:{int((60 if portrait else 200)*unit)}px;
+ right:{int((60 if portrait else 200)*unit)}px;top:{int((640 if portrait else 380)*unit)}px}}
+.tag{{font-size:{int(26*unit)}px;color:{amber};text-align:center;margin-top:{int(18*unit)}px;
+ font-weight:600}}
+.vnote{{font-size:{int(34*unit)}px;line-height:1.3;color:{fg}cc;text-align:center;
+ margin-top:{int(16*unit)}px}}
+.tiles{{display:grid;gap:{int(16*unit)}px;justify-content:center}}
+.tile{{border-radius:{int(14*unit)}px;border:{max(2, int(3*unit))}px solid {acc}aa;
+ background:{acc}1f;display:flex;align-items:center;justify-content:center;font-weight:800;
+ color:{fg}}}
+.tile.hit{{border-color:{red};background:{red}33}}
+.qrbox{{background:#fff;border-radius:{int(28*unit)}px;box-shadow:0 {int(24*unit)}px
+ {int(70*unit)}px #0009;margin:0 auto}}
+.qrbox svg{{display:block;width:100%;height:auto}}
+.site{{font-size:{int(50*unit)}px;font-weight:850;text-align:center;margin-top:{int(26*unit)}px;
+ letter-spacing:.01em}}
+.go{{color:{acc}}}
+.disc{{font-size:{int(36*unit)}px;line-height:1.4;color:{fg}d9;text-align:center;
+ font-weight:600}}
+.disc:before{{content:"";display:block;width:{int(90*unit)}px;height:{int(7*unit)}px;
+ background:{amber};border-radius:4px;margin:0 auto {int(22*unit)}px}}
 """
+    # Leave the scene as smoothly as it arrived: the content eases out before the cut. The end
+    # card is the last frame of the film and holds.
+    exit_js = "" if template == "endcard" else (
+        f'tl.to("#fg",{{opacity:0,y:{int(-24 * unit)},duration:0.32,ease:"power2.in"}},'
+        f'{max(0.5, seconds - 0.34):.2f});')
     return f"""<!doctype html>
 <html><head><meta charset="utf-8"><script src="gsap.min.js"></script>
 <style>{css}</style></head>
@@ -306,8 +367,7 @@ h2{{font-size:{int(60*unit)}px;line-height:1.1;margin:0 0 {int(36*unit)}px;font-
 <script>
 const tl = gsap.timeline({{paused:true}});
 {script}
-// Leave the scene as smoothly as it arrived: the content eases out before the cut.
-tl.to("#fg",{{opacity:0,y:{int(-24*unit)},duration:0.32,ease:"power2.in"}},{max(0.5, seconds - 0.34):.2f});
+{exit_js}
 window.__timelines = window.__timelines || {{}};
 window.__timelines.main = tl;
 </script></body></html>"""
@@ -318,8 +378,191 @@ def _stagger(selector: str, at: float = 0.35, step: float = 0.18) -> str:
             f'ease:"power3.out",stagger:{step}}},{at});')
 
 
+def _num(raw) -> float | None:
+    try:
+        return float(str(raw).replace(",", "").strip().rstrip("%"))
+    except ValueError:
+        return None
+
+
+def _headline(p: dict, e, key: str = "title", kicker: str = "") -> str:
+    """The centred headline at the top of a data scene, with the optional twist line."""
+    emph = p.get("emphasis") or ""
+    return (f'<div class="top">' + (f'<div class="kicker a">{e(kicker)}</div>' if kicker else "")
+            + f'<h1><span class="a" style="display:block">{e(p.get(key))}</span>'
+            + (f'<span class="emph" style="display:block">{e(emph)}</span>' if emph else "")
+            + "</h1></div>")
+
+
+def _emph_js(seconds: float) -> str:
+    """The twist line lands a beat after the headline, while the visual is still building."""
+    return (f'tl.fromTo(".emph",{{opacity:0,y:24}},{{opacity:1,y:0,duration:0.5,'
+            f'ease:"power3.out"}},{max(0.9, seconds * 0.32):.2f});')
+
+
+def _line_scene(p: dict, e, portrait: bool, seconds: float, ctx: dict) -> tuple[str, str]:
+    """A line that draws itself left to right, one flagged point, an optional dashed level.
+
+    Values are a shape, not data: the chart always says so (`tag`), and the storyboard prompt
+    forbids return or equity-growth stories."""
+    vals = [v for v in (_num(x) for x in (p.get("values") or [])) if v is not None][:24]
+    if len(vals) < 2:
+        vals = [3, 4, 3.6, 5, 4.4, 6, 5.5, 7]
+    u = ctx["unit"]
+    vw = int(ctx["w"] - 2 * (60 if portrait else 200) * u)
+    vh = int((560 if portrait else 400) * u)
+    pad_x, pad_y = int(30 * u), int(60 * u)
+    thr = _num(p.get("threshold")) if str(p.get("threshold") or "").strip() else None
+    lo, hi = min(vals + ([thr] if thr is not None else [])), \
+        max(vals + ([thr] if thr is not None else []))
+    span = (hi - lo) or 1.0
+    lo, hi = lo - span * 0.12, hi + span * 0.12
+
+    def xy(i: int, v: float) -> tuple[float, float]:
+        x = pad_x + i * (vw - 2 * pad_x) / (len(vals) - 1)
+        y = pad_y + (hi - v) / (hi - lo) * (vh - 2 * pad_y)
+        return round(x, 1), round(y, 1)
+
+    pts = [xy(i, v) for i, v in enumerate(vals)]
+    length = sum(((pts[i + 1][0] - pts[i][0]) ** 2 + (pts[i + 1][1] - pts[i][1]) ** 2) ** 0.5
+                 for i in range(len(pts) - 1)) + 2
+    poly = " ".join(f"{x},{y}" for x, y in pts)
+    sw = max(4, int(7 * u))
+    draw_at, draw_for = 0.45, max(1.2, seconds * 0.55)
+    parts = [f'<svg id="lc" width="{vw}" height="{vh}" viewBox="0 0 {vw} {vh}" '
+             f'xmlns="http://www.w3.org/2000/svg" style="overflow:visible">']
+    js = []
+    if thr is not None:
+        ty = xy(0, thr)[1]
+        parts.append(f'<g id="thr"><line x1="0" y1="{ty}" x2="{vw}" y2="{ty}" '
+                     f'stroke="{ctx["red"]}" stroke-opacity=".75" stroke-width="{max(2, int(3 * u))}" '
+                     f'stroke-dasharray="{int(14 * u)} {int(10 * u)}"/>'
+                     f'<text x="{vw}" y="{ty + int(40 * u)}" text-anchor="end" fill="{ctx["red"]}" '
+                     f'font-size="{int(28 * u)}" font-weight="700">{e(p.get("threshold_label"))}'
+                     f'</text></g>')
+        js.append('tl.fromTo("#thr",{opacity:0},{opacity:1,duration:0.5},0.3);')
+    k = None
+    try:
+        k = int(str(p.get("event_at") or "").strip())
+    except ValueError:
+        k = None
+    if k is not None and 1 <= k < len(pts):
+        x0, x1 = pts[k - 1][0], pts[k][0]
+        bw = max(int(40 * u), (x1 - x0) * 1.2)
+        parts.append(f'<g id="ev"><rect x="{x1 - bw * 0.75}" y="0" width="{bw}" height="{vh}" '
+                     f'fill="{ctx["red"]}" fill-opacity=".14"/><text x="{x1 - bw * 0.25}" '
+                     f'y="{-int(14 * u)}" text-anchor="middle" fill="{ctx["red"]}" '
+                     f'font-size="{int(28 * u)}" font-weight="700">{e(p.get("event_label"))}'
+                     f'</text></g>')
+    parts.append(f'<polyline id="ln" points="{poly}" fill="none" stroke="{ctx["acc"]}" '
+                 f'stroke-width="{sw}" stroke-linecap="round" stroke-linejoin="round" '
+                 f'stroke-dasharray="{length:.0f}" stroke-dashoffset="{length:.0f}"/>')
+    if k is not None and 1 <= k < len(pts):
+        (ax, ay), (bx, by) = pts[k - 1], pts[k]
+        seg = ((bx - ax) ** 2 + (by - ay) ** 2) ** 0.5 + 2
+        parts.append(f'<line id="evl" x1="{ax}" y1="{ay}" x2="{bx}" y2="{by}" '
+                     f'stroke="{ctx["red"]}" stroke-width="{sw}" stroke-linecap="round" '
+                     f'stroke-dasharray="{seg:.0f}" stroke-dashoffset="{seg:.0f}"/>')
+        at = draw_at + draw_for * (k - 1) / (len(pts) - 1)
+        js.append(f'tl.fromTo("#ev",{{opacity:0}},{{opacity:1,duration:0.35}},{at:.2f});')
+        js.append(f'tl.to("#evl",{{strokeDashoffset:0,duration:{draw_for / (len(pts) - 1):.2f},'
+                  f'ease:"none"}},{at:.2f});')
+    dots = "".join(f'<circle class="pt" cx="{x}" cy="{y}" r="{max(5, int(8 * u))}" '
+                   f'fill="{ctx["red"] if k is not None and i == k else ctx["acc"]}"/>'
+                   for i, (x, y) in enumerate(pts) if len(pts) <= 14)
+    parts.append(dots)
+    if p.get("end_label"):
+        lx, ly = pts[-1]
+        parts.append(f'<text id="endl" x="{lx - int(12 * u)}" y="{ly - int(46 * u)}" '
+                     f'text-anchor="end" '
+                     f'fill="{ctx["amber"]}" font-size="{int(30 * u)}" font-weight="800">'
+                     f'{e(p.get("end_label"))}</text>')
+        js.append(f'tl.fromTo("#endl",{{opacity:0}},{{opacity:1,duration:0.4}},'
+                  f'{draw_at + draw_for:.2f});')
+    parts.append("</svg>")
+    js.insert(0, f'tl.to("#ln",{{strokeDashoffset:0,duration:{draw_for:.2f},ease:"none"}},'
+                 f'{draw_at:.2f});')
+    if dots:
+        js.append(f'tl.fromTo(".pt",{{opacity:0,scale:0,transformOrigin:"center"}},'
+                  f'{{opacity:1,scale:1,duration:0.2,stagger:{draw_for / (len(pts) - 1):.3f}}},'
+                  f'{draw_at:.2f});')
+    note = (f'<div class="vnote a">{e(p.get("note"))}</div>' if p.get("note") else "")
+    body = (_headline(p, e) + f'<div class="viz">{"".join(parts)}'
+            f'<div class="tag">illustrative, not real data</div>{note}</div>')
+    return body, (_stagger(".a", 0.15, 0.2) + _emph_js(seconds) + "".join(js))
+
+
+def _tiles_scene(p: dict, e, portrait: bool, seconds: float, ctx: dict) -> tuple[str, str]:
+    """Numbered tiles that fill in one by one, some flagged: a count you can watch grow."""
+    try:
+        count = max(1, min(30, int(str(p.get("count") or "").strip() or 0) or 7))
+    except ValueError:
+        count = 7
+    hits = set()
+    for raw in p.get("highlight") or []:
+        try:
+            hits.add(int(str(raw).strip()))
+        except ValueError:
+            pass
+    u = ctx["unit"]
+    cols = min(count, 7 if portrait else 10)
+    avail = ctx["w"] - 2 * (60 if portrait else 200) * u
+    gap = 16 * u
+    side = int(min(130 * u, (avail - gap * (cols - 1)) / cols))
+    tiles = "".join(f'<div class="tile{" hit" if i in hits else ""}" '
+                    f'style="width:{side}px;height:{side}px;font-size:{int(side * 0.38)}px">'
+                    f'{i}</div>' for i in range(1, count + 1))
+    grid = (f'<div class="tiles" style="grid-template-columns:repeat({cols},{side}px)">'
+            f'{tiles}</div>')
+    label = (f'<div class="kicker a" style="text-align:center">{e(p.get("label"))}</div>'
+             if p.get("label") else "")
+    note = (f'<div class="vnote a">{e(p.get("note"))}</div>' if p.get("note") else "")
+    fill_for = max(1.0, seconds * 0.55)
+    js = (f'tl.fromTo(".tile",{{opacity:0,scale:.6}},{{opacity:1,scale:1,duration:0.28,'
+          f'ease:"back.out(2)",stagger:{fill_for / count:.3f}}},0.45);')
+    return (_headline(p, e) + f'<div class="viz">{label}{grid}{note}</div>',
+            _stagger(".a", 0.15, 0.2) + _emph_js(seconds) + js)
+
+
+def _endcard_scene(p: dict, e, portrait: bool, seconds: float, ctx: dict) -> tuple[str, str]:
+    """The last card of every video: the ask, a QR code to the platform, the address, and the
+    full risk disclosure. Props come from the render stage, not the model."""
+    u = ctx["unit"]
+    box = int((520 if portrait else 400) * u)
+    pad = int(p.get("qr_pad") or 0) or int(box * 0.08)
+    qr = (f'<div class="qrbox q" style="width:{box}px;padding:{pad}px;box-sizing:border-box">'
+          f'{p.get("qr_svg") or ""}</div>')
+    head = (f'<h1 class="a">{e(p.get("headline"))}</h1>'
+            + (f'<h1 class="a go">&rarr; {e(p.get("subhead"))}</h1>' if p.get("subhead") else ""))
+    site = f'<div class="site a">{e(p.get("site"))}</div>'
+    disc = f'<div class="disc a">{e(p.get("disclaimer"))}</div>' if p.get("disclaimer") else ""
+    if portrait:
+        body = (f'<div class="top">{head}</div>'
+                f'<div class="viz" style="top:{int(560 * u)}px">{qr}{site}</div>'
+                f'<div class="viz" style="top:{int(1290 * u)}px">{disc}</div>')
+    else:
+        body = (f'<div style="position:absolute;left:{int(160 * u)}px;top:0;bottom:0;'
+                f'width:{int(860 * u)}px;display:flex;flex-direction:column;'
+                f'justify-content:center;gap:{int(30 * u)}px">{head}{disc}</div>'
+                f'<div style="position:absolute;right:{int(200 * u)}px;top:{int(220 * u)}px">'
+                f'{qr}{site}</div>')
+    js = (_stagger(".a", 0.15, 0.22)
+          + 'tl.fromTo(".q",{opacity:0,scale:.85},{opacity:1,scale:1,duration:0.6,'
+            'ease:"back.out(1.6)"},0.35);')
+    return body, js
+
+
 def _template_body(template: str, p: dict, e, portrait: bool, page_label: str,
-                   has_image: bool, seconds: float = 4.0) -> tuple[str, str]:
+                   has_image: bool, seconds: float = 4.0,
+                   ctx: dict | None = None) -> tuple[str, str]:
+    ctx = ctx or {"w": 1080, "h": 1920 if portrait else 1080, "unit": 1.0, "bg": "#0a1628",
+                  "acc": "#1e6fd9", "fg": "#ffffff", "red": "#ff7a6b", "amber": "#fbbf24"}
+    if template == "line":
+        return _line_scene(p, e, portrait, seconds, ctx)
+    if template == "tiles":
+        return _tiles_scene(p, e, portrait, seconds, ctx)
+    if template == "endcard":
+        return _endcard_scene(p, e, portrait, seconds, ctx)
     if template == "bullets" or template == "steps":
         items = "".join(
             f'<div class="item a"><div class="dot">{i + 1 if template == "steps" else "•"}'
@@ -383,9 +626,13 @@ def _template_body(template: str, p: dict, e, portrait: bool, page_label: str,
     # title, and the fallback for screen/stock without media
     headline = p.get("headline") or p.get("caption") or ""
     sub = p.get("subhead") or ""
+    emph = p.get("emphasis") or ""
     return (f'<div class="wrap">'
-            f'<div class="bar a"></div><h1 class="a">{e(headline)}</h1>'
-            f'<div class="sub a">{e(sub)}</div></div>', _stagger(".a", 0.2, 0.25))
+            f'<div class="bar a"></div><h1><span class="a" style="display:block">{e(headline)}'
+            f'</span>' + (f'<span class="emph" style="display:block">{e(emph)}</span>'
+                          if emph else "") + '</h1>'
+            f'<div class="sub a">{e(sub)}</div></div>',
+            _stagger(".a", 0.2, 0.25) + (_emph_js(seconds) if emph else ""))
 
 
 def preview_json() -> str:

@@ -24,6 +24,7 @@ length within the scene, which is accurate to well under a second because scenes
 from __future__ import annotations
 
 import difflib
+import glob
 import hashlib
 import json
 import logging
@@ -130,10 +131,15 @@ def _catalogue(ai: bool) -> str:
     return json.dumps({n: json.loads(hyperframes.preview_json())[n] for n in names}, indent=1)
 
 
-def plan_with_model(texts: list[str], *, title: str, aspect: str, knowledge: str) -> list[dict]:
-    from . import llm
+def plan_with_model(texts: list[str], *, title: str, aspect: str, knowledge: str,
+                    ai_style: str = "auto", chosen: dict | None = None) -> list[dict]:
+    """Templates per scene. With AI footage on and the style left on auto, the same call also
+    picks the film's AI style (written to `chosen["ai_style"]`)."""
+    from . import llm, looks
 
     ai = ai_footage_ready()
+    pick_style = ai and ai_style == "auto"
+    styles = {k: v["label"] for k, v in looks.AI_STYLES.items() if k != "auto"}
 
     numbered = "\n".join(f"{i}. {t}" for i, t in enumerate(texts))
     prompt = f"""You are the motion designer for a {aspect} explainer video titled "{title}".
@@ -152,14 +158,31 @@ Rules:
 - Use "stock" sparingly, for atmosphere only.
 {f'- Use "ai_video" for at most {MAX_AI_SCENES} scenes, where a moving picture helps most.' if ai else ''}
 - Headlines are 3-8 words. Bullets/steps are 2-6 words each.
+- Show, don't list: when a scene explains a process, a count or something changing over time,
+  prefer a visual that builds while it is said -- "tiles" for a count (days, trades, rules),
+  "line" for a shape over time (a drawdown, a volatility spike, a stop level), "chart" for a
+  handful of factual numbers -- over "bullets". Aim for at least one of these in every three
+  scenes when the narration allows it.
+- Use `emphasis` (title, line, tiles) for the twist of a scene, the line that turns the point:
+  headline "14 days won't prove an edge.", emphasis "It will break a fragile one."
+- "line" values describe a shape, never performance: no rising equity curves, returns or
+  backtest results; a stress or a limit being hit is the honest use.
+- The film ends on its own QR card with the address and the risk disclosure; the "cta" scene
+  before it should say the one next step in a few words.
 
 Scenes:
 {numbered}
 
-Return JSON: {{"scenes": [{{"i": 0, "template": "title", "props": {{...}}}}, ...]}} with one entry
-per scene index, in order."""
+{f"""Also choose ONE look for all AI footage in this film, the one that best fits the topic
+and tone (a serious risk topic suits "cinematic"; a beginner's how-to suits "render3d",
+"isometric" or "cartoon"): {json.dumps(styles)}. Put its key in "ai_style".
+""" if pick_style else ""}
+Return JSON: {{"scenes": [{{"i": 0, "template": "title", "props": {{...}}}}, ...]{', "ai_style": "<key>"' if pick_style else ''}}} with
+one entry per scene index, in order."""
     data = llm.complete_json(prompt, max_tokens=min(6000, 220 * len(texts) + 400),
                              knowledge=knowledge, task="video")
+    if pick_style and chosen is not None and data.get("ai_style") in styles:
+        chosen["ai_style"] = data["ai_style"]
     by_index = {}
     for entry in data.get("scenes") or []:
         try:
@@ -227,16 +250,22 @@ def build(project) -> tuple[dict, dict]:
     texts = split_narration(narration, words_per_minute=video.WORDS_PER_MINUTE)
     aspect = "vertical 9:16" if _size(project)[1] > _size(project)[0] else "landscape 16:9"
     planned_by = "grok"
+    from . import looks
+    chosen: dict = {}
     try:
         plan = plan_with_model(texts, title=project.title or project.topic, aspect=aspect,
-                               knowledge=project.topic or project.title or "")
+                               knowledge=project.topic or project.title or "",
+                               ai_style=looks.ai_style_of(project.artefacts), chosen=chosen)
     except Exception as exc:  # noqa: BLE001 - a storyboard without the model is still a video
         log.warning("storyboard model call failed for %s: %s", project.id, exc)
         plan, planned_by = _fallback_plan(texts), f"fallback ({type(exc).__name__})"
     replace_scenes(project.id, project.org_id, [
         {"narration": t, **p} for t, p in zip(texts, plan)])
-    return {"storyboard": {"scenes": len(texts), "planned_by": planned_by,
-                           "size": list(_size(project))}}, {}
+    out = {"storyboard": {"scenes": len(texts), "planned_by": planned_by,
+                          "size": list(_size(project))}}
+    if chosen.get("ai_style"):
+        out["ai_style"] = chosen["ai_style"]   # stored on the project: the render uses it
+    return out, {}
 
 
 def replace_scenes(project_id: int, org_id: int, scenes: list[dict]) -> None:
@@ -594,9 +623,13 @@ def render_scene(row: dict, size: tuple[int, int], workdir: Path, *, org_id: int
     template, props = row["template"], row["props"] or {}
     page = f"{PRODUCT_SITE.rstrip('/')}{props.get('path') or '/'}" if template == "screen" else ""
     from . import looks
-    font = looks.THEMES.get(theme or "", {}).get("font", "Inter")
+    look = looks.THEMES.get(theme or "", {})
+    font = look.get("font", "Inter")
+    alert, warn = look.get("alert", "0xFF7A6B"), look.get("warn", "0xFBBF24")
     key = _hash("scene", hyperframes.TEMPLATE_VERSION, template, props, seconds, size,
-                kit.primary, kit.accent, kit.text_colour, font, page)
+                kit.primary, kit.accent, kit.text_colour, font, page, alert, warn,
+                *((ai_style()[0],) if template == "ai_video" and
+                  ai_style()[0] != "cinematic" else ()))
     cached = cache_get(key)
     if cached:
         return {**cached, "hash": key, "cached": True}
@@ -618,7 +651,7 @@ def render_scene(row: dict, size: tuple[int, int], workdir: Path, *, org_id: int
                     assets["page.png"] = shot
             markup = hyperframes.compose(
                 template, props, seconds, size, primary=kit.primary, accent=kit.accent,
-                text=kit.text_colour, font=font,
+                text=kit.text_colour, font=font, alert=alert, warn=warn,
                 brand_name=os.getenv("VIDEO_BRAND_NAME", "VyomQuant"),
                 image="page.png" if assets else "", page_label=page.replace("https://", ""))
             if hyperframes.available()[0]:
@@ -659,9 +692,12 @@ def _page_capture(url: str, workdir: Path) -> Path | None:
 
 
 #: Wording added to every AI image prompt: keeps generated footage on-brand.
-AI_STYLE = os.getenv("VIDEO_AI_STYLE", "cinematic, premium technology aesthetic, dark navy and "
-                     "electric blue palette, soft volumetric light, shallow depth of field, "
-                     "high detail")
+def ai_style() -> tuple[str, str]:
+    """(style key, prompt words) for the video being rendered; see looks.AI_STYLES."""
+    from . import looks
+
+    key = looks.CURRENT_AI_STYLE.get()
+    return key, looks.ai_style_prompt(key)
 
 
 def _keyframes_on() -> bool:
@@ -678,14 +714,15 @@ def keyframe(prompt: str, size, workdir: Path) -> Path:
     from . import gpumedia
 
     portrait = size[1] > size[0]
-    key = _hash("keyframe", "flux.1-schnell", prompt, AI_STYLE, portrait)
+    style_key, style = ai_style()
+    key = _hash("keyframe", "flux.1-schnell", prompt, style, portrait)
     dest = workdir / f"kf-{key[:12]}.png"
     cached = cache_get(key)
     if cached:
         return storage.fetch_to(cached["key"], dest)
-    info = gpumedia.generate_image(f"{prompt}. {AI_STYLE}", dest, size=size)
+    info = gpumedia.generate_image(f"{prompt}. {style}", dest, size=size)
     stored = storage.save_path(dest, org_id=1, kind="image", filename=dest.name)
-    cache_put(key, "keyframe", stored.key, {"prompt": prompt, **info})
+    cache_put(key, "keyframe", stored.key, {"prompt": prompt, "style": style_key, **info})
     return dest
 
 
@@ -715,7 +752,11 @@ def _render_ai(props: dict, seconds: float, size, out: Path, workdir: Path) -> t
     prompt = props.get("prompt") or props.get("caption") or "abstract data visualisation"
     portrait = size[1] > size[0]
     keyframes = _keyframes_on()
-    key = _hash("ai_video", "wan2.2-ti2v-5b", prompt, portrait, keyframes)
+    style_key, style = ai_style()
+    # The default (cinematic) keeps the key it had before styles existed, so shots already
+    # paid for are reused; any other style is a different shot.
+    key = _hash("ai_video", "wan2.2-ti2v-5b", prompt, portrait, keyframes,
+                *(() if style_key == "cinematic" else (style,)))
     raw = workdir / f"ai-{key[:12]}.mp4"
     cached = cache_get(key)
     gpu = 0.0
@@ -728,10 +769,11 @@ def _render_ai(props: dict, seconds: float, size, out: Path, workdir: Path) -> t
                 still = keyframe(prompt, size, workdir)
             except Exception:  # noqa: BLE001 - text-to-video still works without it
                 log.warning("keyframe failed; generating from text only", exc_info=True)
-        gpu = gpumedia.generate_video(prompt, raw, size=size, seconds=seconds,
+        gpu = gpumedia.generate_video(f"{prompt}. {style}", raw, size=size, seconds=seconds,
                                       image=still)["gpu_seconds"]
         stored = storage.save_path(raw, org_id=1, kind="video", filename=raw.name)
-        cache_put(key, "ai_video", stored.key, {"prompt": prompt, "gpu_seconds": gpu})
+        cache_put(key, "ai_video", stored.key, {"prompt": prompt, "style": style_key,
+                                                "gpu_seconds": gpu})
     w, h = size
     video._run_ffmpeg(["-i", str(raw), "-vf",
                        f"scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},"
@@ -841,6 +883,10 @@ def _ass_colour(hex_colour: str) -> str:
     return f"&H00{raw[4:6]}{raw[2:4]}{raw[0:2]}&".upper()
 
 
+CAPTION_FONT = "Inter" if glob.glob("/usr/share/fonts/**/Inter*", recursive=True) \
+    else "DejaVu Sans"
+
+
 def build_ass(words: list[dict], size: tuple[int, int], *, highlight: str,
               chunk: int = 4) -> str:
     """Karaoke-style captions: a few words at a time, the spoken word highlighted."""
@@ -852,8 +898,11 @@ def build_ass(words: list[dict], size: tuple[int, int], *, highlight: str,
             "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, "
             "BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, "
             "BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n"
-            f"Style: Cap,DejaVu Sans,{font},&H00FFFFFF,&H00FFFFFF,&H00000000,&H64000000,"
-            f"-1,0,0,0,100,100,0,0,1,{max(2, font // 14)},1,2,60,60,{margin_v},1\n\n"
+            # A dark box behind the words (BorderStyle 3): readable over any picture, the way
+            # explainer captions are set. Outline is the box padding here. Inter where the
+            # worker has it (fonts-inter), DejaVu Sans otherwise.
+            f"Style: Cap,{CAPTION_FONT},{font},&H00FFFFFF,&H00FFFFFF,&H26000000,&H26000000,"
+            f"-1,0,0,0,100,100,0,0,3,{max(8, font // 3)},0,2,90,90,{margin_v},1\n\n"
             "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, "
             "Effect, Text\n")
     colour = _ass_colour(highlight)
@@ -947,6 +996,144 @@ def _assemble(rows: list[dict], clips: list[Path], audios: list[Path], size, tmp
     return visual, words, offset
 
 
+# ---------------- end card ----------------
+
+#: Every video and every Short ends on a card with a QR code to the platform: a viewer on a TV
+#: or a second screen scans it, and a Short's viewer gets the address without a link in bio.
+END_CARD_SECONDS = float(os.getenv("VIDEO_END_CARD_SECONDS", "4.5"))
+
+
+def end_card_on() -> bool:
+    return os.getenv("VIDEO_END_CARD", "true").strip().lower() not in ("0", "false", "no", "off")
+
+
+def qr_url(project_id: int) -> str:
+    """The platform address the QR opens, tagged so a visit is credited to this video."""
+    base = os.getenv("VIDEO_QR_URL", "").strip() or PRODUCT_SITE.rstrip("/") + "/"
+    sep = "&" if "?" in base else "?"
+    return f"{base}{sep}utm_source=video&utm_medium=qr&utm_campaign=v{project_id}"
+
+
+def site_label() -> str:
+    """What the card prints under the code: the bare domain people can type."""
+    site = os.getenv("VIDEO_QR_LABEL", "").strip() or PRODUCT_SITE
+    return re.sub(r"^https?://(www\.)?", "", site).rstrip("/")
+
+
+def qr_svg(url: str, box_px: int) -> tuple[str, int]:
+    """(inline SVG, padding px) for a QR code drawn `box_px` wide on a white tile. Vector, so
+    it stays sharp at any resolution; the padding is the four-module quiet zone the QR spec asks
+    for, which is what scanners need to find the code on a busy background."""
+    import segno
+
+    code = segno.make(url, error="m")
+    modules = code.symbol_size(border=0)[0]
+    svg = code.svg_inline(scale=10, border=0, omitsize=True, dark="#0b111b")
+    return svg, int(box_px * 4 / (modules + 8))
+
+
+def end_card_props(project_id: int, portrait: bool, *, headline: str = "") -> dict:
+    from . import compliance
+
+    unit_box = 520 if portrait else 400
+    svg, pad = qr_svg(qr_url(project_id), unit_box)
+    return {"headline": headline or os.getenv("VIDEO_END_CARD_HEADLINE", "Try it on VyomQuant"),
+            "subhead": os.getenv("VIDEO_END_CARD_SUBHEAD", "Scan to start"),
+            "qr_svg": svg, "qr_pad": pad, "site": site_label(),
+            "disclaimer": compliance.ASCI_FULL}
+
+
+def end_card_clip(project, size: tuple[int, int], workdir: Path, kit, theme: str | None,
+                  headline: str = "") -> Path:
+    """The end card as a clip, cached per project, size and look."""
+    from . import looks
+
+    look = looks.THEMES.get(theme or "", {})
+    props = end_card_props(project.id, size[1] > size[0], headline=headline)
+    key = _hash("endcard", hyperframes.TEMPLATE_VERSION, props, size, END_CARD_SECONDS,
+                kit.primary, kit.accent, kit.text_colour, look.get("font", "Inter"))
+    out = workdir / f"endcard-{size[0]}x{size[1]}.mp4"
+    cached = cache_get(key)
+    if cached:
+        return storage.fetch_to(cached["key"], out)
+    if hyperframes.available()[0]:
+        markup = hyperframes.compose(
+            "endcard", props, END_CARD_SECONDS, size, primary=kit.primary, accent=kit.accent,
+            text=kit.text_colour, font=look.get("font", "Inter"),
+            alert=look.get("alert", "0xFF7A6B"), warn=look.get("warn", "0xFBBF24"),
+            brand_name=os.getenv("VIDEO_BRAND_NAME", "VyomQuant"))
+        hyperframes.render(markup, out)
+    else:
+        _end_card_still(props, size, out, kit, qr_url(project.id))
+    stored = storage.save_path(out, org_id=project.org_id, kind="video", filename=out.name)
+    cache_put(key, "endcard", stored.key, {"seconds": END_CARD_SECONDS})
+    return out
+
+
+def _end_card_still(props: dict, size, out: Path, kit, url: str) -> None:
+    """Without HyperFrames: the same card drawn with Pillow and held. Still scannable."""
+    import io
+
+    import segno
+    from PIL import Image, ImageDraw, ImageFont
+
+    from . import video
+
+    w, h = size
+    colour = "#" + (kit.primary or "0x0B111B").lower().replace("0x", "")
+    img = Image.new("RGB", (w, h), colour)
+    side = int(min(w, h) * 0.48)
+    buf = io.BytesIO()
+    segno.make(url, error="m").save(buf, kind="png", scale=20, border=4)
+    qr = Image.open(io.BytesIO(buf.getvalue())).convert("RGB").resize((side, side),
+                                                                     Image.NEAREST)
+    img.paste(qr, ((w - side) // 2, int(h * 0.30) if h > w else (h - side) // 2))
+    draw = ImageDraw.Draw(img)
+    font_path = kit.font or ""
+    try:
+        big = ImageFont.truetype(font_path, int(min(w, h) * 0.06))
+        small = ImageFont.truetype(font_path, int(min(w, h) * 0.035))
+    except OSError:
+        big = small = ImageFont.load_default()
+    draw.text((w // 2, int(h * 0.16)), props["headline"], fill="white", font=big, anchor="mm")
+    draw.text((w // 2, int(h * 0.30) + side + int(min(w, h) * 0.06) if h > w
+               else (h + side) // 2 + int(h * 0.06)), props["site"], fill="white", font=small,
+              anchor="mm")
+    still = out.with_suffix(".png")
+    img.save(still)
+    video._run_ffmpeg(["-loop", "1", "-i", str(still), "-t", f"{END_CARD_SECONDS:.2f}",
+                       "-vf", f"fps={video.FPS},format=yuv420p", *video.INTERMEDIATE, str(out)])
+
+
+def append_end_card(visual: Path, narration: Path, card: Path, seconds: float,
+                    size: tuple[int, int], tmp: Path, name: str) -> tuple[Path, Path, float]:
+    """The film with the end card after its last scene, and the narration padded with silence
+    to match (music, if any, runs under the card). Returns (visual, narration, seconds)."""
+    from . import video
+
+    w, h = size
+    total = seconds + END_CARD_SECONDS
+    joined = tmp / f"{name}-with-end.mp4"
+    video._run_ffmpeg([
+        "-i", str(visual), "-i", str(card), "-filter_complex",
+        f"[0:v]setsar=1,fps={video.FPS},format=yuv420p[a];"
+        f"[1:v]scale={w}:{h}:flags=lanczos,setsar=1,fps={video.FPS},format=yuv420p,"
+        f"trim=duration={END_CARD_SECONDS:.3f},setpts=PTS-STARTPTS[b];"
+        f"[a][b]concat=n=2:v=1:a=0[out]", "-map", "[out]", *video.INTERMEDIATE, str(joined)])
+    padded = tmp / f"{name}-narration-end.m4a"
+    video._run_ffmpeg(["-i", str(narration), "-af", f"apad=whole_dur={total:.3f}",
+                       "-c:a", "aac", "-b:a", "160k", str(padded)])
+    return joined, padded, total
+
+
+def _closing_headline(rows: list[dict]) -> str:
+    """The storyboard's own closing ask, when it ends on a call-to-action scene."""
+    for row in reversed(rows):
+        if row["template"] == "cta":
+            return str((row["props"] or {}).get("headline") or "")[:60]
+    return ""
+
+
 def render(project) -> tuple[dict, dict]:
     """The render stage for storyboard projects: scenes, assembly, branding, QC."""
     from . import video
@@ -961,7 +1148,10 @@ def render(project) -> tuple[dict, dict]:
     from . import looks
     theme = looks.theme_of(project.artefacts)
     kit = _themed_kit(theme)
-    out: dict = {"engine": ENGINE, "theme": theme, "voice": looks.voice_of(project.artefacts)}
+    style = looks.ai_style_of(project.artefacts)
+    looks.CURRENT_AI_STYLE.set("cinematic" if style == "auto" else style)
+    out: dict = {"engine": ENGINE, "theme": theme, "voice": looks.voice_of(project.artefacts),
+                 "ai_style": looks.CURRENT_AI_STYLE.get()}
     started = time.monotonic()
     rendered = reused = 0
     with tempfile.TemporaryDirectory() as tmp_name:
@@ -980,6 +1170,16 @@ def render(project) -> tuple[dict, dict]:
 
         visual, words, total = _assemble(rows, clips, audios, size, tmp, "main", kit)
         narration = tmp / "main-narration.m4a"
+        cta = kit.cta
+        if end_card_on():
+            try:
+                card = end_card_clip(project, size, tmp, kit, theme, _closing_headline(rows))
+                visual, narration, total = append_end_card(visual, narration, card, total,
+                                                           size, tmp, "main")
+                out["end_card"] = {"url": qr_url(project.id), "seconds": END_CARD_SECONDS}
+                cta = ""  # the card is the call to action; no strip under the whole film
+            except Exception:  # noqa: BLE001 - the film without its card is still the film
+                log.exception("end card failed for project %s", project.id)
         srt = tmp / "captions.srt"
         srt.write_text(_srt_from_words(words), encoding="utf-8")
         stored_srt = storage.save_path(srt, org_id=project.org_id, kind="caption",
@@ -997,7 +1197,7 @@ def render(project) -> tuple[dict, dict]:
             out["music"] = "brand"
         disclaimer = video.disclaimer_for(size) if kit.disclaimer_in_video else ""
         mixed = video._mux(visual, narration, tmp / "mixed.mp4", brand_kit=kit, logo=logo,
-                           music=music, cta=kit.cta, disclaimer=disclaimer, size=size)
+                           music=music, cta=cta, disclaimer=disclaimer, size=size)
         main = loudness_normalise(mixed, tmp / "main.mp4")
         report = quality_check(main, expected_seconds=total, size=size)
         out["qc"] = report
@@ -1089,8 +1289,10 @@ def _vertical_short(project, rows, tmp: Path, kit, logo, music) -> dict | None:
     from . import video
 
     chosen, total = [], 0.0
+    # The end card counts towards the Shorts limit.
+    limit = video.SHORT_MAX_SECONDS - (END_CARD_SECONDS if end_card_on() else 0)
     for row in rows:
-        if total + scene_seconds(row) > video.SHORT_MAX_SECONDS:
+        if total + scene_seconds(row) > limit:
             break
         chosen.append(row)
         total += scene_seconds(row)
@@ -1104,9 +1306,18 @@ def _vertical_short(project, rows, tmp: Path, kit, logo, music) -> dict | None:
                                   tmp / f"vc-{r['id']}.mp4") for r in chosen]
         audios = [tmp / f"a-{r['id']}.mp3" for r in chosen]
         visual, _words, seconds = _assemble(chosen, clips, audios, size, tmp, "short", kit)
+        narration, cta = tmp / "short-narration.m4a", kit.cta
+        if end_card_on():
+            try:
+                card = end_card_clip(project, size, tmp, kit, theme, _closing_headline(rows))
+                visual, narration, seconds = append_end_card(visual, narration, card, seconds,
+                                                             size, tmp, "short")
+                cta = ""
+            except Exception:  # noqa: BLE001
+                log.exception("end card failed for the short of project %s", project.id)
         disclaimer = video.disclaimer_for(size) if kit.disclaimer_in_video else ""
-        short = video._mux(visual, tmp / "short-narration.m4a", tmp / "short.mp4", brand_kit=kit,
-                           logo=logo, music=music, cta=kit.cta, disclaimer=disclaimer, size=size)
+        short = video._mux(visual, narration, tmp / "short.mp4", brand_kit=kit,
+                           logo=logo, music=music, cta=cta, disclaimer=disclaimer, size=size)
         asset = video._store_asset(project, short, kind="video",
                                    filename=f"{video._slug(project)}-short.mp4")
         q("UPDATE video_projects SET short_asset_ids = array_append(short_asset_ids, %s) "

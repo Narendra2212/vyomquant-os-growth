@@ -2,9 +2,9 @@
 #
 # `Dockerfile` next to this one stays six lines and installs only requirements.txt, because it
 # builds the image serving growth.vyomquant.in on a 2 GB / 2 vCPU host shared with PostgreSQL,
-# n8n, Caddy and listmonk. FFmpeg, edge-tts, boto3 and the Google Gen AI SDK all live here
-# instead. `growth_api/app/video.py` and `growth_api/app/veo.py` probe for each of them and
-# report what a host is missing, so the identical code is correct on both.
+# n8n, Caddy and listmonk. FFmpeg, edge-tts, boto3 and HyperFrames all live here instead.
+# `growth_api/app/video.py` probes for each of them and reports what a host is missing, so the
+# identical code is correct on both.
 #
 # Build and run from the repository root:
 #   docker compose -f docker-compose.worker.yml up -d --build
@@ -18,8 +18,11 @@ FROM python:3.12-slim
 # action and the ASCI risk disclaimer into the frame, and `video._mux` BLOCKS a render rather
 # than shipping a crypto advertisement with no visible disclosure. Without this package every
 # branded render fails with "no TrueType font found".
+# fonts-inter: the captions are set in Inter, the typeface the HyperFrames scenes use, so the
+# words under a scene match the words in it (storyboard.CAPTION_FONT falls back to DejaVu).
 RUN apt-get update \
- && apt-get install -y --no-install-recommends ffmpeg fonts-dejavu-core ca-certificates \
+ && apt-get install -y --no-install-recommends ffmpeg fonts-dejavu-core fonts-inter \
+      ca-certificates \
  && rm -rf /var/lib/apt/lists/*
 
 # Motion graphics (storyboard engine): HyperFrames renders HTML+GSAP scenes to MP4 with a

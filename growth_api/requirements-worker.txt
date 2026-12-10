@@ -23,32 +23,6 @@ edge-tts==7.*
 # storage.s3_available() reports that rather than raising an ImportError at upload time.
 boto3>=1.35
 
-# Google Veo 3.1 video generation, through Vertex AI. The official Gen AI SDK, which is what
-# growth_api/app/veo.py is written against.
-#
-# Worker-only, and that is a deployment boundary rather than an oversight: generation is the
-# step that fetches an MP4 and hands it to FFmpeg, so it belongs on the host that has FFmpeg.
-# veo.sdk_available() reports the SDK's absence on the API host instead of raising an
-# ImportError at submission time, so /admin/veo renders the gap rather than failing.
-#
-# Pinned to a minor range. The SDK renamed GenerateVideosConfig fields between minors, which
-# veo._config survives by dropping an unknown keyword rather than failing the request -- but a
-# pin is what keeps that a safety net instead of the normal path.
-google-genai>=1.0,<2
-
-# Only needed when VEO_OUTPUT_GCS_URI is set, which is not the default: with it empty Veo
-# returns video bytes inline and no bucket is involved. Listed so the GCS path is installable
-# without editing this file under pressure.
-google-cloud-storage>=2.18
-# Reads the project's real Veo request quota, which `python -m app.veo` reports in its `quota`
-# step. Deliberately NOT installed by default, for two reasons that point the same way: the
-# read needs roles/cloudquotas.viewer, which the generation service account has no reason to
-# hold, and generation works perfectly well on the documented default quota. With this absent,
-# veo._quota_check() reports the documented figure as documentation and marks the step
-# unverified rather than failed -- so preflight still exits zero and still gates VEO_ENABLED on
-# the checks that do prove access. Uncomment it only alongside granting that role.
-# google-cloud-quotas>=0.1
-
 # YouTube Data API v3 for the private-upload workflow.
 # The notebook's Cell 4 pickles OAuth credentials to token.pickle. That is not carried over:
 # unpickling executes arbitrary code in the pickle, and the file is an unencrypted refresh token
@@ -79,3 +53,7 @@ faster-whisper>=1.0,<2
 # Autopilot carousel slides (app/carousel.py) are drawn with Pillow on the worker, beside the
 # DejaVu fonts the worker image already installs for FFmpeg's drawtext.
 pillow>=10
+
+# QR codes on every video's end card (storyboard.end_card_props): pure Python, no
+# dependencies, and it writes SVG, so the code stays sharp at any resolution.
+segno>=1.6,<2

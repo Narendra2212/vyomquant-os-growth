@@ -300,7 +300,7 @@ MAX_PASTED_CHARS = 60_000
 def create_project(*, org_id: int, topic: str, pillar: str, created_by: int,
                    script: str = "", direction: str = "", approve_script: bool = False,
                    length: str = "", engine: str = "", voice: str = "",
-                   theme: str = "") -> dict:
+                   theme: str = "", ai_style: str = "") -> dict:
     """Start a project and queue its first stage.
 
     `topic` may be empty, which is the notebook's AUTO mode: the research stage picks within the
@@ -331,6 +331,7 @@ def create_project(*, org_id: int, topic: str, pillar: str, created_by: int,
     from . import looks, storyboard
     artefacts["voice"] = voice if voice in looks.VOICES else looks.DEFAULT_VOICE
     artefacts["theme"] = theme if theme in looks.THEMES else looks.DEFAULT_THEME
+    artefacts["ai_style"] = ai_style if ai_style in looks.AI_STYLES else looks.DEFAULT_AI_STYLE
     artefacts["engine"] = engine if engine in (storyboard.ENGINE, "classic") \
         else storyboard.default_engine()
     # A pasted script is the operator's own words, but a storyboard project still shows its

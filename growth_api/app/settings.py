@@ -61,6 +61,9 @@ class Field:
     help: str = ""
     choices: tuple[str, ...] = ()
     placeholder: str = ""
+    #: For flags: the value the code uses when nothing is stored. The Setup form shows it, so
+    #: saving a section does not silently flip a default-on switch off.
+    default: str = ""
 
     @property
     def secret(self) -> bool:
@@ -84,8 +87,8 @@ class Section:
     links: tuple[tuple[str, str], ...] = field(default_factory=tuple)
 
 
-def _flag(name: str, label: str, help: str = "") -> Field:
-    return Field(name, label, "flag", help)
+def _flag(name: str, label: str, help: str = "", *, on: bool = False) -> Field:
+    return Field(name, label, "flag", help, default="true" if on else "")
 
 
 #: Kept in step with llm.KNOWN_MODELS (not imported: settings loads before llm's client).
@@ -101,8 +104,8 @@ SECTIONS: tuple[Section, ...] = (
         (Field("XAI_API_KEY", "xAI API key", "secret", "From console.x.ai → API keys."),
          *(f for task, label, model, effort in (
              ("TEXT", "Text posts", "grok-4.7", "low"),
-             ("CAROUSEL", "Carousels", "grok-4.7", "medium"),
-             ("VIDEO", "Video research, scripts and storyboards", "grok-4.7", "high"))
+             ("CAROUSEL", "Carousels", "grok-4.7", "low"),
+             ("VIDEO", "Video research, scripts and storyboards", "grok-4.7", "medium"))
            for f in (
              Field(f"XAI_MODEL_{task}", f"{label}: model", "choice",
                    f"Default {model}. If xAI refuses a model, that call falls back to "
@@ -112,7 +115,7 @@ SECTIONS: tuple[Section, ...] = (
                    f"turns reasoning off.", choices=("none", "low", "medium", "high"))))),
         ("Create an API key at console.x.ai.", "Paste it here and save.",
          "Optional: pick a model and reasoning budget per format. The defaults use the newest "
-         "Grok, thinking most for video and least for single posts."),
+         "Grok, thinking more for video than for posts and carousels."),
     ),
     Section(
         "public", "Public address", "foundation",
@@ -171,7 +174,16 @@ SECTIONS: tuple[Section, ...] = (
          Field("VIDEO_VISUAL_SOURCE", "Footage source", "choice",
                "Classic engine only. mixed = your recordings first, Pixabay stock fills the rest.",
                ("mixed", "creative")),
-         _flag("VIDEO_DISCLAIMER_IN_VIDEO", "Burn the risk disclaimer into every video"),
+         _flag("VIDEO_DISCLAIMER_IN_VIDEO", "Burn the risk disclaimer into every video",
+               on=True),
+         _flag("VIDEO_END_CARD", "End every video and Short on a QR code card", on=True),
+         Field("VIDEO_QR_URL", "Where the QR code points", "text",
+               "Default: the product site. Each video adds its own utm_campaign so visits "
+               "from a video's code are counted per video.",
+               placeholder="https://vyomquant.in/"),
+         Field("VIDEO_END_CARD_HEADLINE", "End card headline", "text",
+               "Used when the storyboard has no closing call-to-action line of its own.",
+               placeholder="Try it on VyomQuant"),
          Field("VIDEO_ENGINE", "Video engine", "choice",
                "storyboard = scene-by-scene motion graphics with word-level captions (edit any "
                "scene, only changed scenes re-render). classic = narration over b-roll.",
@@ -200,10 +212,11 @@ SECTIONS: tuple[Section, ...] = (
                "Allows port 8808 from the media worker only.", placeholder="sg-..."),
          Field("GPU_MEDIA_SUBNET_IDS", "Subnets to try (comma-separated)", "text",
                "Spot capacity differs by zone, so list every subnet of the worker's VPC."),
-         _flag("GPU_MEDIA_SPOT", "Use spot instances first (about 60% cheaper)"),
+         _flag("GPU_MEDIA_SPOT", "Use spot instances first (about 60% cheaper)", on=True),
          Field("GPU_MEDIA_IDLE_MINUTES", "Delete the GPU after this many idle minutes", "number",
                placeholder="3"),
-         _flag("VIDEO_AI_FOOTAGE", "Let the storyboard use AI footage scenes (a few per video)"),
+         _flag("VIDEO_AI_FOOTAGE", "Let the storyboard use AI footage scenes (a few per video)",
+               on=True),
          _flag("VIDEO_AI_MUSIC", "Generate background music with ACE-Step 1.5 (check its "
                                  "weights licence first)"),
          Field("HF_TOKEN", "Hugging Face token (optional, for FLUX keyframes)", "secret",

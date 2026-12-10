@@ -75,9 +75,10 @@ MODEL_FAST = os.getenv("XAI_MODEL_FAST", "grok-4.20-0309-non-reasoning")
 #: - text: one post. Short and heavily constrained by the brand brief; voice matters more than
 #:   thinking, so the newest model with a light reasoning budget.
 #: - carousel: 7-9 designed slides as typed JSON (cover, stat, chart, compare, ...). Structure,
-#:   consistent numbers across slides and a narrative arc: a medium budget.
+#:   consistent numbers across slides and a narrative arc; the slide spec carries most of it,
+#:   so a low budget (see the measurements below).
 #: - video: research notes, an 8-10 minute narration, the scene-by-scene storyboard and the
-#:   upload package. The longest, most structured output this app asks for: a high budget.
+#:   upload package. The longest, most structured output this app asks for: a medium budget.
 #:
 #: Each is (setting, default model, default reasoning effort). The setting overrides the model;
 #: XAI_EFFORT_<TASK> (low | medium | high | none) overrides the effort. If xAI refuses the
@@ -85,9 +86,14 @@ MODEL_FAST = os.getenv("XAI_MODEL_FAST", "grok-4.20-0309-non-reasoning")
 #: retired model degrades to the proven default instead of stopping the pipeline.
 TASK_MODELS: dict[str, tuple[str, str, str]] = {
     "text": ("XAI_MODEL_TEXT", "grok-4.7", "low"),
-    "carousel": ("XAI_MODEL_CAROUSEL", "grok-4.7", "medium"),
-    "video": ("XAI_MODEL_VIDEO", "grok-4.7", "high"),
+    "carousel": ("XAI_MODEL_CAROUSEL", "grok-4.7", "low"),
+    "video": ("XAI_MODEL_VIDEO", "grok-4.7", "medium"),
 }
+#: Measured in production (December 2026), one LinkedIn post on grok-4.7: low = 19 s, 721
+#: reasoning tokens, USD 0.013; medium = 96 s, 8,921 reasoning tokens, USD 0.062. With xAI's
+#: own default effort a carousel took 207 s. Reasoning tokens are not capped by
+#: max_output_tokens, so the budget is the cost control: low for posts and carousels, medium
+#: for the four video calls (research, script, storyboard, upload package).
 
 #: Models the Setup page offers, newest first (from xAI's /v1/language-models, December 2026).
 KNOWN_MODELS = ("grok-4.7", "grok-4.6", "grok-4.5", "grok-4.3", "grok-4.20-0309-reasoning",

@@ -568,6 +568,7 @@ def video_overview(user=Depends(require_viewer), msg: str = "", error: str = "")
 <option value="long">Long: 9-11 minutes</option></select></label>
     <label>Narrator <select name=voice>{looks.voice_options()}</select></label>
     <label>Look</label>{looks.theme_picker("theme", looks.DEFAULT_THEME)}
+    <label>AI footage style <select name=ai_style>{looks.ai_style_options()}</select></label>
     <label>Video style <select name=engine>
 <option value="storyboard">Storyboard: scene-by-scene motion graphics, product screens, word-by-word captions (recommended)</option>
 <option value="classic">Classic: narration over stock footage</option></select></label>
@@ -617,7 +618,8 @@ async def video_new_route(request: Request):
                                        length=str(form.get("length") or ""),
                                        engine=str(form.get("engine") or ""),
                                        voice=str(form.get("voice") or ""),
-                                       theme=str(form.get("theme") or ""))
+                                       theme=str(form.get("theme") or ""),
+                                       ai_style=str(form.get("ai_style") or ""))
     except ValueError as exc:
         return _back("/admin/video", error=str(exc))
     except Exception as exc:                                     # pragma: no cover - defensive

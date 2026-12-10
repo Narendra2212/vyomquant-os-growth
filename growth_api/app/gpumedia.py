@@ -48,8 +48,17 @@ SERVER_FILE = Path(__file__).parent / "data" / "gpu_media_server.py"
 #: Video needs more than VRAM: Wan 2.2 with its text encoder was OOM-killed on a 16 GB-RAM
 #: g5.xlarge in production. So video runs on the L40S (48 GB VRAM: no CPU offload at all) or
 #: on 2xlarge sizes (32 GB RAM).
-TYPES = {"voice": ("g6.xlarge", "g4dn.xlarge", "g5.xlarge"),
-         "video": ("g6e.xlarge", "g6.2xlarge", "g5.2xlarge")}
+#: Tried in order, spot first, in every configured subnet. The larger sizes at the end carry
+#: the same GPU with more CPU and RAM: dearer per hour, but in a capacity shortage (seen in
+#: ap-south-1, every smaller size refused in every zone) a dearer machine for a few minutes
+#: beats no video.
+TYPES = {"voice": ("g6.xlarge", "g4dn.xlarge", "g5.xlarge", "g6.2xlarge"),
+         "video": ("g6e.xlarge", "g6.2xlarge", "g5.2xlarge", "g6e.2xlarge", "g6.4xlarge",
+                   "g5.4xlarge")}
+
+#: After AWS has no capacity for any of TYPES, later calls fail at once for this long instead of
+#: each AI scene of the same video walking the whole list again (minutes per scene).
+CAPACITY_COOLDOWN_SECONDS = int(os.getenv("GPU_MEDIA_CAPACITY_COOLDOWN", "600"))
 VRAM = {"g4dn": 16, "g6": 24, "g5": 24, "g6e": 48}
 
 
@@ -260,10 +269,19 @@ def launch(need: str = "voice") -> dict:
                 info = {"instance_id": inst["InstanceId"], "type": itype, "market": market,
                         "ip": inst.get("PrivateIpAddress"), "token": token, "need": need,
                         "launched_at": time.time()}
-                touch(**info)
+                touch(**info, capacity_failed_at=0)
                 log.info("gpu-media: launched %s %s (%s)", market, itype, inst["InstanceId"])
                 return info
+    if any("InsufficientInstanceCapacity" in e or "MaxSpotInstanceCountExceeded" in e
+           for e in errors):
+        touch(capacity_failed_at=time.time())
     raise RuntimeError("Could not launch a GPU instance: " + "; ".join(errors[-6:]))
+
+
+def capacity_wait() -> int:
+    """Seconds left in the cool-down after AWS had no GPU capacity; 0 when launching may run."""
+    failed = float(_state().get("capacity_failed_at") or 0)
+    return max(0, int(failed + CAPACITY_COOLDOWN_SECONDS - time.time()))
 
 
 def _fits(state: dict, need: str) -> bool:
@@ -288,6 +306,11 @@ def ensure_running(need: str = "voice", wait_seconds: int | None = None) -> None
             _ec2().terminate_instances(InstanceIds=[state["instance_id"]])
             alive = False
         if not alive:
+            wait = capacity_wait()
+            if wait:
+                raise RuntimeError(
+                    f"AWS had no GPU capacity in this region a moment ago; not retrying for "
+                    f"{wait // 60 + 1} min. The scene uses its motion-graphics fallback.")
             launch(need)
     wait_seconds = wait_seconds or int(_env("GPU_MEDIA_BOOT_SECONDS", default="1500"))
     deadline = time.monotonic() + wait_seconds

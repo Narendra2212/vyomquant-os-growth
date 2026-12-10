@@ -259,13 +259,16 @@ def _style_form(project: dict, can_edit: bool) -> str:
 
     art = project.get("artefacts") or {}
     voice, theme = looks.voice_of(art), looks.theme_of(art)
+    style = looks.ai_style_of(art)
     if not can_edit:
         return (f"<p class=muted>Narrator: {esc(looks.VOICES[voice]['label'])} · Look: "
-                f"{esc(looks.THEMES[theme]['label'])}</p>")
+                f"{esc(looks.THEMES[theme]['label'])} · AI footage: "
+                f"{esc(looks.AI_STYLES[style]['label'])}</p>")
     return f"""<form method=post action='/admin/video/{project['id']}/style' class=row
       style="gap:10px;align-items:end;flex-wrap:wrap">
   <label>Narrator <select name=voice>{looks.voice_options(voice)}</select></label>
   <label>Look <select name=theme>{looks.theme_options(theme)}</select></label>
+  <label>AI footage <select name=ai_style>{looks.ai_style_options(style)}</select></label>
   <button type=submit>Apply to all scenes</button>
   <span class=muted>Changing the narrator re-voices every scene; changing the look re-renders
   them. Both are free with the default voice; with VoxCPM2 they use GPU minutes.</span>
@@ -400,10 +403,12 @@ async def video_style(project_id: int, request: Request):
     _org_project(project_id)
     form = await request.form()
     voice, theme = str(form.get("voice") or ""), str(form.get("theme") or "")
-    if voice not in looks.VOICES or theme not in looks.THEMES:
-        return _back(project_id, error="Choose a narrator and a look from the lists.")
+    style = str(form.get("ai_style") or "") or looks.DEFAULT_AI_STYLE
+    if voice not in looks.VOICES or theme not in looks.THEMES or style not in looks.AI_STYLES:
+        return _back(project_id, error="Choose a narrator, a look and an AI style from the lists.")
     q("""UPDATE video_projects SET artefacts = artefacts || %s::jsonb, updated_at = now()
-          WHERE id = %s""", (json.dumps({"voice": voice, "theme": theme}), project_id))
+          WHERE id = %s""", (json.dumps({"voice": voice, "theme": theme, "ai_style": style}),
+                             project_id))
     # Scenes count as changed so "Make new version" re-makes them in the new voice and look.
     q("UPDATE video_scenes SET status = 'draft' WHERE project_id = %s", (project_id,))
     audit("video.style", str(project_id), f"{voice}/{theme}")
