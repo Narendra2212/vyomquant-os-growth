@@ -11,6 +11,16 @@ import os
 import re
 
 
+def available() -> bool:
+    """segno is a worker dependency. Without it a slide or video is still made, without the
+    code, rather than failing the whole render."""
+    try:
+        import segno  # noqa: F401
+    except ImportError:
+        return False
+    return True
+
+
 def site() -> str:
     """The platform's address, e.g. https://vyomquant.in."""
     return os.getenv("VIDEO_PRODUCT_SITE", os.getenv("APP_URL", "https://vyomquant.in"))
