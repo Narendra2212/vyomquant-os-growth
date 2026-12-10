@@ -46,7 +46,11 @@ log = logging.getLogger(__name__)
 SCENE_SECONDS = float(os.getenv("VIDEO_SCENE_SECONDS", "9"))
 MAX_SCENES = int(os.getenv("VIDEO_MAX_SCENES", "60"))
 #: Silence after each scene's narration, so cuts do not clip the last word.
-SCENE_PAD = float(os.getenv("VIDEO_SCENE_PAD_SECONDS", "0.25"))
+#: A breath between scenes: the narration stops, the picture settles, then the next idea.
+SCENE_PAD = float(os.getenv("VIDEO_SCENE_PAD_SECONDS", "0.7"))
+#: VoxCPM has no speed control: its narration is slowed with ffmpeg's atempo (pitch kept).
+#: edge-tts is slowed with its own rate instead (VIDEO_TTS_RATE).
+VOICE_TEMPO = float(os.getenv("VIDEO_VOICE_TEMPO", "0.94"))
 #: faster-whisper model for caption timing. tiny.en is ~75 MB and fast on two ARM cores.
 CAPTION_MODEL = os.getenv("VIDEO_CAPTION_MODEL", "tiny.en")
 #: The product site the 'screen' scene may capture. Only paths on this host are fetched.
@@ -158,6 +162,11 @@ Rules:
 - Use "stock" sparingly, for atmosphere only.
 {f'- Use "ai_video" for at least 1 and at most {MAX_AI_SCENES} scenes, where a moving picture helps most (an opening atmosphere shot, a pause between ideas). Never for a scene that carries numbers or steps.' if ai and len(texts) >= 4 else ''}
 - Headlines are 3-8 words. Bullets/steps are 2-6 words each.
+- This is a trading platform: picture the market, not generic tech. For price action, signals,
+  entries, exits, indicators or strategies use "candles" (pick the pattern and indicator that
+  match the words); for how a strategy is built or what happens in order use "flow" with the
+  real block names (e.g. Market feed, RSI(14), RSI < 30, Stop-loss 2%, Paper order). Use one
+  of these in at least every third scene.
 - Show, don't list: when a scene explains a process, a count or something changing over time,
   prefer a visual that builds while it is said -- "tiles" for a count (days, trades, rules),
   "line" for a shape over time (a drawdown, a volatility spike, a stop level), "chart" for a
@@ -507,7 +516,7 @@ def _voice_scenes(project, provider, rows, narrator, total, reused, providers):
     with tempfile.TemporaryDirectory() as tmp:
         for row in rows:
             key = _hash("voice", provider.name, video.tts_voice(), video.TTS_RATE, narrator,
-                        row["narration"])
+                        row["narration"], VOICE_TEMPO)
             cached = cache_get(key)
             if cached:
                 audio, reused = cached, reused + 1
@@ -544,6 +553,21 @@ def _voice_scenes(project, provider, rows, narrator, total, reused, providers):
                           "provider": ", ".join(sorted(providers))}}, {}
 
 
+def calm_tempo(path: Path) -> None:
+    """Slow a narration to VOICE_TEMPO without changing its pitch. In place; a failure keeps
+    the original speed rather than losing the scene's voice."""
+    from . import video
+
+    if not 0.5 <= VOICE_TEMPO < 0.999:
+        return
+    slowed = path.with_name(path.stem + "-calm" + path.suffix)
+    try:
+        video._run_ffmpeg(["-i", str(path), "-af", f"atempo={VOICE_TEMPO:.3f}", str(slowed)])
+        slowed.replace(path)
+    except Exception:  # noqa: BLE001
+        log.warning("could not slow the narration; keeping its speed", exc_info=True)
+
+
 def synthesise_with_fallback(text: str, destination: Path) -> str:
     """The configured provider, then edge-tts when VIDEO_VOICE_FALLBACK allows it. Returns the
     name of the provider that produced the audio, which the video page shows."""
@@ -552,6 +576,8 @@ def synthesise_with_fallback(text: str, destination: Path) -> str:
     provider = video.voice_provider()
     try:
         video._synthesise(text, destination)
+        if provider and provider.name != "edge-tts":
+            calm_tempo(destination)
         return provider.name if provider else "unknown"
     except Exception as exc:  # noqa: BLE001
         fallback = os.getenv("VIDEO_VOICE_FALLBACK", "edge-tts").strip()
@@ -827,10 +853,23 @@ def _render_ai(props: dict, seconds: float, size, out: Path, workdir: Path) -> t
     return "wan2.2", gpu
 
 
+#: Words that keep a stock search on topic. Pixabay matches loosely, so a bare "growth" or
+#: "network" query returned plexus animations and office towers (seen in production).
+TRADING_WORDS = ("stock", "trading", "trader", "market", "chart", "candle", "finance",
+                 "financial", "exchange", "crypto", "bitcoin", "forex", "monitor", "ticker")
+
+
+def trading_query(query: str) -> str:
+    q_ = " ".join((query or "").split())[:60]
+    if not any(w in q_.lower() for w in TRADING_WORDS):
+        q_ = (q_ + " stock market").strip()
+    return q_
+
+
 def _render_stock(props: dict, seconds: float, size, out: Path, workdir: Path) -> str:
     from . import video
 
-    query = props.get("query") or "technology"
+    query = trading_query(props.get("query") or "stock market monitor")
     api_key = os.getenv("PIXABAY_API_KEY", "").strip()
     url = pixabay_pick(query, api_key) if api_key else None
     source = "pixabay"
@@ -1019,7 +1058,7 @@ def _assemble(rows: list[dict], clips: list[Path], audios: list[Path], size, tmp
     inputs, chains = [], []
     # A short dip through the theme's background colour at every cut: scenes flow into each
     # other instead of jumping, and the film's length (and so the narration sync) is unchanged.
-    dip = float(os.getenv("VIDEO_SCENE_FADE_SECONDS", "0.22"))
+    dip = float(os.getenv("VIDEO_SCENE_FADE_SECONDS", "0.35"))
     colour = "#" + (kit.primary or "0x0A1628").lower().replace("0x", "")
     for i, clip in enumerate(clips):
         inputs += ["-i", str(clip)]

@@ -36,7 +36,7 @@ log = logging.getLogger(__name__)
 
 #: Bumped whenever a template's look changes, so cached scene renders made with the old look
 #: are not reused.
-TEMPLATE_VERSION = "5"
+TEMPLATE_VERSION = "6"
 
 HOME = Path(os.getenv("HYPERFRAMES_HOME", "/opt/hyperframes"))
 RENDER_TIMEOUT = int(os.getenv("HYPERFRAMES_TIMEOUT_SECONDS", "900"))
@@ -159,6 +159,21 @@ TEMPLATES: dict[str, dict] = {
                     "level labelled `threshold_label` (e.g. 'your risk limit'); `end_label` "
                     "marks the last point (e.g. 'rule applies'). Always shown as "
                     "illustrative. Never a return, profit or equity-growth story"},
+    "candles": {"label": "Candlestick chart", "visual": "motion",
+                "fields": {"title": 60, "emphasis": 60, "pattern": 12, "indicator": 6,
+                           "marker_label": 30, "note": 90},
+                "use": "any scene about price action, a strategy, an entry or exit, a signal "
+                       "or an indicator: candles build one by one. `pattern` is one of uptrend, "
+                       "downtrend, range, breakout, pullback, volatile; `indicator` is ema, "
+                       "rsi or none (a line over the candles, or an RSI panel under them); "
+                       "`marker_label` flags one candle (e.g. 'RSI crosses 30: rule fires', "
+                       "'stop-loss hit'). The data is a drawn shape, always shown as "
+                       "illustrative; never a profit or performance claim"},
+    "flow": {"label": "Strategy flow (blocks)", "visual": "motion",
+             "fields": {"title": 60, "steps": [6, 22], "note": 90},
+             "use": "how a rule-based strategy is wired, the way the VyomQuant builder works: "
+                    "2-6 blocks connected in order (e.g. Market feed, RSI(14), RSI < 30, "
+                    "Stop-loss 2%, Paper order) that light up one after another"},
     "tiles": {"label": "Counter tiles", "visual": "motion",
               "fields": {"title": 60, "emphasis": 60, "count": 3, "highlight": [6, 3],
                          "label": 30, "note": 90},
@@ -196,12 +211,19 @@ TEMPLATES: dict[str, dict] = {
                "use": "show the real product page at `path` (a path on the product site)"},
     "stock": {"label": "Stock footage", "visual": "stock",
               "fields": {"query": 60, "caption": 90},
-              "use": "atmosphere; `query` is a 2-4 word stock video search"},
+              "use": "real footage for atmosphere; `query` is a 2-4 word stock video search "
+                     "that is about markets and trading (e.g. 'stock market monitor', "
+                     "'trading desk night', 'financial district dusk', 'candlestick screen'), "
+                     "never generic tech, plexus networks or office buildings"},
     "ai_video": {"label": "AI footage (self-hosted Wan 2.2)", "visual": "generated",
                  "fields": {"prompt": 300, "caption": 90},
                  "use": "cinematic b-roll generated on our GPU: `prompt` describes one shot "
-                        "(subject, setting, camera move, lighting); no people, faces, text or "
-                        "logos. Slow and costly: at most a few per video"},
+                        "(subject, setting, camera move, lighting) in the world of markets: a "
+                        "dark trading room lit by rows of out-of-focus monitors, a financial "
+                        "district at dusk, a quiet desk with a glowing laptop at night, server "
+                        "racks with blinking lights, abstract flowing light bars in green and "
+                        "red. No people, faces, readable text, logos, UI or charts (the chart "
+                        "scenes draw those). Slow and costly: at most a few per video"},
 }
 
 
@@ -373,9 +395,15 @@ window.__timelines.main = tl;
 </script></body></html>"""
 
 
+#: Calm by default: elements settle in over ~0.9 s and follow each other at a reading pace.
+#: VIDEO_MOTION_PACE scales both (1.0 calm, 0.7 brisk).
+MOTION_PACE = float(os.getenv("VIDEO_MOTION_PACE", "1.0"))
+
+
 def _stagger(selector: str, at: float = 0.35, step: float = 0.18) -> str:
-    return (f'tl.fromTo("{selector}",{{opacity:0,y:30}},{{opacity:1,y:0,duration:0.5,'
-            f'ease:"power3.out",stagger:{step}}},{at});')
+    dur, step = 0.9 * MOTION_PACE, step * 1.5 * MOTION_PACE
+    return (f'tl.fromTo("{selector}",{{opacity:0,y:24}},{{opacity:1,y:0,duration:{dur:.2f},'
+            f'ease:"power2.out",stagger:{step:.2f}}},{at});')
 
 
 def _num(raw) -> float | None:
@@ -495,6 +523,179 @@ def _line_scene(p: dict, e, portrait: bool, seconds: float, ctx: dict) -> tuple[
     return body, (_stagger(".a", 0.15, 0.2) + _emph_js(seconds) + "".join(js))
 
 
+def candle_series(pattern: str, n: int, seed: int = 7) -> list[tuple[float, float, float, float]]:
+    """(open, high, low, close) for `n` candles shaped like `pattern`. Deterministic (seeded),
+    so a scene renders the same every time and its cache key holds."""
+    import random
+
+    rnd = random.Random(f"{pattern}:{n}:{seed}")
+    drift = {"uptrend": 0.55, "downtrend": -0.55, "range": 0.0, "breakout": 0.0,
+             "pullback": 0.6, "volatile": 0.0}.get(pattern, 0.2)
+    vol = 2.4 if pattern == "volatile" else 1.0
+    price, out = 100.0, []
+    for i in range(n):
+        d = drift
+        if pattern == "breakout" and i > n * 0.65:
+            d = 1.6
+        if pattern == "pullback" and n * 0.5 < i < n * 0.75:
+            d = -1.1
+        if pattern == "range":
+            d = (100 - price) * 0.25
+        o = price
+        c = o + d + rnd.gauss(0, 0.9 * vol)
+        h = max(o, c) + abs(rnd.gauss(0, 0.6 * vol))
+        lo = min(o, c) - abs(rnd.gauss(0, 0.6 * vol))
+        out.append((o, h, lo, c))
+        price = c
+    return out
+
+
+def _candles_scene(p: dict, e, portrait: bool, seconds: float, ctx: dict) -> tuple[str, str]:
+    """Candles that build one by one, an optional EMA line or RSI panel, one flagged candle.
+    Green/red follow trading convention; everything is tagged illustrative."""
+    u = ctx["unit"]
+    n = 22 if portrait else 34
+    pattern = str(p.get("pattern") or "uptrend").strip().lower()
+    data = candle_series(pattern, n)
+    ind = str(p.get("indicator") or "ema").strip().lower()
+    vw = int(ctx["w"] - 2 * (60 if portrait else 200) * u)
+    ch = int((560 if portrait else 400) * u)
+    vol_h = int(70 * u)
+    rsi_h = int(150 * u) if ind == "rsi" else 0
+    gap = int(18 * u)
+    vh = ch + gap + vol_h + (gap + rsi_h if rsi_h else 0)
+    lo = min(c[2] for c in data)
+    hi = max(c[1] for c in data)
+    span = (hi - lo) or 1
+    slot = vw / n
+    body_w = max(4, slot * 0.62)
+
+    def y(v: float) -> float:
+        return round(12 * u + (hi - v) / span * (ch - 24 * u), 1)
+
+    up, down = "#22c55e", ctx["red"]
+    parts = [f'<svg id="cs" width="{vw}" height="{vh}" viewBox="0 0 {vw} {vh}" '
+             f'xmlns="http://www.w3.org/2000/svg" style="overflow:visible">']
+    for gy in range(1, 4):  # faint price grid
+        yy = round(ch * gy / 4, 1)
+        parts.append(f'<line x1="0" y1="{yy}" x2="{vw}" y2="{yy}" stroke="{ctx["fg"]}" '
+                     f'stroke-opacity=".07" stroke-width="1"/>')
+    vols = [abs(c[3] - c[0]) + (c[1] - c[2]) * 0.6 for c in data]
+    vmax = max(vols) or 1
+    for i, (o, h, low, c) in enumerate(data):
+        x = slot * i + slot / 2
+        col = up if c >= o else down
+        top, bot = y(max(o, c)), y(min(o, c))
+        vb = vols[i] / vmax * vol_h
+        parts.append(
+            f'<g class="cd">'
+            f'<line x1="{x:.1f}" y1="{y(h)}" x2="{x:.1f}" y2="{y(low)}" stroke="{col}" '
+            f'stroke-width="{max(1.5, 2 * u):.1f}"/>'
+            f'<rect x="{x - body_w / 2:.1f}" y="{top}" width="{body_w:.1f}" '
+            f'height="{max(2, bot - top):.1f}" rx="{max(1, 2 * u):.1f}" fill="{col}"/>'
+            f'<rect x="{x - body_w / 2:.1f}" y="{ch + gap + vol_h - vb:.1f}" '
+            f'width="{body_w:.1f}" height="{vb:.1f}" fill="{col}" fill-opacity=".35"/></g>')
+    build_at, build_for = 0.5, max(1.4, seconds * 0.6)
+    js = [f'tl.fromTo(".cd",{{opacity:0,y:{int(10 * u)}}},{{opacity:1,y:0,duration:0.35,'
+          f'ease:"power1.out",stagger:{build_for / n:.3f}}},{build_at});']
+    if ind == "ema":
+        k, ema, pts = 2 / (9 + 1), data[0][3], []
+        for i, cand in enumerate(data):
+            ema = cand[3] * k + ema * (1 - k)
+            pts.append(f"{slot * i + slot / 2:.1f},{y(ema)}")
+        length = vw * 1.6
+        parts.append(f'<polyline id="ema" points="{" ".join(pts)}" fill="none" '
+                     f'stroke="{ctx["amber"]}" stroke-width="{max(2, 3 * u):.1f}" '
+                     f'stroke-dasharray="{length:.0f}" stroke-dashoffset="{length:.0f}"/>'
+                     f'<text id="emal" x="{vw - slot * 2:.1f}" y="{y(ema) + 34 * u:.1f}" text-anchor="end" '
+                     f'fill="{ctx["amber"]}" font-size="{int(24 * u)}" font-weight="700">'
+                     f'EMA 9</text>')
+        js.append(f'tl.to("#ema",{{strokeDashoffset:0,duration:{build_for:.2f},ease:"none"}},'
+                  f'{build_at:.2f});tl.fromTo("#emal",{{opacity:0}},{{opacity:1,duration:0.4}},'
+                  f'{build_at + build_for:.2f});')
+    if rsi_h:
+        top0 = ch + gap + vol_h + gap
+        moves = [data[i][3] - data[i - 1][3] for i in range(1, n)]
+        warm = moves[:5] or [0.0]
+        avg_g = sum(max(m, 0) for m in warm) / len(warm)
+        avg_l = sum(max(-m, 0) for m in warm) / len(warm)
+        rsi_pts = []
+        for i, mv in enumerate(moves, start=1):  # Wilder smoothing after a short warm-up
+            avg_g = (avg_g * 5 + max(mv, 0)) / 6
+            avg_l = (avg_l * 5 + max(-mv, 0)) / 6
+            rsi = 100 - 100 / (1 + avg_g / avg_l) if avg_l else 70.0
+            if i >= 4:
+                rsi_pts.append(f"{slot * i + slot / 2:.1f},"
+                               f"{top0 + (100 - rsi) / 100 * rsi_h:.1f}")
+        for lvl in (70, 30):
+            yy = top0 + (100 - lvl) / 100 * rsi_h
+            parts.append(f'<line x1="0" y1="{yy:.1f}" x2="{vw}" y2="{yy:.1f}" '
+                         f'stroke="{ctx["fg"]}" stroke-opacity=".25" stroke-dasharray="6 6"/>'
+                         f'<text x="{vw}" y="{yy - 6 * u:.1f}" text-anchor="end" '
+                         f'fill="{ctx["fg"]}" fill-opacity=".5" font-size="{int(20 * u)}">'
+                         f'{lvl}</text>')
+        parts.append(f'<text x="0" y="{top0 - 6 * u:.1f}" fill="{ctx["acc"]}" '
+                     f'font-size="{int(22 * u)}" font-weight="700">RSI 14</text>'
+                     f'<polyline id="rsi" points="{" ".join(rsi_pts)}" fill="none" '
+                     f'stroke="{ctx["acc"]}" stroke-width="{max(2, 3 * u):.1f}" '
+                     f'stroke-dasharray="{vw * 2:.0f}" stroke-dashoffset="{vw * 2:.0f}"/>')
+        js.append(f'tl.to("#rsi",{{strokeDashoffset:0,duration:{build_for:.2f},ease:"none"}},'
+                  f'{build_at:.2f});')
+    if p.get("marker_label"):
+        mi = int(n * 0.7)
+        mx = slot * mi + slot / 2
+        my = y(data[mi][2]) + 18 * u
+        parts.append(f'<g id="mk"><path d="M{mx:.1f},{my:.1f} l{-12 * u:.1f},{22 * u:.1f} '
+                     f'h{24 * u:.1f} z" fill="{ctx["amber"]}"/><text x="{mx:.1f}" '
+                     f'y="{my + 52 * u:.1f}" text-anchor="middle" fill="{ctx["amber"]}" '
+                     f'font-size="{int(26 * u)}" font-weight="800">{e(p.get("marker_label"))}'
+                     f'</text></g>')
+        js.append(f'tl.fromTo("#mk",{{opacity:0,y:{int(14 * u)}}},{{opacity:1,y:0,duration:0.6,'
+                  f'ease:"back.out(2)"}},{build_at + build_for * 0.72:.2f});')
+    parts.append("</svg>")
+    note = f'<div class="vnote a">{e(p.get("note"))}</div>' if p.get("note") else ""
+    body = (_headline(p, e) + f'<div class="viz">{"".join(parts)}'
+            f'<div class="tag">illustrative chart, not real data</div>{note}</div>')
+    return body, _stagger(".a", 0.15, 0.2) + _emph_js(seconds) + "".join(js)
+
+
+def _flow_scene(p: dict, e, portrait: bool, seconds: float, ctx: dict) -> tuple[str, str]:
+    """Strategy blocks wired in order, lighting up one after another (the builder's model)."""
+    u = ctx["unit"]
+    steps = [s for s in (p.get("steps") or []) if s][:6] or ["Market feed", "Indicator",
+                                                           "Condition", "Risk rule", "Order"]
+    bw = int((640 if portrait else 520) * u)
+    bh = int(96 * u)
+    gap = int(44 * u)
+    blocks, js = [], []
+    total = len(steps)
+    light_for = max(1.2, seconds * 0.6)
+    for i, label in enumerate(steps):
+        arrow = ("" if i == total - 1 else
+                 f'<div class="fa" style="height:{gap}px;display:flex;justify-content:center;'
+                 f'align-items:center;color:{ctx["acc"]};font-size:{int(34 * u)}px">&darr;</div>')
+        blocks.append(
+            f'<div class="fb" style="width:{bw}px;height:{bh}px;margin:0 auto;border-radius:'
+            f'{int(18 * u)}px;border:{max(2, int(3 * u))}px solid {ctx["acc"]}66;background:'
+            f'{ctx["acc"]}14;display:flex;align-items:center;gap:{int(20 * u)}px;padding:0 '
+            f'{int(26 * u)}px;box-sizing:border-box;font-size:{int(36 * u)}px;font-weight:750">'
+            f'<span style="flex:none;width:{int(46 * u)}px;height:{int(46 * u)}px;border-radius:'
+            f'50%;background:{ctx["acc"]};color:{ctx["bg"]};display:flex;align-items:center;'
+            f'justify-content:center;font-size:{int(24 * u)}px">{i + 1}</span>{e(label)}</div>'
+            + arrow)
+        at = 0.6 + light_for * i / total
+        js.append(f'tl.fromTo(".fw > .fb:nth-child({2 * i + 1})",'
+                  f'{{opacity:0,x:-20}},{{opacity:1,x:0,duration:0.6,ease:"power2.out"}},{at:.2f});')
+        js.append(f'tl.to(".fw > .fb:nth-child({2 * i + 1})",{{borderColor:"{ctx["acc"]}",'
+                  f'backgroundColor:"{ctx["acc"]}33",duration:0.4}},{at + 0.3:.2f});')
+    note = f'<div class="vnote a">{e(p.get("note"))}</div>' if p.get("note") else ""
+    body = (_headline(p, e) + f'<div class="viz"><div class="fw">{"".join(blocks)}</div>'
+            f'{note}</div>')
+    js.append(f'tl.fromTo(".fa",{{opacity:0}},{{opacity:1,duration:0.4,'
+              f'stagger:{light_for / total:.2f}}},0.9);')
+    return body, _stagger(".a", 0.15, 0.2) + "".join(js)
+
+
 def _tiles_scene(p: dict, e, portrait: bool, seconds: float, ctx: dict) -> tuple[str, str]:
     """Numbered tiles that fill in one by one, some flagged: a count you can watch grow."""
     try:
@@ -564,6 +765,10 @@ def _template_body(template: str, p: dict, e, portrait: bool, page_label: str,
         return _line_scene(p, e, portrait, seconds, ctx)
     if template == "tiles":
         return _tiles_scene(p, e, portrait, seconds, ctx)
+    if template == "candles":
+        return _candles_scene(p, e, portrait, seconds, ctx)
+    if template == "flow":
+        return _flow_scene(p, e, portrait, seconds, ctx)
     if template == "endcard":
         return _endcard_scene(p, e, portrait, seconds, ctx)
     if template == "bullets" or template == "steps":

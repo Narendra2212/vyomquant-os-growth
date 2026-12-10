@@ -417,3 +417,47 @@ def test_the_video_page_says_when_it_was_made_without_the_gpu():
         "voiceover": {"warning": "No GPU after 180 min of trying"}, "render": {}}})
     assert "Made without the GPU" in html and "180 min" in html
     assert videostudio._quality_warnings({"artefacts": {}}) == ""
+
+
+def test_candles_build_one_by_one_and_are_marked_illustrative():
+    html = hyperframes.compose("candles", {"title": "One rule", "pattern": "pullback",
+                                           "indicator": "rsi",
+                                           "marker_label": "RSI < 30: rule fires"}, 7, PORTRAIT)
+    assert html.count('class="cd"') == 22                   # portrait: 22 candles
+    assert 'id="rsi"' in html and "RSI 14" in html and 'id="mk"' in html
+    assert "illustrative chart, not real data" in html
+    ema = hyperframes.compose("candles", {"title": "t", "indicator": "ema"}, 7, (1920, 1080))
+    assert ema.count('class="cd"') == 34 and 'id="ema"' in ema
+    assert hyperframes.candle_series("uptrend", 10) == hyperframes.candle_series("uptrend", 10)
+
+
+def test_flow_wires_the_blocks_in_order():
+    html = hyperframes.compose("flow", {"title": "Wire it", "steps": [
+        "Market feed", "RSI(14)", "RSI < 30", "Paper order"]}, 7, PORTRAIT)
+    assert html.count('class="fb"') == 4 and html.count('class="fa"') == 3
+    assert html.index("Market feed") < html.index("Paper order")
+
+
+def test_stock_searches_stay_on_trading():
+    assert storyboard.trading_query("growth network") == "growth network stock market"
+    assert storyboard.trading_query("trading desk night") == "trading desk night"
+
+
+def test_the_voice_and_pace_are_calm_by_default():
+    from growth_api.app import video
+
+    assert video.TTS_RATE.startswith("-") and video.WORDS_PER_MINUTE <= 135
+    assert storyboard.SCENE_PAD >= 0.6 and 0.85 <= storyboard.VOICE_TEMPO < 1
+
+
+@pytest.mark.skipif(not FFMPEG, reason="needs ffmpeg")
+def test_calm_tempo_slows_the_voice_without_losing_it(tmp_path, monkeypatch):
+    from growth_api.app import video
+
+    clip = tmp_path / "v.mp3"
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "sine=d=4",
+                    str(clip)], check=True)
+    before = video._probe_duration(clip)
+    storyboard.calm_tempo(clip)
+    after = video._probe_duration(clip)
+    assert after == pytest.approx(before / storyboard.VOICE_TEMPO, rel=0.05)

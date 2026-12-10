@@ -563,7 +563,8 @@ def test_ai_footage_scene_is_generated_on_our_gpu_fitted_and_cached(owner, monke
         local = storage.fetch_to(clip["key"], tmp_path / "out.mp4")
         probe = video.probe_media(local)
         assert (probe["width"], probe["height"]) == (1080, 1920)
-        assert abs(float(probe["duration_s"]) - 4.0) < 0.2      # 2 s shot held to the scene
+        # The 2 s shot is held to the scene (narration + the calm pause after it).
+        assert abs(float(probe["duration_s"]) - storyboard.scene_seconds(row)) < 0.2
         again = storyboard.render_scene(row, (1080, 1920), work, org_id=1)
         assert again.get("cached") and len(seen) == 2           # no second GPU call
     finally:
