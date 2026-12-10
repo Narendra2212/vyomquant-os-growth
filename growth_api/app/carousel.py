@@ -197,7 +197,9 @@ def render(slides: list[dict], *, org_id: int, slug: str, handle: str = "",
         from . import qr
 
         slides = with_closing_cta(slides)
-        qr_url = qr.tracked_url("carousel", qr_campaign(slug))
+        qr_url = qr.tracked_url("carousel", qr_campaign(slug)) if qr.available() else ""
+        if not qr_url:
+            log.warning("segno is not installed here: the closing slide has no QR code")
     else:
         slides, qr_url = slides[:MAX_SLIDES], ""
     blocked = compliance.check("\n".join(_slide_text(s) for s in slides), "internal",

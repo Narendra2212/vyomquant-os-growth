@@ -1004,7 +1004,14 @@ END_CARD_SECONDS = float(os.getenv("VIDEO_END_CARD_SECONDS", "4.5"))
 
 
 def end_card_on() -> bool:
-    return os.getenv("VIDEO_END_CARD", "true").strip().lower() not in ("0", "false", "no", "off")
+    from . import qr
+
+    if os.getenv("VIDEO_END_CARD", "true").strip().lower() in ("0", "false", "no", "off"):
+        return False
+    if not qr.available():
+        log.warning("segno is not installed here: videos end without the QR card")
+        return False
+    return True
 
 
 def qr_url(project_id: int) -> str:

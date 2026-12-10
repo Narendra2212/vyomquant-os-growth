@@ -184,3 +184,14 @@ def test_the_basic_renderer_also_draws_a_scannable_code(tmp_path):
     out = carousel.render_slide({"heading": "Try it", "text": "Backtest first."}, 2, 3,
                                 tmp_path / "s.png", qr_url=url)
     assert cv2.QRCodeDetector().detectAndDecode(cv2.imread(str(out)))[0] == url
+
+
+def test_without_segno_the_carousel_still_renders_just_without_the_code(monkeypatch):
+    """CI and the web image have no segno; a missing QR library must not fail a carousel."""
+    from growth_api.app import carousel, qr, storyboard
+
+    monkeypatch.setattr(qr, "available", lambda: False)
+    assert not storyboard.end_card_on()
+    rows = carousel.render([{"kind": "cover", "heading": "a"},
+                            {"kind": "point", "heading": "b", "text": "c"}], org_id=1, slug="t")
+    assert len(rows) == 3                        # the closing slide is still there

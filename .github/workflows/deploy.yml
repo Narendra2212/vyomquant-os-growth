@@ -70,7 +70,9 @@ jobs:
       - name: Install
         run: |
           pip install -r growth_api/requirements.txt
-          pip install pytest hypothesis httpx pillow
+          # pillow and segno are worker-only (requirements-worker.txt) but the carousel and
+          # end-card tests in the gate draw slides and QR codes with them.
+          pip install pytest hypothesis httpx pillow "segno>=1.6,<2"
       - name: The application imports
         run: python scripts/import_check.py
       - name: Every migration applies, twice
