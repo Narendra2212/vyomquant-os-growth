@@ -87,7 +87,7 @@ FPS = int(os.getenv("VIDEO_FPS", "30"))
 #: Narration speaking rate, words per minute, used to estimate subtitle timing before the audio
 #: exists and to sanity-check script length. Measured from edge-tts output at the default rate;
 #: it is an estimate and the subtitle builder rescales it against the real audio duration.
-WORDS_PER_MINUTE = int(os.getenv("VIDEO_WORDS_PER_MINUTE", "145"))
+WORDS_PER_MINUTE = int(os.getenv("VIDEO_WORDS_PER_MINUTE", "130"))
 
 #: Video lengths. A project carries `artefacts.length = {"kind", "seconds"}`; projects created
 #: before lengths existed have none and are the original long format.
@@ -150,7 +150,7 @@ def tts_voice() -> str:
     if chosen and chosen in looks.VOICES:
         return looks.VOICES[chosen]["edge"]
     return os.getenv("VIDEO_TTS_VOICE", "").strip() or TTS_VOICE
-TTS_RATE = os.getenv("VIDEO_TTS_RATE", "+5%")
+TTS_RATE = os.getenv("VIDEO_TTS_RATE", "-8%")  # calm and clear, not rushed
 
 #: Which speech provider the voiceover stage uses. edge-tts by default, and that default is a
 #: commitment rather than a placeholder: it is free, needs no key, and every existing project
@@ -1248,7 +1248,7 @@ def _broll(project: Project) -> tuple[dict, dict]:
         def fetch(index: int, query: str):
             try:
                 from . import storyboard
-                url = storyboard.pixabay_pick(query, key)
+                url = storyboard.pixabay_pick(storyboard.trading_query(query), key)
                 if not url:
                     return None, query
                 local = Path(tmp) / f"clip{index:02d}.mp4"
