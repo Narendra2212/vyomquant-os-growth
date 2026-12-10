@@ -430,6 +430,47 @@ def cache_put(key: str, kind: str, storage_key: str, meta: dict) -> None:
 
 # ---------------- voice ----------------
 
+#: How long a video waits for AWS to have a GPU before it is made without one (edge-tts voice,
+#: no AI shots, no music). Seen in production: ap-south-1 had no GPU of any size in any zone
+#: for a stretch, and the video quietly shipped in reduced quality.
+GPU_WAIT_MINUTES = int(os.getenv("GPU_MEDIA_WAIT_MINUTES", "180"))
+GPU_RETRY_SECONDS = int(os.getenv("GPU_MEDIA_RETRY_SECONDS", "900"))
+
+
+def need_gpu(project, rows, need: str) -> dict:
+    """Start the GPU the video needs, or wait for one. Returns {} when it is up (or not
+    needed), raises StageDeferred while AWS has no capacity and the wait window is open, and
+    returns {"gpu_unavailable": reason} once the window has passed, so the stage carries on
+    with its fallbacks and the video page says why."""
+    from . import gpumedia, video
+
+    if not gpumedia.auto_launch() or not gpumedia.available()[0]:
+        return {}
+    try:
+        gpumedia.ensure_running(need)
+        q("""UPDATE video_projects SET artefacts = artefacts - 'gpu_wait_since'
+              WHERE id = %s""", (project.id,))
+        return {}
+    except Exception as exc:  # noqa: BLE001 - only a capacity shortage is worth waiting out
+        if not gpumedia.capacity_wait():
+            log.warning("GPU start failed for project %s", project.id, exc_info=True)
+            return {"gpu_unavailable": str(exc)[:300]}
+        row = one("""UPDATE video_projects
+                        SET artefacts = jsonb_set(artefacts, '{gpu_wait_since}',
+                            COALESCE(artefacts->'gpu_wait_since', to_jsonb(%s::float)))
+                      WHERE id = %s RETURNING artefacts->>'gpu_wait_since' AS since""",
+                  (time.time(), project.id))
+        waited = time.time() - float((row or {}).get("since") or time.time())
+        if waited < GPU_WAIT_MINUTES * 60:
+            raise video.StageDeferred(
+                f"AWS has no GPU free in this region right now; trying again in "
+                f"{GPU_RETRY_SECONDS // 60} min (waited {int(waited // 60)} of "
+                f"{GPU_WAIT_MINUTES} min). Voice, AI shots and music need it.",
+                GPU_RETRY_SECONDS) from exc
+        return {"gpu_unavailable": f"No GPU after {GPU_WAIT_MINUTES} min of trying: made with "
+                                   f"the fallbacks (edge-tts voice, no AI shots, no music)."}
+
+
 def voice(project) -> tuple[dict, dict]:
     """Voice every scene, reusing any scene whose text and voice have been voiced before."""
     from . import video
@@ -440,24 +481,24 @@ def voice(project) -> tuple[dict, dict]:
     rows = scenes_of(project.id)
     if not rows:
         raise video.StageBlocked("This video has no scenes. Re-run the storyboard stage.")
-    if provider.name == "voxcpm" and (music_on() or any(
-            r["template"] == "ai_video" for r in rows)):
-        # One GPU instance for the whole video: size it for the footage now, so the render
-        # stage does not replace a voice-only instance with a bigger one.
-        from . import gpumedia
-        try:
-            gpumedia.ensure_running("video")
-        except Exception:  # noqa: BLE001 - voice falls back below; footage retries later
-            log.warning("could not start a video-capable GPU for project %s", project.id,
-                        exc_info=True)
+    gpu_note: dict = {}
+    if provider.name == "voxcpm":
+        # One GPU instance for the whole video: sized for the footage when the video has AI
+        # shots or music, so the render stage does not replace a voice-only instance.
+        need = "video" if (music_on() or any(r["template"] == "ai_video" for r in rows)) \
+            else "voice"
+        gpu_note = need_gpu(project, rows, need)
     total, reused, providers = 0.0, 0, set()
     from . import looks
     narrator = looks.voice_of(project.artefacts)
     token = looks.CURRENT_VOICE.set(narrator)
     try:
-        return _voice_scenes(project, provider, rows, narrator, total, reused, providers)
+        out, extra = _voice_scenes(project, provider, rows, narrator, total, reused, providers)
     finally:
         looks.CURRENT_VOICE.reset(token)
+    if gpu_note:
+        out["voiceover"]["warning"] = gpu_note["gpu_unavailable"]
+    return out, extra
 
 
 def _voice_scenes(project, provider, rows, narrator, total, reused, providers):
@@ -1141,8 +1182,13 @@ def render(project) -> tuple[dict, dict]:
     kit = _themed_kit(theme)
     style = looks.ai_style_of(project.artefacts)
     looks.CURRENT_AI_STYLE.set("cinematic" if style == "auto" else style)
+    gpu_note: dict = {}
+    if (music_on() or (ai_footage_ready() and any(r["template"] == "ai_video" for r in rows))):
+        gpu_note = need_gpu(project, rows, "video")
     out: dict = {"engine": ENGINE, "theme": theme, "voice": looks.voice_of(project.artefacts),
                  "ai_style": looks.CURRENT_AI_STYLE.get()}
+    if gpu_note:
+        out["warning"] = gpu_note["gpu_unavailable"]
     started = time.monotonic()
     rendered = reused = 0
     with tempfile.TemporaryDirectory() as tmp_name:
