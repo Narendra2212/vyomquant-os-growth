@@ -261,3 +261,12 @@ def test_bigger_gpu_sizes_are_tried_after_the_usual_ones():
     video_types = gpumedia.TYPES["video"]
     assert video_types[0] == "g6e.xlarge" and "g6.4xlarge" in video_types
     assert all(t.split(".")[0] in ("g4dn", "g5", "g6", "g6e") for t in video_types)
+
+
+def test_the_end_card_headline_is_the_ask_never_the_last_scenes_words(monkeypatch):
+    """Seen in production: the last scene narrated the risk disclosure, Grok titled it 'No
+    recourse for losses', and that became the QR card's headline."""
+    monkeypatch.delenv("VIDEO_END_CARD_HEADLINE", raising=False)
+    props = storyboard.end_card_props(16, True)
+    assert props["headline"] == "Try it on VyomQuant"
+    assert not hasattr(storyboard, "_closing_headline")

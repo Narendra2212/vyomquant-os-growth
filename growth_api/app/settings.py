@@ -182,7 +182,8 @@ SECTIONS: tuple[Section, ...] = (
                "from a video's code are counted per video.",
                placeholder="https://vyomquant.in/"),
          Field("VIDEO_END_CARD_HEADLINE", "End card headline", "text",
-               "Used when the storyboard has no closing call-to-action line of its own.",
+               "The ask above the QR code on every video's last card. Fixed rather than taken "
+               "from the last scene, whose narration is often the spoken risk disclosure.",
                placeholder="Try it on VyomQuant"),
          Field("VIDEO_ENGINE", "Video engine", "choice",
                "storyboard = scene-by-scene motion graphics with word-level captions (edit any "

@@ -1122,14 +1122,6 @@ def append_end_card(visual: Path, narration: Path, card: Path, seconds: float,
     return joined, padded, total
 
 
-def _closing_headline(rows: list[dict]) -> str:
-    """The storyboard's own closing ask, when it ends on a call-to-action scene."""
-    for row in reversed(rows):
-        if row["template"] == "cta":
-            return str((row["props"] or {}).get("headline") or "")[:60]
-    return ""
-
-
 def render(project) -> tuple[dict, dict]:
     """The render stage for storyboard projects: scenes, assembly, branding, QC."""
     from . import video
@@ -1169,7 +1161,7 @@ def render(project) -> tuple[dict, dict]:
         cta = kit.cta
         if end_card_on():
             try:
-                card = end_card_clip(project, size, tmp, kit, theme, _closing_headline(rows))
+                card = end_card_clip(project, size, tmp, kit, theme)
                 visual, narration, total = append_end_card(visual, narration, card, total,
                                                            size, tmp, "main")
                 out["end_card"] = {"url": qr_url(project.id), "seconds": END_CARD_SECONDS}
@@ -1305,7 +1297,7 @@ def _vertical_short(project, rows, tmp: Path, kit, logo, music) -> dict | None:
         narration, cta = tmp / "short-narration.m4a", kit.cta
         if end_card_on():
             try:
-                card = end_card_clip(project, size, tmp, kit, theme, _closing_headline(rows))
+                card = end_card_clip(project, size, tmp, kit, theme)
                 visual, narration, seconds = append_end_card(visual, narration, card, seconds,
                                                              size, tmp, "short")
                 cta = ""
