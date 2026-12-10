@@ -36,7 +36,7 @@ log = logging.getLogger(__name__)
 
 #: Bumped whenever a template's look changes, so cached scene renders made with the old look
 #: are not reused.
-TEMPLATE_VERSION = "4"
+TEMPLATE_VERSION = "5"
 
 HOME = Path(os.getenv("HYPERFRAMES_HOME", "/opt/hyperframes"))
 RENDER_TIMEOUT = int(os.getenv("HYPERFRAMES_TIMEOUT_SECONDS", "900"))
@@ -437,7 +437,10 @@ def _line_scene(p: dict, e, portrait: bool, seconds: float, ctx: dict) -> tuple[
         parts.append(f'<g id="thr"><line x1="0" y1="{ty}" x2="{vw}" y2="{ty}" '
                      f'stroke="{ctx["red"]}" stroke-opacity=".75" stroke-width="{max(2, int(3 * u))}" '
                      f'stroke-dasharray="{int(14 * u)} {int(10 * u)}"/>'
-                     f'<text x="{vw}" y="{ty + int(40 * u)}" text-anchor="end" fill="{ctx["red"]}" '
+                     # Right-aligned unless the line's own end label sits there.
+                     f'<text x="{0 if p.get("end_label") else vw}" y="{ty + int(40 * u)}" '
+                     f'text-anchor="{"start" if p.get("end_label") else "end"}" '
+                     f'fill="{ctx["red"]}" '
                      f'font-size="{int(28 * u)}" font-weight="700">{e(p.get("threshold_label"))}'
                      f'</text></g>')
         js.append('tl.fromTo("#thr",{opacity:0},{opacity:1,duration:0.5},0.3);')

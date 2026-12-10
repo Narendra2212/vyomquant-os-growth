@@ -23,6 +23,7 @@ import io
 import json
 import os
 import re
+import secrets
 import subprocess
 import tempfile
 import threading
@@ -308,6 +309,10 @@ def image(body: ImageRequest, authorization: str = Header(default="")):
 # ---------------------------------------------------------------- music (ACE-Step 1.5)
 
 ACE_URL = "http://127.0.0.1:8001"
+#: ACE-Step treats ACESTEP_API_KEY="" as a key that must be sent (its check is `is None`), so an
+#: empty value made every call 401. A random per-boot key, sent on every call, is both correct
+#: and keeps the local port closed to anything else on the box.
+ACE_KEY = secrets.token_urlsafe(24)
 
 
 def _start_music():
@@ -315,7 +320,7 @@ def _start_music():
     if not (ACESTEP_DIR / "pyproject.toml").is_file():
         raise HTTPException(503, "ACE-Step 1.5 is not installed on this instance")
     env = {**os.environ, "ACESTEP_API_HOST": "127.0.0.1", "ACESTEP_API_PORT": "8001",
-           "ACESTEP_API_KEY": "", "HF_HOME": str(DATA / "hf")}
+           "ACESTEP_API_KEY": ACE_KEY, "HF_HOME": str(DATA / "hf")}
     proc = subprocess.Popen(["uv", "run", "acestep-api"], cwd=ACESTEP_DIR, env=env,
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     _state["music"] = proc
@@ -333,7 +338,9 @@ def _start_music():
 
 def _ace(path: str, body: dict) -> dict:
     req = urllib.request.Request(f"{ACE_URL}{path}", data=json.dumps(body).encode(),
-                                 headers={"Content-Type": "application/json"}, method="POST")
+                                 headers={"Content-Type": "application/json",
+                                          "Authorization": f"Bearer {ACE_KEY}"},
+                                 method="POST")
     with urllib.request.urlopen(req, timeout=120) as resp:
         return json.loads(resp.read())
 
@@ -365,7 +372,9 @@ def music(body: MusicRequest, authorization: str = Header(default="")):
                 url = first.get("file") or first.get("path")
                 if url.startswith("/"):
                     url = f"{ACE_URL}{url}"
-                with urllib.request.urlopen(url, timeout=300) as resp:
+                audio = urllib.request.Request(
+                    url, headers={"Authorization": f"Bearer {ACE_KEY}"})
+                with urllib.request.urlopen(audio, timeout=300) as resp:
                     return Response(resp.read(), media_type="audio/wav")
             if item.get("status") == 2:
                 raise HTTPException(500, "ACE-Step generation failed")
