@@ -879,3 +879,32 @@ def test_a_running_voice_instance_is_replaced_for_video_work(migrated, monkeypat
     assert gpumedia._fits({"type": "g6e.xlarge"}, "video")
     assert "HF_TOKEN=hf_x" in (monkeypatch.setenv("HF_TOKEN", "hf_x") or
                                gpumedia.boot_script("t", music=False))
+
+
+def test_an_autofilled_email_is_not_taken_for_a_gpu_server(monkeypatch):
+    """A browser once autofilled the owner's e-mail into GPU_MEDIA_URL; every GPU request then
+    went to 'name@example.com/...' and the launched instance idled until it deleted itself."""
+    from growth_api.app import gpumedia, settings
+
+    for name in ("GPU_MEDIA_URL", "VOXCPM_URL"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("GPU_MEDIA_AUTO_LAUNCH", "true")
+    monkeypatch.setattr(gpumedia, "_state", lambda: {"ip": "10.0.0.7"})
+    monkeypatch.setenv("GPU_MEDIA_URL", "someone@example.com")
+    assert gpumedia.url() == f"http://10.0.0.7:{gpumedia.PORT}"
+
+    fld = settings.CATALOGUE["GPU_MEDIA_URL"]
+    with pytest.raises(settings.SettingError):
+        settings.normalise(fld, "someone@example.com")
+    assert settings.normalise(fld, "http://10.0.1.20:8808") == "http://10.0.1.20:8808"
+
+
+def test_setup_inputs_opt_out_of_browser_autofill():
+    from growth_api.app import pipeline, settings
+
+    fld = settings.CATALOGUE["GPU_MEDIA_URL"]
+    text = pipeline._field_input(fld, {"value": "", "is_set": False, "source": "not set"}, "")
+    assert "autocomplete=off" in text
+    secret = pipeline._field_input(settings.CATALOGUE["GPU_MEDIA_API_KEY"],
+                                   {"value": "", "is_set": False, "source": "not set"}, "")
+    assert "autocomplete=new-password" in secret

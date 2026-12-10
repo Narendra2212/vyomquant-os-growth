@@ -594,7 +594,7 @@ JSON keys:
   broll           8-12 short visual search phrases, each 2-4 words, concrete and filmable
   caption_stats   the numbers worth putting on screen, as strings; empty list if none qualify
 """, max_tokens=3000, channel="youtube",
-       knowledge=f"{project.topic or ''} {PILLARS[pillar]}")
+       knowledge=f"{project.topic or ''} {PILLARS[pillar]}", task="video")
 
     topic = (data.get("topic") or project.topic or "Systematic trading, explained").strip()[:200]
     if not data.get("beats"):
@@ -713,7 +713,7 @@ JSON keys:
                      f"narration. Write the full narration this time: about {words_wanted} "
                      f"words, as one continuous text in the narration key.")
         data = llm.complete_json(ask, max_tokens=8000 if not short else 2000,
-                                 channel="youtube", knowledge=knowledge)
+                                 channel="youtube", knowledge=knowledge, task="video")
         narration = _narration_of(data)
         if len(narration.split()) >= minimum:
             break
@@ -778,7 +778,7 @@ JSON keys:
              "broll": "2-4 word visual for stock footage", "overlay": "on-screen text or empty"}}
   short_hook a 45-55 second excerpt for the vertical Short, copied from the script (you may join
              two adjacent sentences), ending on "the full breakdown is on the channel"
-""", max_tokens=8000, channel="youtube", knowledge=f"{title} {direction}")
+""", max_tokens=8000, channel="youtube", knowledge=f"{title} {direction}", task="video")
         sections = [x for x in (data.get("sections") or []) if isinstance(x, dict)
                     and str(x.get("narration") or "").strip()]
         short_hook = str(data.get("short_hook") or "").strip()
@@ -1985,7 +1985,7 @@ JSON keys:
   short_text   an 80-word description for the vertical cut
   thumbnail    four words maximum, for a thumbnail a designer will set
 """, max_tokens=2500, channel="youtube",
-       knowledge=f"{project.topic or ''} {research.get('title') or ''}")
+       knowledge=f"{project.topic or ''} {research.get('title') or ''}", task="video")
 
     description = (data.get("description") or "").strip()
     if chapters:

@@ -88,13 +88,31 @@ def _flag(name: str, label: str, help: str = "") -> Field:
     return Field(name, label, "flag", help)
 
 
+#: Kept in step with llm.KNOWN_MODELS (not imported: settings loads before llm's client).
+_GROK_MODELS = ("grok-4.7", "grok-4.6", "grok-4.5", "grok-4.3", "grok-4.20-0309-reasoning",
+                "grok-4.20-0309-non-reasoning")
+
+
 SECTIONS: tuple[Section, ...] = (
     # ------------------------------------------------------------------ foundation
     Section(
         "ai", "AI writing model (xAI Grok)", "foundation",
         "Writes every post, carousel and video script. Without it nothing is generated.",
-        (Field("XAI_API_KEY", "xAI API key", "secret", "From console.x.ai → API keys."),),
-        ("Create an API key at console.x.ai.", "Paste it here and save."),
+        (Field("XAI_API_KEY", "xAI API key", "secret", "From console.x.ai → API keys."),
+         *(f for task, label, model, effort in (
+             ("TEXT", "Text posts", "grok-4.7", "low"),
+             ("CAROUSEL", "Carousels", "grok-4.7", "medium"),
+             ("VIDEO", "Video research, scripts and storyboards", "grok-4.7", "high"))
+           for f in (
+             Field(f"XAI_MODEL_{task}", f"{label}: model", "choice",
+                   f"Default {model}. If xAI refuses a model, that call falls back to "
+                   f"grok-4.20 non-reasoning.", choices=_GROK_MODELS),
+             Field(f"XAI_EFFORT_{task}", f"{label}: reasoning budget", "choice",
+                   f"Default {effort}. Higher thinks longer and costs more per call; none "
+                   f"turns reasoning off.", choices=("none", "low", "medium", "high"))))),
+        ("Create an API key at console.x.ai.", "Paste it here and save.",
+         "Optional: pick a model and reasoning budget per format. The defaults use the newest "
+         "Grok, thinking most for video and least for single posts."),
     ),
     Section(
         "public", "Public address", "foundation",
@@ -448,6 +466,10 @@ def normalise(fld: Field, raw: str) -> str:
         if not value.startswith("https://"):
             raise SettingError(f"{fld.label} must start with https://.")
         value = value.rstrip("/")
+    if fld.name.endswith("_URL") and not value.startswith(("http://", "https://")):
+        # Browsers autofill a saved login into a text box that sits above a password box;
+        # an e-mail address in GPU_MEDIA_URL once sent every GPU request nowhere.
+        raise SettingError(f"{fld.label} must start with http:// or https://.")
     if fld.name.startswith("CAROUSEL_") and fld.name != "CAROUSEL_HANDLE":
         if not (value.startswith("#") and len(value) in (4, 7)):
             raise SettingError(f"{fld.label} must be a hex colour like #4F8CFF.")
