@@ -368,7 +368,17 @@ def clean_topic(topic: str, direction: str = "") -> tuple[str, str]:
     try:
         data = json.loads(body)
     except ValueError:
-        return raw, direction
+        # Cut off (a stored topic is capped at 500 characters, seen on project 15) or slightly
+        # malformed: read the string fields that are complete.
+        found = re.findall(r'"([A-Za-z_]+)"\s*:\s*"((?:[^"\\]|\\.)*)"', body)
+        if not found:
+            return raw, direction
+        data = {}
+        for key, value in found:
+            if key == "title" and "title" in data:
+                data.setdefault("chapters", []).append(value)   # later titles are chapters
+            else:
+                data.setdefault(key, value)
     if not isinstance(data, dict):
         return raw, direction
     title = next((str(data[k]).strip() for k in ("title", "topic", "headline", "thumbnail_text")
