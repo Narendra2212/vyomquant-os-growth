@@ -168,7 +168,10 @@ Rules:
 - "line" values describe a shape, never performance: no rising equity curves, returns or
   backtest results; a stress or a limit being hit is the honest use.
 - The film ends on its own QR card with the address and the risk disclosure; the "cta" scene
-  before it should say the one next step in a few words.
+  before it should say the one next step in a few words ("Paper trade it first"), never a
+  warning or disclaimer line.
+- A scene whose narration is the spoken risk disclosure is a plain "title" showing those words
+  (headline = the first sentence); never "quote" or "cta".
 
 Scenes:
 {numbered}
@@ -1145,6 +1148,12 @@ def render(project) -> tuple[dict, dict]:
     with tempfile.TemporaryDirectory() as tmp_name:
         tmp = Path(tmp_name)
         clips, audios = [], []
+        # Music right after the voice, while that GPU is still up: asked for after the scenes
+        # (15+ minutes of CPU work), the idle instance had deleted itself and a second one
+        # booted just for the bed (seen in production).
+        planned = sum(scene_seconds(r) for r in rows) + (END_CARD_SECONDS if end_card_on()
+                                                         else 0)
+        early_music = music_bed(project, planned, tmp)
         prepare_gpu_work(rows, size, tmp)
         for row in rows:
             clip = render_scene(row, size, tmp, org_id=project.org_id, theme=theme)
@@ -1179,7 +1188,7 @@ def render(project) -> tuple[dict, dict]:
         music = video._fetch_brand_asset(kit.music_asset_id, project.org_id, tmp / "music",
                                          ("audio",))
         if music is None:
-            music = music_bed(project, total, tmp)
+            music = early_music if early_music is not None else music_bed(project, total, tmp)
             out["music"] = "ace-step" if music else "none"
         else:
             out["music"] = "brand"
@@ -1347,7 +1356,11 @@ def quality_check(path: Path, *, expected_seconds: float, size: tuple[int, int])
         if m:
             lufs = float(m[-1])
             add("loudness", -24 <= lufs <= -9, f"{lufs:.1f} LUFS (aim -16 to -14)", "warn")
-        silences = re.findall(r"silence_duration: ([\d.]+)", log_text)
+        # The end card has no narration by design (music, if any, runs under it): a silence
+        # that starts there is not a gap in the film.
+        card_from = expected_seconds - (END_CARD_SECONDS if end_card_on() else 0) - 0.6
+        silences = [st for st in re.findall(r"silence_start: ([\d.]+)", log_text)
+                    if float(st) < card_from]
         add("no long silences", not silences,
             f"{len(silences)} silence(s) over 2.5s" if silences else "none", "warn")
         blacks = re.findall(r"black_duration:([\d.]+)", log_text)

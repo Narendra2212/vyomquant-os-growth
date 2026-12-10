@@ -270,3 +270,33 @@ def test_the_end_card_headline_is_the_ask_never_the_last_scenes_words(monkeypatc
     props = storyboard.end_card_props(16, True)
     assert props["headline"] == "Try it on VyomQuant"
     assert not hasattr(storyboard, "_closing_headline")
+
+
+def test_ace_step_gets_a_real_key_and_every_call_sends_it():
+    """ACE-Step treats ACESTEP_API_KEY="" as a key to send; every music call got 401 (seen in
+    production). The GPU server now sets a random key and sends it on each call."""
+    src = (Path(storyboard.__file__).parent / "data" / "gpu_media_server.py").read_text()
+    assert '"ACESTEP_API_KEY": ACE_KEY' in src and '"ACESTEP_API_KEY": ""' not in src
+    assert src.count('f"Bearer {ACE_KEY}"') >= 2          # the JSON calls and the audio fetch
+
+
+def test_line_labels_do_not_collide_at_the_end():
+    html = hyperframes.compose("line", {"title": "x", "values": ["5", "4", "3", "2"],
+                                        "threshold": "2", "threshold_label": "your rule",
+                                        "end_label": "rule applies"}, 5, PORTRAIT)
+    thr = html.split('<g id="thr">')[1].split("</g>")[0]
+    assert 'text-anchor="start"' in thr and 'x="0"' in thr
+
+
+@pytest.mark.skipif(not FFMPEG, reason="needs ffmpeg")
+def test_the_silent_end_card_is_not_a_quality_warning(tmp_path):
+    film = tmp_path / "f.mp4"
+    talk = 6.0
+    total = talk + storyboard.END_CARD_SECONDS
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i",
+                    f"color=s=320x568:d={total}", "-f", "lavfi", "-i",
+                    f"sine=f=300:d={talk}", "-af", f"apad=whole_dur={total}", "-shortest",
+                    "-c:v", "libx264", "-c:a", "aac", str(film)], check=True)
+    report = storyboard.quality_check(film, expected_seconds=total, size=(320, 568))
+    silence = next(c for c in report["checks"] if c["name"] == "no long silences")
+    assert silence["ok"], silence
