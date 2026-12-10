@@ -148,3 +148,39 @@ def test_retired_paid_providers_are_gone():
     assert "PEXELS_API_KEY" not in names and "VEO_ENABLED" not in names
     assert "PIXABAY_API_KEY" in names
     assert json.dumps(carouselhtml.prompt_spec())
+
+
+def test_every_carousel_ends_on_one_closing_slide_with_a_qr_to_the_site():
+    from growth_api.app import carousel
+
+    no_cta = [{"kind": "cover", "heading": "a"}, {"kind": "point", "heading": "b"}]
+    assert [s["kind"] for s in carousel.with_closing_cta(no_cta)] == ["cover", "point", "cta"]
+    mid_cta = [{"kind": "cover"}, {"kind": "cta", "heading": "x"}, {"kind": "point"},
+               {"kind": "cta", "heading": "last"}]
+    out = carousel.with_closing_cta(mid_cta)
+    assert [s["kind"] for s in out] == ["cover", "point", "cta"] and out[-1]["heading"] == "last"
+    many = [{"kind": "point", "heading": str(i)} for i in range(15)]
+    out = carousel.with_closing_cta(many)
+    assert len(out) == carousel.MAX_SLIDES and out[-1]["kind"] == "cta"
+
+    html = carouselhtml.compose(out, theme="signal", qr_url="https://vyomquant.in/?x=1")
+    last = html.split('id="s9"')[1]
+    assert "<svg" in last and "Go to vyomquant.in" in last and "Scan to open" in last
+    assert "<svg" not in html.split('id="s9"')[0]          # only the closing slide
+
+
+def test_the_carousel_qr_link_is_tracked_per_carousel():
+    from growth_api.app import carousel, qr
+
+    url = qr.tracked_url("carousel", carousel.qr_campaign("Why Backtests Overfit!"))
+    assert "utm_source=carousel" in url and "utm_campaign=c-why-backtests-overfit" in url
+
+
+def test_the_basic_renderer_also_draws_a_scannable_code(tmp_path):
+    cv2 = pytest.importorskip("cv2")
+    from growth_api.app import carousel
+
+    url = "https://vyomquant.in/?utm_source=carousel&utm_medium=qr&utm_campaign=c-t"
+    out = carousel.render_slide({"heading": "Try it", "text": "Backtest first."}, 2, 3,
+                                tmp_path / "s.png", qr_url=url)
+    assert cv2.QRCodeDetector().detectAndDecode(cv2.imread(str(out)))[0] == url

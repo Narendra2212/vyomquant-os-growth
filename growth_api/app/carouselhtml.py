@@ -56,7 +56,7 @@ def _list(value, limit: int) -> list[str]:
     return [" ".join(str(v).split())[:90] for v in (value or []) if str(v).strip()][:limit]
 
 
-def _slide_body(s: dict, n: int, total: int, e) -> str:
+def _slide_body(s: dict, n: int, total: int, e, qr: dict | None = None) -> str:
     kind = s["kind"]
     heading = e(s.get("heading") or s.get("title") or "")
     text = e(s.get("text") or s.get("subtitle") or "")
@@ -102,6 +102,14 @@ def _slide_body(s: dict, n: int, total: int, e) -> str:
         return (f'<div class="center"><h2>{heading}</h2><div class="cols">'
                 f'{col(s.get("left_title"), s.get("left_items"), "l")}'
                 f'{col(s.get("right_title"), s.get("right_items"), "r")}</div></div>')
+    if kind == "cta" and qr:
+        # The closing slide sends people to the platform: the ask, a code to scan, and the
+        # address as a button, so it works whether they scan, tap the link in bio or type it.
+        return (f'<div class="center ctabox qrcta"><h1 class="hook">{heading}</h1>'
+                f'<p class="lead">{text}</p>'
+                f'<div class="qrbox" style="padding:{qr["pad"]}px">{qr["svg"]}</div>'
+                f'<div class="scan">Scan to open</div>'
+                f'<div class="button">Go to {e(qr["site"])} &rarr;</div></div>')
     if kind == "cta":
         return (f'<div class="center ctabox"><h1 class="hook">{heading}</h1>'
                 f'<div class="bar mid"></div><p class="lead">{text}</p>'
@@ -111,9 +119,19 @@ def _slide_body(s: dict, n: int, total: int, e) -> str:
             f'<p class="lead">{text}</p></div>')
 
 
+QR_BOX = 330   # px on the 1080x1350 slide: large enough to scan from a phone held at arm's length
+
+
 def compose(slides: list[dict], *, theme: str = looks.DEFAULT_THEME, handle: str = "",
-            brand: str = "VyomQuant", disclaimer: str = "") -> str:
-    """One composition, one second per slide."""
+            brand: str = "VyomQuant", disclaimer: str = "", qr_url: str = "") -> str:
+    """One composition, one second per slide. With `qr_url`, the closing `cta` slide carries a
+    QR code to it and a 'Go to <site>' button."""
+    from . import qr as qrcode
+
+    code = None
+    if qr_url:
+        svg, pad = qrcode.svg(qr_url, QR_BOX)
+        code = {"svg": svg, "pad": pad, "site": qrcode.site_label()}
     t = looks.THEMES.get(theme, looks.THEMES[looks.DEFAULT_THEME])
     bg, acc, fg = _hex(t["primary"]), _hex(t["accent"]), _hex(t["text"])
     font = t["font"]
@@ -133,7 +151,8 @@ def compose(slides: list[dict], *, theme: str = looks.DEFAULT_THEME, handle: str
             f'<div class="orb b"></div><div class="grid"></div>'
             f'<div class="top"><span class="brand">{e(brand)}</span>'
             f'<span class="count">{i + 1}/{total}</span></div>'
-            f'{_slide_body(s, i if s["kind"] == "point" else i + 1, total, e)}'
+            f'{_slide_body(s, i if s["kind"] == "point" else i + 1, total, e,
+                           code if i == total - 1 else None)}'
             f'<div class="bottom"><span class="handle">{e(handle)}</span>'
             f'<span class="dots">{dots}</span></div>{foot}</div>')
     card = "#ffffff" if light else "#ffffff0d"
@@ -186,6 +205,14 @@ h2{{font-size:70px;line-height:1.08;margin:0 0 34px;font-weight:850}}
 .col h3{{margin:0 0 18px;font-size:46px;color:{acc}}}
 .col ul{{margin:0;padding-left:34px;font-size:38px;line-height:1.45}}
 .ctabox{{text-align:center;align-items:center}}
+.qrcta{{top:150px;bottom:200px}}
+.qrcta .hook{{font-size:74px}}
+.qrcta .lead{{font-size:38px;margin-top:22px}}
+.qrbox{{width:{QR_BOX}px;box-sizing:border-box;background:#fff;border-radius:28px;
+ margin-top:34px;box-shadow:0 18px 50px #0007}}
+.qrbox svg{{display:block;width:100%;height:auto}}
+.scan{{margin-top:16px;font-size:28px;font-weight:700;opacity:.75;letter-spacing:.04em}}
+.qrcta .button{{margin-top:22px;padding:24px 56px;font-size:42px}}
 .button{{margin-top:56px;padding:30px 70px;border-radius:999px;background:{acc};color:{bg};
  font-size:44px;font-weight:850}}
 .swipe{{position:absolute;right:84px;bottom:150px;font-size:34px;font-weight:700;opacity:.8}}
@@ -208,12 +235,13 @@ h2{{font-size:70px;line-height:1.08;margin:0 0 34px;font-weight:850}}
 
 
 def render(slides: list[dict], out_dir: Path, *, theme: str, handle: str, brand: str,
-           disclaimer: str) -> list[Path]:
+           disclaimer: str, qr_url: str = "") -> list[Path]:
     """Render every slide to `out_dir/slide-N.png` in one HyperFrames pass."""
     binary = hyperframes._bin()
     if not binary:
         raise RuntimeError(hyperframes.available()[1])
-    markup = compose(slides, theme=theme, handle=handle, brand=brand, disclaimer=disclaimer)
+    markup = compose(slides, theme=theme, handle=handle, brand=brand, disclaimer=disclaimer,
+                     qr_url=qr_url)
     out_dir.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="hfc-") as tmp:
         project = Path(tmp)
@@ -261,5 +289,6 @@ def prompt_spec() -> str:
                   "values": "plain numbers matching labels", "unit": "%, s, ₹ ..."},
         "compare": {"heading": "max 7 words", "left_title": "x", "left_items": "2-4",
                     "right_title": "y", "right_items": "2-4"},
-        "cta": {"heading": "max 8 words", "text": "max 20 words", "button": "2-4 words"},
+        "cta": {"heading": "max 7 words: a direct ask to go to the platform now",
+                "text": "max 16 words: the one thing they can do there today"},
     }, indent=1)

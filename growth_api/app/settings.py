@@ -237,6 +237,8 @@ SECTIONS: tuple[Section, ...] = (
         "Designed 1080×1350 slides (cover, points, checklists, big numbers, charts, quotes, "
         "call to action) for Instagram, LinkedIn, Facebook and Threads carousels.",
         (Field("CAROUSEL_HANDLE", "Handle printed on slides", "text", placeholder="@vyomquant"),
+         _flag("CAROUSEL_QR", "End every carousel on a slide with a QR code to the site",
+               on=True),
          Field("CAROUSEL_THEME", "Default look", "choice",
                "Each plan can pick its own look on the Create page.",
                ("midnight", "aurora", "clean", "terminal", "sunset"))),

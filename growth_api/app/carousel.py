@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import tempfile
 from pathlib import Path
 
@@ -98,8 +99,9 @@ def _fit(draw, text: str, path: str, start: int, minimum: int, width: int, heigh
 
 
 def render_slide(slide: dict, index: int, total: int, destination: Path, *,
-                 handle: str = "", disclaimer: str = "") -> Path:
-    """Draw one slide to a PNG. `slide` has `heading` and `text`."""
+                 handle: str = "", disclaimer: str = "", qr_url: str = "") -> Path:
+    """Draw one slide to a PNG. `slide` has `heading` and `text`; with `qr_url` the slide also
+    carries a QR code to it and the site address (the closing slide)."""
     from PIL import Image, ImageDraw, ImageFont
 
     colours = palette()
@@ -119,8 +121,21 @@ def render_slide(slide: dict, index: int, total: int, destination: Path, *,
         y += 40
     body = str(slide.get("text") or "").strip()
     footer_top = SIZE[1] - MARGIN - (150 if disclaimer else 60)
+    if qr_url:
+        from . import qr
+
+        side = 330
+        top = footer_top - side - 90
+        image.paste(qr.image(qr_url, side), ((SIZE[0] - side) // 2, top))
+        label = f"Go to {qr.site_label()}"
+        font = ImageFont.truetype(bold, 44)
+        draw.text(((SIZE[0] - draw.textlength(label, font=font)) / 2, top + side + 24), label,
+                  font=font, fill=colours["accent"])
+        footer_top_text = top - 30          # the body text stops above the code
+    else:
+        footer_top_text = footer_top
     if body:
-        font, lines, size = _fit(draw, body, regular, 56, 30, width, footer_top - y - 20)
+        font, lines, size = _fit(draw, body, regular, 56, 30, width, footer_top_text - y - 20)
         for line in lines:
             draw.text((MARGIN, y), line, font=font, fill=colours["fg"])
             y += int(size * 1.3)
@@ -144,6 +159,26 @@ def _slide_text(slide: dict) -> str:
     return " ".join(str(p) for p in parts if p and isinstance(p, (str, int, float)))
 
 
+#: The closing slide when the copy did not end on one. Every carousel ends by sending people
+#: to the platform, with a QR code to it.
+DEFAULT_CTA = {"kind": "cta", "heading": "Try it yourself on VyomQuant",
+               "text": "Backtest and paper trade your own rules before risking real money."}
+
+
+def with_closing_cta(slides: list[dict]) -> list[dict]:
+    """The slides, ending on exactly one `cta` slide, within MAX_SLIDES."""
+    slides = [s for s in slides if isinstance(s, dict)]
+    closing = slides[-1] if slides and str(slides[-1].get("kind") or "") == "cta" \
+        else dict(DEFAULT_CTA)
+    body = [s for s in slides[:-1] if str(s.get("kind") or "") != "cta"] \
+        if closing is slides[-1] else [s for s in slides if str(s.get("kind") or "") != "cta"]
+    return body[:MAX_SLIDES - 1] + [closing]
+
+
+def qr_campaign(slug: str) -> str:
+    return "c-" + (re.sub(r"[^a-z0-9-]+", "-", (slug or "").lower()).strip("-")[:40] or "x")
+
+
 def render(slides: list[dict], *, org_id: int, slug: str, handle: str = "",
            theme: str = "") -> list[dict]:
     """Render every slide and store each as a `media_assets` image. Returns the rows in order.
@@ -155,9 +190,16 @@ def render(slides: list[dict], *, org_id: int, slug: str, handle: str = "",
     from . import carouselhtml, compliance, looks, storage
     from .db import one
 
-    slides = [s for s in slides if isinstance(s, dict) and _slide_text(s).strip()][:MAX_SLIDES]
+    slides = [s for s in slides if isinstance(s, dict) and _slide_text(s).strip()]
     if len(slides) < 2:
         raise ValueError("A carousel needs at least two slides.")
+    if os.getenv("CAROUSEL_QR", "true").strip().lower() not in ("0", "false", "no", "off"):
+        from . import qr
+
+        slides = with_closing_cta(slides)
+        qr_url = qr.tracked_url("carousel", qr_campaign(slug))
+    else:
+        slides, qr_url = slides[:MAX_SLIDES], ""
     blocked = compliance.check("\n".join(_slide_text(s) for s in slides), "internal",
                                kind="internal")
     if not blocked.ok:
@@ -174,7 +216,7 @@ def render(slides: list[dict], *, org_id: int, slug: str, handle: str = "",
                 paths = carouselhtml.render(slides, Path(tmp) / "html", theme=theme,
                                             handle=handle,
                                             brand=os.getenv("VIDEO_BRAND_NAME", "VyomQuant"),
-                                            disclaimer=compliance.ASCI_FULL)
+                                            disclaimer=compliance.ASCI_FULL, qr_url=qr_url)
             except Exception:  # noqa: BLE001 - the Pillow renderer below still works
                 log.exception("designed carousel render failed; using the basic renderer")
                 paths = []
@@ -191,7 +233,8 @@ def render(slides: list[dict], *, org_id: int, slug: str, handle: str = "",
                          or "\n".join(slide.get("items") or [])}
                 paths.append(render_slide(plain, index, len(slides),
                                           Path(tmp) / f"slide-{index + 1}.png", handle=handle,
-                                          disclaimer=compliance.ASCI_SHORT if last else ""))
+                                          disclaimer=compliance.ASCI_SHORT if last else "",
+                                          qr_url=qr_url if last else ""))
         for index, path in enumerate(paths):
             stored = storage.save_path(path, org_id=org_id, kind="image",
                                        filename=f"{slug}-slide-{index + 1}.png")
