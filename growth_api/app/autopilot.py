@@ -113,16 +113,34 @@ def pick_topic(plan: dict, index: int) -> str:
     return topic[:300]
 
 
+def _pick_topic_with_source(plan: dict, index: int) -> tuple[str, int | None]:
+    """Select an eligible approved crypto news story when enabled, else fall back to pool/LLM.
+
+    Any failure in the crypto news subsystem is logged and ignored so existing autopilot plans
+    never stop running.
+    """
+    try:
+        from .crypto_news import content_bridge
+
+        chosen = content_bridge.select_autopilot_topic(plan)
+        if chosen is not None:
+            return chosen
+    except Exception:  # noqa: BLE001 - autopilot must keep operating if crypto news fails
+        log.exception("crypto_news topic selection failed for plan %s; falling back", plan.get("id"))
+    return pick_topic(plan, index), None
+
+
 # ---------------------------------------------------------------------------------------------
 # the sweep (producer) and the handler (worker)
 # ---------------------------------------------------------------------------------------------
 
 def _record(plan: dict, status: str, detail: str, *, topic: str = "", angle: str = "",
-            item_id: int | None = None) -> dict:
+            item_id: int | None = None, crypto_news_story_id: int | None = None) -> dict:
     return one("""INSERT INTO autopilot_runs (org_id, plan_id, item_id, topic, angle, status,
-                                             detail)
-                  VALUES (%s,%s,%s,%s,%s,%s,%s) RETURNING *""",
-               (plan["org_id"], plan["id"], item_id, topic[:300], angle, status, detail[:1000]))
+                                             detail, crypto_news_story_id)
+                  VALUES (%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *""",
+               (plan["org_id"], plan["id"], item_id, topic[:300], angle, status, detail[:1000],
+                crypto_news_story_id))
 
 
 def _owner_of(plan: dict) -> dict | None:
@@ -267,7 +285,7 @@ def run_plan(plan_id: int) -> dict:
 
     angle = pick_angle(plan, index)
     try:
-        topic = pick_topic(plan, index)
+        topic, news_story_id = _pick_topic_with_source(plan, index)
     except Exception as exc:  # noqa: BLE001
         _retry_soon(plan_id)
         _record(plan, "failed", f"Could not choose a topic: {exc}", angle=angle)
@@ -276,15 +294,15 @@ def run_plan(plan_id: int) -> dict:
     chosen, skipped = _usable_destinations(plan)
     if not chosen:
         _record(plan, "skipped", "No usable destination. " + "; ".join(skipped), topic=topic,
-                angle=angle)
+                angle=angle, crypto_news_story_id=news_story_id)
         return {"skipped": "no usable destination", "reasons": skipped}
 
     fmt = plan.get("format") or "text"
     if fmt == "video":
-        return _start_video(plan, user, topic, angle, skipped)
+        return _start_video(plan, user, topic, angle, skipped, crypto_news_story_id=news_story_id)
     if fmt == "carousel":
         run = _record(plan, "rendering", "Rendering carousel slides on the worker.",
-                      topic=topic, angle=angle)
+                      topic=topic, angle=angle, crypto_news_story_id=news_story_id)
         jobs.enqueue("autopilot_carousel", {"run_id": run["id"]}, org_id=plan["org_id"],
                      idempotency_key=f"autopilot:carousel:{run['id']}", max_attempts=3)
         return {"status": "rendering", "run_id": run["id"]}
@@ -293,10 +311,11 @@ def run_plan(plan_id: int) -> dict:
     if not entries:
         _retry_soon(plan_id)
         _record(plan, "failed", "No draft could be generated. " + "; ".join(failed),
-                topic=topic, angle=angle)
+                topic=topic, angle=angle, crypto_news_story_id=news_story_id)
         return {"failed": "no drafts", "reasons": failed}
     item, status, detail = _file(plan, user, topic, angle, entries, skipped + failed)
-    _record(plan, status, detail, topic=topic, angle=angle, item_id=item["id"])
+    _record(plan, status, detail, topic=topic, angle=angle, item_id=item["id"],
+            crypto_news_story_id=news_story_id)
     return {"item_id": item["id"], "status": status, "destinations": len(entries),
             "not_drafted": skipped + failed}
 
@@ -493,7 +512,8 @@ def autopilot_carousel_job(job: dict) -> dict:
 # video format: the video pipeline renders; the sweep files when it is done
 # ---------------------------------------------------------------------------------------------
 
-def _start_video(plan: dict, user: dict, topic: str, angle: str, skipped: list[str]) -> dict:
+def _start_video(plan: dict, user: dict, topic: str, angle: str, skipped: list[str],
+                 *, crypto_news_story_id: int | None = None) -> dict:
     from . import video
 
     missing = [f"{k}: {why}" for k, (ok, why) in video.capabilities().items()
@@ -515,9 +535,10 @@ def _start_video(plan: dict, user: dict, topic: str, angle: str, skipped: list[s
     if skipped:
         detail += " Not used: " + "; ".join(skipped)
     run = one("""INSERT INTO autopilot_runs (org_id, plan_id, topic, angle, status, detail,
-                                             video_project_id)
-                 VALUES (%s,%s,%s,%s,'rendering',%s,%s) RETURNING *""",
-              (plan["org_id"], plan["id"], topic[:300], angle, detail[:1000], project["id"]))
+                                             video_project_id, crypto_news_story_id)
+                 VALUES (%s,%s,%s,%s,'rendering',%s,%s,%s) RETURNING *""",
+              (plan["org_id"], plan["id"], topic[:300], angle, detail[:1000], project["id"],
+               crypto_news_story_id))
     return {"status": "rendering", "run_id": run["id"], "video_project_id": project["id"]}
 
 

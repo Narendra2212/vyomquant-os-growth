@@ -322,6 +322,14 @@ return [{json: {count, text}}];""", r)
              "`+`\\n${$env.GROWTH_PUBLIC_URL}/admin/jobs`", (gate, 0))
     w.save("16_background_work.json")
 
+    # 17 Crypto news intelligence ingestion (every 10 minutes).
+    # Downstream clustering, categorization, scoring, verification and snapshots run automatically
+    # via the durable PostgreSQL job queue (chained from ingest and ticked by workflow 16).
+    w = WF("17 Crypto news intelligence (every 10 minutes)")
+    t = w.cron("Every 10 minutes", "*/10 * * * *")
+    w.api("Ingest crypto news", "POST", "/crypto-news/ingest", t)
+    w.save("17_crypto_news.json")
+
     print("written:", sorted(p.name for p in OUT.glob("*.json")))
 
 

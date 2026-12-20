@@ -210,6 +210,9 @@ app.include_router(postizui.router)
 app.include_router(reviewui.router)
 app.include_router(workspaces.router)
 
+from .crypto_news import routes as crypto_news_routes
+app.include_router(crypto_news_routes.router)
+
 JOIN_URL = f"{affiliates.PUBLIC_URL}/join"
 
 

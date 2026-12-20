@@ -147,7 +147,7 @@ def handler(kind: str):
 #: failure mode of a typo here is a missing handler, which `run_one` reports loudly.
 _HANDLER_MODULES = ("notify", "tasks", "media", "publishing", "video", "crmsync",
                     "creative", "obsdevice", "social.sweeps", "autopilot", "webhooks",
-                    "social.inbox", "social.plugs")
+                    "social.inbox", "social.plugs", "crypto_news.jobs")
 
 #: Recurring work that has no other producer: (module, function) called at the start of every
 #: tick. Named rather than scanned, for the same reason as `_HANDLER_MODULES`.
@@ -173,7 +173,8 @@ _SWEEPS: tuple[tuple[str, str], ...] = (("publishing", "sweep_due"),
                                         ("social.inbox", "sweep_comments"),
                                         ("social.plugs", "sweep_plugs"),
                                         ("webhooks", "sweep_events"),
-                                        ("gpumedia", "sweep_idle"))
+                                        ("gpumedia", "sweep_idle"),
+                                        ("crypto_news.jobs", "sweep"))
 
 
 def run_sweeps() -> list[str]:

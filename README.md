@@ -300,3 +300,13 @@ still approves through the gate and then schedules. Carousel and video plans nee
 (`docker-compose.worker.yml`). Variables are listed in `.env.example`; set them with
 `scripts/aws_set_secrets.sh`. TikTok and Pinterest are not implemented: both need a platform audit
 or approval before API posts are public.
+
+**Crypto News Intelligence Engine** (`/admin/crypto-news`, `growth_api/app/crypto_news/`):
+discovers, normalizes, deduplicates, clusters, categorizes (20 categories + anti-false-positive
+asset symbols), scores (separate Trend and VyomQuant Relevance scores with historical snapshots),
+and tracks verification for crypto news from 24 pre-seeded Tier 1/Tier 2/topic RSS feeds. Syndicated
+copies never inflate independent source counts or corroboration. Approved stories feed into the
+existing content autopilot, draft compliance gate, and video pipeline (`video.create_project`).
+Background jobs run on the existing PostgreSQL queue, triggered by `16_background_work.json` and
+`17_crypto_news.json`. See `docs/crypto-news/` for architecture, API, config, operations, and tests.
+

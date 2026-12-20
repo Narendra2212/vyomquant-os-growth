@@ -310,7 +310,8 @@ MAX_PASTED_CHARS = 60_000
 def create_project(*, org_id: int, topic: str, pillar: str, created_by: int,
                    script: str = "", direction: str = "", approve_script: bool = False,
                    length: str = "", engine: str = "", voice: str = "",
-                   theme: str = "", ai_style: str = "") -> dict:
+                   theme: str = "", ai_style: str = "",
+                   extra_artefacts: dict | None = None) -> dict:
     """Start a project and queue its first stage.
 
     `topic` may be empty, which is the notebook's AUTO mode: the research stage picks within the
@@ -334,7 +335,7 @@ def create_project(*, org_id: int, topic: str, pillar: str, created_by: int,
         raise ValueError(f"The pasted script has {len(script.split())} words; a video needs at "
                          f"least {MIN_PASTED_WORDS}. Paste the full script, or leave it empty "
                          f"to have one written.")
-    artefacts = {}
+    artefacts = dict(extra_artefacts) if extra_artefacts else {}
     if script:
         artefacts["user_script"] = script
     if (direction or "").strip():

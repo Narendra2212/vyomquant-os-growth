@@ -63,6 +63,7 @@ class NavGroup:
 #: within each group, so no role sees an entry move relative to the old horizontal nav.
 FIRST_PARTY: tuple[PageEntry, ...] = (
     PageEntry("dashboard", "/admin", "Dashboard", "viewer", "Growth", 10),
+    PageEntry("crypto_news", "/admin/crypto-news", "Crypto News", "viewer", "Growth", 15),
     # Task management. 'viewer' because a member must reach their own assignments; the team
     # dashboard and every write are gated inside tasks.py, where the rule can express "the
     # person this task is assigned to" -- which a route-level role floor cannot.

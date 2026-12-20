@@ -135,6 +135,24 @@ SECTIONS: tuple[Section, ...] = (
                "Comma-separated, up to four.", placeholder="trading,python,crypto,algotrading")),
     ),
     Section(
+        "crypto_news", "Crypto News Intelligence", "foundation",
+        "Automated RSS/Atom discovery, deduplication, clustering, trending & VyomQuant relevance scoring.",
+        (_flag("CRYPTO_NEWS_ENABLED", "Enable Crypto News ingestion & scoring", on=True),
+         _flag("CRYPTO_NEWS_AUTOPILOT_ENABLED", "Allow autopilot to select approved trending crypto news"),
+         _flag("CRYPTO_NEWS_REQUIRE_REVIEW", "Require editorial review/corroboration before publishing", on=True),
+         _flag("CRYPTO_NEWS_AI_ENRICHMENT_ENABLED", "Enable optional AI enrichment (disabled by default)"),
+         Field("CRYPTO_NEWS_INGEST_INTERVAL_SECONDS", "Ingestion interval (seconds)", "number",
+               "Default 600 (10 minutes)."),
+         Field("CRYPTO_NEWS_SCORING_INTERVAL_SECONDS", "Scoring interval (seconds)", "number",
+               "Default 900 (15 minutes)."),
+         Field("CRYPTO_NEWS_SNAPSHOT_INTERVAL_SECONDS", "Snapshot interval (seconds)", "number",
+               "Default 1800 (30 minutes)."),
+         Field("CRYPTO_NEWS_MIN_TREND_SCORE", "Minimum trend score for autopilot", "number",
+               "0-100. Default 50."),
+         Field("CRYPTO_NEWS_MIN_RELEVANCE_SCORE", "Minimum relevance score for autopilot", "number",
+               "0-100. Default 60.")),
+    ),
+    Section(
         "postiz", "Postiz relay (one connection for every platform)", "foundation",
         "Posts to X, LinkedIn, Facebook, Instagram, Threads, YouTube, TikTok, Pinterest, Reddit, "
         "Bluesky, Mastodon and more through Postiz, which has already passed each platform's "
