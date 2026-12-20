@@ -307,7 +307,10 @@ def run_plan(plan_id: int) -> dict:
                      idempotency_key=f"autopilot:carousel:{run['id']}", max_attempts=3)
         return {"status": "rendering", "run_id": run["id"]}
 
-    entries, failed = _draft_all(topic, angle, chosen)
+    # A one-off plan created by Content Studio carries the editorial brief in `direction` (044).
+    # A scheduled plan leaves it empty, so `topic + ""` is the prompt it has always built.
+    context = f"\n\n{plan['direction']}" if (plan.get("direction") or "").strip() else ""
+    entries, failed = _draft_all(topic, angle, chosen, context=context)
     if not entries:
         _retry_soon(plan_id)
         _record(plan, "failed", "No draft could be generated. " + "; ".join(failed),
@@ -663,7 +666,7 @@ def sweep() -> int:
 def run_once(*, org_id: int, user: dict, fmt: str, destination_ids: list[int], topic: str = "",
              angle: str = "educational", auto_approve: bool = False,
              approve_script: bool = False, length: str = "", look: str = "",
-             voice: str = "", ai_style: str = "") -> dict:
+             voice: str = "", ai_style: str = "", direction: str = "") -> dict:
     """Generate one piece of content now, through exactly the path a scheduled plan takes.
 
     Backed by a one-off plan row so the run, its retries and its result appear in the same run
@@ -684,15 +687,16 @@ def run_once(*, org_id: int, user: dict, fmt: str, destination_ids: list[int], t
                    (org_id, name, enabled, destination_ids, topics, angles, posts_per_week,
                     post_hour_utc, auto_approve, created_by, format, one_off, next_due_at,
                     approve_script, video_length, carousel_theme, video_theme, video_voice,
-                    video_ai_style)
-                 VALUES (%s,%s,true,%s,%s,%s,1,%s,%s,%s,%s,true,now(),%s,%s,%s,%s,%s,%s)
+                    video_ai_style, direction)
+                 VALUES (%s,%s,true,%s,%s,%s,1,%s,%s,%s,%s,true,now(),%s,%s,%s,%s,%s,%s,%s)
                  RETURNING *""",
               (org_id, f"Now: {label}", valid, [topic] if topic else [], [angle],
                datetime.now(timezone.utc).hour, auto, user["id"], fmt,
                bool(approve_script) and fmt == "video",
                length if length in ("short", "standard", "long") else "",
                look if fmt == "carousel" else "", look if fmt == "video" else "",
-               voice if fmt == "video" else "", ai_style if fmt == "video" else ""))
+               voice if fmt == "video" else "", ai_style if fmt == "video" else "",
+               (direction or "").strip()[:8000]))
     jobs.enqueue("autopilot_generate", {"plan_id": row["id"]}, org_id=org_id, max_attempts=2,
                  idempotency_key=f"autopilot:{row['id']}:0")
     audit("autopilot_run_once", f"plan #{row['id']}",

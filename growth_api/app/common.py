@@ -30,13 +30,25 @@ require_editor = require_role("editor")
 require_viewer = require_role("viewer")
 
 
-def save_draft(kind, channel, subject, body, contact_id=None, step=0, auto=False):
+def save_draft(kind, channel, subject, body, contact_id=None, step=0, auto=False,
+               org_id: int = 1, content_run_id: int | None = None):
+    """Compliance-check a draft and store it.
+
+    `org_id` and `content_run_id` were added with migration 044. `drafts` predates
+    multi-tenancy and had no `org_id` at all, so a draft written for one organisation's story was
+    landing in a globally visible table; the column defaults to 1 (the home organisation, where
+    every existing row already was), which is why passing nothing keeps the old behaviour
+    exactly. `content_run_id` ties the draft back to the Content Studio run that asked for it, so
+    the Review inbox can show where a draft came from without scanning `content_run_outputs`.
+    """
     res = compliance.check(body, channel, kind)
     final = res.fixed_text or body
     status = "rejected" if not res.ok else ("auto_approved" if auto else "pending")
-    row = one("""INSERT INTO drafts (kind, contact_id, channel, subject, body, compliance, status, sequence_step)
-                 VALUES (%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id, status""",
-              (kind, contact_id, channel, subject, final, json.dumps(res.as_dict()), status, step))
+    row = one("""INSERT INTO drafts (kind, contact_id, channel, subject, body, compliance, status,
+                                     sequence_step, org_id, content_run_id)
+                 VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id, status""",
+              (kind, contact_id, channel, subject, final, json.dumps(res.as_dict()), status, step,
+               int(org_id), content_run_id))
     return row
 
 

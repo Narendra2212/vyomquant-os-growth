@@ -17,6 +17,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 from .. import social, video
 from ..auth import ROLE_RANK, audit
 from ..common import require_admin, require_editor, require_key, require_viewer
+from ..db import q
 from ..orgs import require_org
 from ..ui import admin_page, bar_chart, esc
 from . import categorization, content_bridge, ingestion, jobs as cn_jobs, schemas, service, sources, verification
@@ -357,6 +358,10 @@ def _story_card(s: dict) -> str:
         {int(s.get('independent_source_count') or 1)} independent / {int(s.get('article_count') or 1)} total article(s) &middot;
         {esc(seen)} UTC &middot; {direction}
       </div>
+      <div style="margin-top:8px">
+        <a class=btn href="/admin/pipeline/create?source_type=crypto_news&amp;source_id={st_id}">Open in Content Studio</a>
+        <a class="btn ghost" href="/admin/crypto-news/stories/{st_id}">Story detail</a>
+      </div>
     </div>
     <div style="display:flex;gap:10px;text-align:center;flex:none">
       <div style="background:var(--chip);border-radius:10px;padding:8px 12px;min-width:78px">
@@ -506,6 +511,31 @@ def crypto_news_dashboard(
     return admin_page("Crypto News", body, "crypto_news")
 
 
+def _story_runs(story_id: int, org_id: int) -> str:
+    """What this story has already produced, read through its Content Studio runs.
+
+    Replaces the old `content_item_ids` array, which was declared for `social_content_items` ids,
+    was being appended with `autopilot_plans` ids, and had no reader at all.
+    """
+    runs = q("""SELECT r.id, r.status, r.requested_outputs, r.completed_outputs,
+                       r.failed_outputs, r.created_at
+                  FROM content_runs r
+                 WHERE r.org_id = %s AND r.source_type = 'crypto_news' AND r.source_id = %s
+                 ORDER BY r.created_at DESC LIMIT 5""", (org_id, story_id))
+    if not runs:
+        return ('<div class=muted style="font-size:12px;margin-top:10px">'
+                'No content has been produced from this story yet.</div>')
+    rows = "".join(
+        f'<tr><td><a href="/admin/pipeline/create">Run #{int(r["id"])}</a></td>'
+        f'<td><span class=pill>{esc(str(r["status"]))}</span></td>'
+        f'<td class=muted>{int(r["completed_outputs"] or 0)} of '
+        f'{int(r["requested_outputs"] or 0)} done'
+        + (f', {int(r["failed_outputs"])} failed' if r["failed_outputs"] else '')
+        + f'</td><td class=muted>{r["created_at"]:%m-%d %H:%M}</td></tr>' for r in runs)
+    return (f'<table style="margin-top:12px"><tr><th>Production run</th><th>Status</th>'
+            f'<th>Outputs</th><th>When</th></tr>{rows}</table>')
+
+
 @router.get("/admin/crypto-news/stories/{story_id}", response_class=HTMLResponse)
 def crypto_news_story_page(
     story_id: int,
@@ -573,17 +603,16 @@ def crypto_news_story_page(
                          ("educational", "Educational Value"), ("importance", "Story Importance"))
     )
 
-    dests = social.list_destinations(org_id)
-    usable_dests = [d for d in dests if d["status"] in social.PUBLISHABLE_STATUS]
-    dest_checks = "".join(
-        f'<label class=chk><input type=checkbox name=destination_ids value="{d["id"]}"> '
-        f'{esc(d["platform"])} &middot; {esc(d["destination_name"])}</label>'
-        for d in usable_dests
-    ) or '<span class=muted>No active destinations; social drafts will be saved to Review inbox.</span>'
+    # Why the story may or may not be allowed into production, stated on the page rather than
+    # discovered by pressing a button and reading an error.
+    try:
+        content_bridge.check_creation_gate(s, target="content")
+        gate_note = ("This story may be used for content. A video additionally needs it "
+                     "corroborated, verified, or marked for review.")
+    except ValueError as exc:
+        gate_note = str(exc)
 
-    pillar_opts = "".join(
-        f'<option value="{p}">{esc(p.replace("_", " ").title())}</option>' for p in video.PILLARS
-    )
+    runs_html = _story_runs(story_id, org_id)
 
     actions_html = ""
     if is_editor:
@@ -615,33 +644,15 @@ def crypto_news_story_page(
     </div>
   </div>
   <div class=card>
-    <h2>Create Content / Video</h2>
-    <form method=post action="/admin/crypto-news/stories/{story_id}/create-content">
-      <label>Format</label>
-      <select name=format>
-        <option value="text">Social posts (existing autopilot / drafts)</option>
-        <option value="carousel">Carousel slides</option>
-        <option value="article">Article draft</option>
-      </select>
-      <div style="margin-top:8px"><label>Destinations (optional)</label><br>{dest_checks}</div>
-      <div style="margin-top:10px"><button class=btn>Create Content</button></div>
-    </form>
-    <hr style="border:0;border-top:1px solid var(--line);margin:14px 0">
-    <form method=post action="/admin/crypto-news/stories/{story_id}/create-video">
-      <div class=row>
-        <div style="flex:1"><label>Video Pillar</label><select name=pillar>{pillar_opts}</select></div>
-        <div style="flex:1"><label>Length</label>
-          <select name=length>
-            <option value="short">Short (45s)</option>
-            <option value="standard">Standard (3-5m)</option>
-            <option value="long">Long (9-11m)</option>
-          </select>
-        </div>
-      </div>
-      <div style="margin-top:8px"><label class=chk><input type=checkbox name=approve_script value=1 checked>
-        Pause for script approval before rendering</label></div>
-      <div style="margin-top:10px"><button class="btn ok">Create Video (Existing Pipeline)</button></div>
-    </form>
+    <h2>Make content from this story</h2>
+    <p class=muted>Crypto News is where a story is researched and verified. Producing content
+    happens in Content Studio, which opens with this story's headline, summary and evidence
+    already filled in, and where one brief can make posts, an article, a carousel and a video in
+    a single production run.</p>
+    <p><a class="btn big" href="/admin/pipeline/create?source_type=crypto_news&amp;source_id={story_id}">
+      Open in Content Studio &rarr;</a></p>
+    <div class=muted style="font-size:12px">{esc(gate_note)}</div>
+    {runs_html}
   </div>
 </div>"""
 

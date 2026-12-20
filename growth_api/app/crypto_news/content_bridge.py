@@ -1,22 +1,24 @@
 """Bridge between Crypto News Intelligence and existing Growth OS content/video pipelines.
 
-Strictly reuses:
-- ``autopilot.run_once`` / ``publishing.create_item`` / ``common.save_draft``
-- ``video.create_project`` (the single existing video pipeline)
-- ``compliance.check`` (via the existing draft & video compliance stages)
+What is left here is what only Crypto News knows: the verification gate, the evidence package, the
+editorial angles, and the autopilot story picker. Creating content is no longer done here -- the
+two ``create_*_from_story`` functions build a Content Studio run through
+``content_orchestrator.create_content_run``, which reaches the same existing generators
+(``autopilot.run_once``, ``common.save_draft``, ``video.create_project``) but gives every output a
+shared run id, its own state and its own retry.
 
-Never auto-publishes unverified or disputed claims.
+Never auto-publishes unverified or disputed claims: ``check_creation_gate`` refuses a disputed or
+archived story, and every run is created with ``auto_approve=False``.
 """
 from __future__ import annotations
 
-import json
 import logging
 from typing import Any
 
-from .. import autopilot, common, jobs, llm, video
+from .. import jobs
 from ..auth import audit
 from ..db import one, q
-from . import clustering, config
+from . import config
 from .utils import sanitize_untrusted_for_prompt
 
 log = logging.getLogger(__name__)
@@ -102,7 +104,7 @@ def build_evidence_package(story: dict[str, Any], provenance: list[dict[str, Any
     }
 
 
-def _evidence_as_direction(evidence: dict[str, Any]) -> str:
+def evidence_as_direction(evidence: dict[str, Any]) -> str:
     """Format evidence package as a safe, attributed creative brief for existing pipelines."""
     src_lines = "\n".join(
         f"- {s['publisher']} ({s['published_at'][:10] if s['published_at'] else 'date n/a'}): {s['url']}"
@@ -131,33 +133,7 @@ def _evidence_as_direction(evidence: dict[str, Any]) -> str:
     )
 
 
-def _fallback_draft_body(evidence: dict[str, Any], channel: str) -> str:
-    """Deterministic attributed draft when no LLM API key is configured."""
-    first_src = evidence["sources"][0] if evidence["sources"] else {}
-    pub = first_src.get("publisher") or "industry reports"
-    url = first_src.get("url") or ""
-    assets = ", ".join(evidence["assets"][:4])
-    prefix = f"[{assets}] " if assets else ""
-    status_note = (
-        ""
-        if evidence["verification_status"] == "verified"
-        else f"\n\nNote: This story is currently marked '{evidence['verification_status']}' "
-             f"and requires editorial verification before publishing."
-    )
-    body = (
-        f"{prefix}{evidence['headline']}\n\n"
-        f"According to {pub}: {evidence['summary']}\n\n"
-        f"Educational context: {evidence['educational_angle']}\n"
-        f"Systematic trading angle: {evidence['vyomquant_angle']}"
-        + (f"\n\nSource: {url}" if url else "")
-        + status_note
-    )
-    if channel == "x" and len(body) > 260:
-        body = f"{prefix}{evidence['headline'][:160]} (via {pub}). {url}".strip()
-    return body
-
-
-def _check_creation_gate(story: dict[str, Any], *, target: str) -> None:
+def check_creation_gate(story: dict[str, Any], *, target: str) -> None:
     st = story.get("verification_status") or "unverified"
     if st == "disputed":
         raise ValueError(f"Story #{story['id']} is disputed and cannot generate {target} until resolved by an editor.")
@@ -178,95 +154,79 @@ def create_content_from_story(
     angle: str = "educational",
     destination_ids: list[int] | None = None,
     channels: list[str] | None = None,
+    brief: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Create reviewable social/article content via existing autopilot or draft pipeline."""
-    story = clustering.get_story_basic(story_id, org_id)
-    if story is None:
-        raise LookupError(f"Story #{story_id} not found.")
-    _check_creation_gate(story, target="content")
+    """Create reviewable content from a story. Kept for existing callers; delegates.
 
-    prov = clustering.story_provenance(story_id, org_id)
-    evidence = build_evidence_package(story, prov)
-    direction = _evidence_as_direction(evidence)
-    topic = evidence["headline"][:280]
+    This used to branch: ``autopilot.run_once`` when a destination happened to be ticked and the
+    format was text or carousel, a loop over ``common.save_draft`` otherwise. Same button, two
+    kinds of record, two return shapes, and nothing joining the results. It now creates one
+    Content Studio run, which reaches exactly the same generators but gives every output a shared
+    run id, its own state and its own retry.
 
-    # Case 1: Destinations chosen for text/carousel -> reuse autopilot.run_once unchanged.
-    if fmt in ("text", "carousel") and destination_ids:
-        plan = autopilot.run_once(
-            org_id=org_id,
-            user=user,
-            fmt=fmt,
-            destination_ids=destination_ids,
-            topic=f"{topic} (attributed context)",
-            angle=angle,
-            auto_approve=False,  # Always preserve editorial approval gate for news.
-        )
-        # Attach story provenance to the resulting plan/runs note.
-        q("UPDATE autopilot_plans SET use_crypto_news = true WHERE id = %s", (plan["id"],))
-        q(
-            """UPDATE crypto_news_stories
-                  SET content_item_ids = array_append(content_item_ids, %s::bigint),
-                      updated_at = now()
-                WHERE id = %s AND org_id = %s""",
-            (plan["id"], story_id, org_id),
-        )
-        audit("crypto_news_create_content", f"story #{story_id}",
-              f"autopilot_plan #{plan['id']} ({fmt})", user=user)
-        return {
-            "ok": True,
-            "mode": "autopilot_plan",
-            "plan_id": plan["id"],
-            "story_id": story_id,
-            "evidence": evidence,
-        }
+    The return keeps ``story_id`` and ``evidence`` so existing callers and tests still read what
+    they read before, and adds ``run_id`` plus ``outputs``.
+    """
+    from .. import content_orchestrator as orch
 
-    # Case 2: Article or channel drafts -> reuse common.save_draft (runs compliance.check!).
-    target_channels = channels or (["blog"] if fmt == "article" else ["x", "linkedin", "telegram"])
-    drafts = []
-    used_fallback = False
-    for ch in target_channels[:10]:
-        body = ""
-        title = topic
-        try:
-            if ch == "blog" or fmt == "article":
-                out = llm.complete_json(
-                    f"Write an educational, compliance-safe article grounded ONLY in this evidence package.\n\n"
-                    f"{direction}\n\nJSON keys: title, body (markdown).",
-                    channel="blog",
-                    task="text",
-                )
-                title = str(out.get("title") or topic)[:240]
-                body = str(out.get("body") or "").strip()
-            else:
-                out = llm.draft_content(f"{topic}\n\n{direction}", ch, angle)
-                title = str(out.get("title") or topic)[:240]
-                body = str(out.get("body") or "").strip()
-        except Exception:  # noqa: BLE001 - LLM is optional; fallback keeps draft workflow working
-            used_fallback = True
-            body = _fallback_draft_body(evidence, ch)
-        if not body:
-            used_fallback = True
-            body = _fallback_draft_body(evidence, ch)
+    fmt = fmt if fmt in orch.FORMATS else "text"
+    # The channels this function has always defaulted to when nothing is connected and the caller
+    # named none. Kept here rather than in the orchestrator, which refuses an empty request so the
+    # Create page can say what is missing instead of silently drafting for three platforms.
+    chans = list(channels or [])
+    if not chans and not destination_ids:
+        chans = ["blog"] if fmt == "article" else ["x", "linkedin", "telegram"]
 
-        row = common.save_draft("content", ch, title, body, auto=False)
-        q(
-            """UPDATE drafts
-                  SET compliance = compliance || %s::jsonb
-                WHERE id = %s""",
-            (json.dumps({"crypto_news_story_id": story_id, "evidence": evidence}), row["id"]),
-        )
-        drafts.append({"id": row["id"], "channel": ch, "status": row["status"]})
+    detail = orch.create_content_run(
+        org_id=org_id,
+        user=user,
+        source_type="crypto_news",
+        source_id=story_id,
+        angle=angle,
+        formats=[fmt],
+        destination_ids=list(destination_ids or []),
+        channels=chans,
+        brief=brief,
+    )
+    run = detail["run"]
+    # This function's contract is synchronous: it returns draft ids that already exist and have
+    # already been through `compliance.check`. The queued path is what the Create page uses, and
+    # what `enqueue_content_job` (the API's `async_job`) gives a caller who wants it.
+    for out in detail["outputs"]:
+        if out["status"] == "pending":
+            orch.content_output_generate_job(
+                {"payload": {"run_id": run["id"], "output_id": out["id"]}})
+    outputs = orch.run_detail(run["id"], org_id)["outputs"]
 
+    evidence = _snapshot_of(run["id"])
+    _link_story(story_id, org_id, run["id"])
+    drafts = [{"id": int(o["generated_asset_id"]), "channel": o["channel"],
+               "status": _draft_status(int(o["generated_asset_id"]))}
+              for o in outputs
+              if o["generated_asset_type"] == "draft" and o["generated_asset_id"]]
+    plan = next((int(o["generated_asset_id"]) for o in outputs
+                 if o["generated_asset_type"] == "autopilot_plan" and o["generated_asset_id"]),
+                None)
     audit("crypto_news_create_content", f"story #{story_id}",
-          f"{len(drafts)} draft(s) ({fmt})", user=user)
-    return {
+          f"content run #{run['id']} ({fmt}); {len(outputs)} output(s)", user=user)
+    result: dict[str, Any] = {
         "ok": True,
-        "mode": "drafts",
+        "mode": "autopilot_plan" if plan else "drafts",
+        "run_id": run["id"],
         "story_id": story_id,
+        "outputs": [{"id": o["id"], "format": o["format"], "channel": o["channel"],
+                     "status": o["status"]} for o in outputs],
         "drafts": drafts,
-        "used_fallback": used_fallback,
         "evidence": evidence,
     }
+    if plan:
+        result["plan_id"] = plan
+    return result
+
+
+def _draft_status(draft_id: int) -> str:
+    row = one("SELECT status FROM drafts WHERE id = %s", (draft_id,))
+    return str((row or {}).get("status") or "pending")
 
 
 def create_video_from_story(
@@ -281,68 +241,106 @@ def create_video_from_story(
     theme: str = "",
     ai_style: str = "",
 ) -> dict[str, Any]:
-    """Send a reviewed crypto news story into the EXISTING video generation pipeline."""
-    story = clustering.get_story_basic(story_id, org_id)
-    if story is None:
-        raise LookupError(f"Story #{story_id} not found.")
-    _check_creation_gate(story, target="video")
+    """Send a story into the existing video pipeline through a Content Studio run.
 
-    prov = clustering.story_provenance(story_id, org_id)
-    evidence = build_evidence_package(story, prov)
-    direction = _evidence_as_direction(evidence)
+    ``video.create_project`` is still the only entry point and no stage changes; what changes is
+    that the project is now an output of a run, so its progress is visible next to the story's
+    other outputs and the evidence it was built from is snapshotted rather than re-read.
+    """
+    from .. import content_orchestrator as orch
 
-    # Reuse the single existing video.create_project entry point verbatim.
-    project = video.create_project(
+    detail = orch.create_content_run(
         org_id=org_id,
-        topic=evidence["headline"][:300],
-        pillar=pillar if pillar in video.PILLARS else "educational",
-        created_by=user["id"],
-        direction=direction,
-        approve_script=bool(approve_script),
-        length=length,
-        voice=voice,
-        theme=theme,
-        ai_style=ai_style,
-        extra_artefacts={"crypto_news": evidence},
+        user=user,
+        source_type="crypto_news",
+        source_id=story_id,
+        formats=["video"],
+        video_settings={"pillar": pillar, "length": length, "voice": voice, "theme": theme,
+                        "ai_style": ai_style, "approve_script": approve_script},
     )
-
-    q(
-        """UPDATE crypto_news_stories
-              SET video_project_ids = array_append(video_project_ids, %s::bigint),
-                  updated_at = now()
-            WHERE id = %s AND org_id = %s""",
-        (project["id"], story_id, org_id),
-    )
+    run = detail["run"]
+    # A video output starts inside `create_content_run` (it only inserts the project row and
+    # queues the research stage), so the project id is already on the output row. This function
+    # keeps its contract of returning one, because callers redirect straight to the video page.
+    out = next((o for o in detail["outputs"]
+                if o["format"] == "video" and o.get("generated_asset_id")), None)
+    project_id = out["generated_asset_id"] if out else None
+    if not project_id:
+        raise RuntimeError("The video project could not be started; see the run for the error.")
+    _link_story(story_id, org_id, run["id"], video_project_id=int(project_id))
     audit("crypto_news_create_video", f"story #{story_id}",
-          f"video_project #{project['id']}", user=user)
+          f"video_project #{project_id} (run #{run['id']})", user=user)
+    project = one("SELECT stage, status FROM video_projects WHERE id = %s", (project_id,))
     return {
         "ok": True,
         "story_id": story_id,
-        "video_project_id": project["id"],
-        "stage": project["stage"],
-        "status": project["status"],
-        "evidence": evidence,
+        "run_id": run["id"],
+        "video_project_id": int(project_id),
+        "stage": (project or {}).get("stage", "research"),
+        "status": (project or {}).get("status", "queued"),
+        "evidence": _snapshot_of(run["id"]),
     }
 
 
+def _snapshot_of(run_id: int) -> dict[str, Any]:
+    """The evidence the run was created from, read back from its immutable snapshot."""
+    row = one("""SELECT evidence_snapshot FROM content_run_sources
+                  WHERE run_id = %s ORDER BY id LIMIT 1""", (run_id,))
+    return dict((row or {}).get("evidence_snapshot") or {})
+
+
+def _link_story(story_id: int, org_id: int, run_id: int,
+                *, video_project_id: int | None = None) -> None:
+    """Record the run on the story.
+
+    ``content_run_ids`` replaces the old ``content_item_ids``, which was declared for
+    ``social_content_items`` ids but was being appended with ``autopilot_plans`` ids and had no
+    reader. A run id resolves to every output the story produced, which is what the column was
+    reaching for.
+    """
+    if video_project_id:
+        q("""UPDATE crypto_news_stories
+                SET video_project_ids = array_append(video_project_ids, %s::bigint),
+                    updated_at = now()
+              WHERE id = %s AND org_id = %s""", (video_project_id, story_id, org_id))
+    q("""UPDATE crypto_news_stories
+            SET content_run_ids = CASE WHEN %s = ANY(content_run_ids) THEN content_run_ids
+                                       ELSE array_append(content_run_ids, %s::bigint) END,
+                updated_at = now()
+          WHERE id = %s AND org_id = %s""", (run_id, run_id, story_id, org_id))
+
+
 def enqueue_content_job(story_id: int, org_id: int, user_id: int, payload: dict[str, Any]) -> dict[str, Any]:
-    key = f"crypto_news:content:{org_id}:{story_id}:{payload.get('format', 'text')}"
+    """Queue content creation for a story.
+
+    The old key was ``crypto_news:content:{org}:{story}:{format}`` and never expired, so a second
+    deliberately different request -- other destinations, another angle -- silently returned the
+    first job and queued nothing, for good. The key now covers everything that makes the request
+    different.
+    """
+    fmt = str(payload.get("format", "text"))
+    dests = ",".join(str(int(d)) for d in sorted(payload.get("destination_ids") or []))
+    chans = ",".join(sorted(str(c) for c in (payload.get("channels") or [])))
+    angle = str(payload.get("angle") or "educational")
+    key = f"crypto_news:content:{org_id}:{story_id}:{fmt}:{angle}:{dests}:{chans}"
     return jobs.enqueue(
         "crypto_news_create_content",
         {**payload, "story_id": story_id, "user_id": user_id},
         org_id=org_id,
-        idempotency_key=key,
+        idempotency_key=key[:300],
         max_attempts=2,
     )
 
 
 def enqueue_video_job(story_id: int, org_id: int, user_id: int, payload: dict[str, Any]) -> dict[str, Any]:
-    key = f"crypto_news:video:{org_id}:{story_id}"
+    pillar = str(payload.get("pillar") or "educational")
+    length = str(payload.get("length") or "")
+    key = f"crypto_news:video:{org_id}:{story_id}:{pillar}:{length}"
     return jobs.enqueue(
         "crypto_news_create_video",
         {**payload, "story_id": story_id, "user_id": user_id},
         org_id=org_id,
-        idempotency_key=key,
+        idempotency_key=key[:300],
         max_attempts=2,
     )
 

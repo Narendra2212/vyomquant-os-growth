@@ -301,6 +301,53 @@ def _target_card(target: dict, can_edit: bool) -> str:
             + f"</summary>{note}{body}</details>")
 
 
+def _provenance_card(asset_type: str, asset_id: int, org_id: int) -> str:
+    """What this item was made from: the brief, the story, and the evidence as it read then.
+
+    A reviewer approving news-derived copy has to be able to check it against the reporting it
+    claims to summarise. The snapshot is the run's own copy, so it still shows what the writer
+    saw even after the story's scores and verification status have moved on.
+    """
+    from . import content_orchestrator as orch
+
+    try:
+        prov = orch.run_for_asset(asset_type, asset_id, org_id)
+    except Exception:  # noqa: BLE001 - provenance is context; it must not take the page down
+        log.exception("provenance lookup failed for %s #%s", asset_type, asset_id)
+        return ""
+    if prov is None:
+        return ""
+
+    brief = prov.get("editorial_brief") or {}
+    ev = prov.get("evidence_snapshot") or {}
+    bits = [f"<b>{esc(k.replace('_', ' ').title())}:</b> {esc(str(brief[k])[:300])}"
+            for k in orch.BRIEF_FIELDS if brief.get(k)]
+    story_line = ""
+    if prov.get("source_type") == "crypto_news" and prov.get("source_id"):
+        status = esc(str(ev.get("verification_status") or "unverified"))
+        story_line = (
+            f'<p>From the news story <a href="/admin/crypto-news/stories/'
+            f'{int(prov["source_id"])}">{esc(str(prov.get("source_title") or "")[:120])}</a> '
+            f'<span class="pill">{status}</span></p>')
+    links = "".join(
+        f'<li><a href="{esc(s.get("url") or "#")}" rel="noopener noreferrer" target=_blank>'
+        f'{esc(s.get("publisher") or "source")}</a> '
+        f'<span class=muted>{esc((s.get("published_at") or "")[:10])}</span></li>'
+        for s in (ev.get("sources") or [])[:8])
+    disputed = ev.get("disputed_claims") or []
+    disputed_html = ("<div class=warnbox><b>Reported inconsistently:</b><ul>"
+                     + "".join(f"<li>{esc(str(c)[:300])}</li>" for c in disputed[:5])
+                     + "</ul></div>") if disputed else ""
+    return f"""<div class=card>
+<h2>What this was made from</h2>
+<p class=muted>Production run <a href="/admin/pipeline/create">#{int(prov['id'])}</a> &middot;
+topic: {esc(str(prov.get('topic') or '')[:160])} &middot; angle: {esc(str(prov.get('angle') or ''))}</p>
+{story_line}{disputed_html}
+{('<p class=muted style="font-size:13px">' + ' &middot; '.join(bits) + '</p>') if bits else ''}
+{('<p class=muted style="font-size:13px">Reporting cited:</p><ul style="font-size:13px">' + links + '</ul>') if links else ''}
+</div>"""
+
+
 @router.get("/admin/review/{item_id}", response_class=HTMLResponse)
 def review_page(item_id: int, user=Depends(require_viewer), msg: str = "", error: str = ""):
     from . import pipeline
@@ -313,6 +360,8 @@ def review_page(item_id: int, user=Depends(require_viewer), msg: str = "", error
     project = project_of_item(item_id, org_id)
     reviewer = publishing.is_reviewer(user)
     can_edit = ROLE_RANK.get(user["role"], 0) >= ROLE_RANK["editor"]
+
+    provenance_html = _provenance_card("content_item", item_id, org_id)
 
     comp = item.get("compliance") or {}
     blocking = comp.get("blocking") or []
@@ -378,7 +427,7 @@ a few minutes.</span></form></details>"""
 {project_bits}
 <div class=rv-grid>
   <div class=rv-media>{_players(entry, project, targets)}{video_changes}</div>
-  <div>{comp_html}<h3>Text per platform</h3>
+  <div>{comp_html}{provenance_html}<h3>Text per platform</h3>
   {"".join(_target_card(t, can_edit) for t in targets) or '<div class=card muted>No destinations.</div>'}
   </div>
 </div>

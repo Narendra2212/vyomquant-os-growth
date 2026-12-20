@@ -690,11 +690,120 @@ def add_destination(org_id: int, user, platform: str, *, place: str, name: str =
 
 # =============================================================================== 2. create
 
+#: The sources a brief can be built from, as offered on the Create page. 'manual' is a typed
+#: topic; the rest name an existing internal origin. Crypto News is one source among several on
+#: purpose -- Content Studio is not a news-only surface.
+SOURCE_CHOICES = (("manual", "A topic I type"),
+                  ("crypto_news", "A crypto news story"),
+                  ("evergreen", "Evergreen explainer"),
+                  ("product", "Product announcement"),
+                  ("educational", "Educational topic"))
+
+#: The brief, as rendered. (field, label, placeholder, rows); rows 0 means a single-line input.
+BRIEF_INPUTS = (
+    ("audience", "Audience", "e.g. Systematic crypto traders running their own backtests", 0),
+    ("main_message", "Main message", "The one thing a reader should take away", 2),
+    ("tone", "Tone", "e.g. Factual, attributed, no hype", 0),
+    ("call_to_action", "Call to action", "e.g. Try a walk-forward test on your own strategy", 0),
+    ("instructions", "Additional instructions", "Anything else the writer should know", 2),
+)
+
+
+def _source_panel(org_id: int, source_type: str, source_id: int) -> tuple[str, dict, str]:
+    """Render the chosen source, and prefill the brief from it.
+
+    The story is resolved from PostgreSQL against this organisation; the id in the query string
+    only selects which row to *try*. A story belonging to another organisation reads exactly like
+    one that does not exist, so the page cannot be used to probe for other tenants' ids.
+    """
+    from . import content_orchestrator as orch
+
+    picker = "".join(
+        f'<label class=chk><input type=radio name=source_pick value="{k}" '
+        f'{"checked" if k == source_type else ""} onclick="this.form.source_type.value='
+        f"'{k}'\"> {esc(label)}</label> " for k, label in SOURCE_CHOICES)
+    chooser = f'<div class=muted style="font-size:12px;margin-bottom:8px">{picker}</div>'
+
+    if source_type != "crypto_news" or not source_id:
+        return chooser, {}, ""
+    try:
+        resolved = orch.resolve_source(org_id, "crypto_news", int(source_id))
+    except orch.RunError as exc:
+        return (chooser, {},
+                f'<div class=badbox><b>{esc(str(exc))}</b> '
+                f'<a href="/admin/crypto-news">Back to Crypto News</a></div>')
+    except Exception:  # noqa: BLE001 - Crypto News being unavailable must not break this page
+        log.exception("resolving crypto news story %s for the Create page failed", source_id)
+        return (chooser, {},
+                '<div class=badbox><b>That news story could not be loaded.</b> '
+                'The Create page still works for a typed topic.</div>')
+
+    ev = (resolved["sources"][0] or {}).get("evidence_snapshot", {}) if resolved["sources"] else {}
+    assets = "".join(f'<span class=pill>{esc(a)}</span> ' for a in (ev.get("assets") or [])[:6])
+    srcs = ev.get("sources") or []
+    links = "".join(
+        f'<li><a href="{esc(s.get("url") or "#")}" rel="noopener noreferrer" target=_blank>'
+        f'{esc(s.get("publisher") or "source")}</a> '
+        f'<span class=muted>{esc((s.get("published_at") or "")[:10])}</span></li>'
+        for s in srcs[:6])
+    card = f"""<div class=card style="background:var(--chip);margin:0 0 12px">
+<div style="margin-bottom:4px"><span class=pill>{esc(ev.get('category') or 'news')}</span>
+<span class=pill>{esc(ev.get('verification_status') or 'unverified')}</span>{assets}</div>
+<div style="font-weight:650"><a href="/admin/crypto-news/stories/{int(source_id)}">
+{esc(ev.get('headline') or '')}</a></div>
+<div class=muted style="font-size:13px;margin-top:4px">{esc((ev.get('summary') or '')[:300])}</div>
+<div class=muted style="font-size:12px;margin-top:6px">
+Trend {float(ev.get('trend_score') or 0):.0f} &middot;
+Relevance {float(ev.get('relevance_score') or 0):.0f} &middot;
+{len(srcs)} reporting source(s)</div>
+<ul class=muted style="font-size:12px;margin:6px 0 0">{links}</ul>
+<div class=muted style="font-size:12px;margin-top:6px">The evidence above is snapshotted with
+the run. Editing the brief below does not change it.</div></div>"""
+    return chooser + card, resolved.get("brief") or {}, ""
+
+
+def _brief_fields(defaults: dict, angles: str) -> str:
+    """The editable editorial brief. Prefilled from the source, edited freely."""
+    rows = []
+    for key, label, placeholder, lines in BRIEF_INPUTS:
+        value = esc(str(defaults.get(key) or ""))
+        if lines:
+            rows.append(f'<div style="margin-top:10px"><label>{esc(label)}</label>'
+                        f'<textarea name={key} rows={lines} '
+                        f'placeholder="{esc(placeholder)}">{value}</textarea></div>')
+        else:
+            rows.append(f'<div style="margin-top:10px"><label>{esc(label)}</label>'
+                        f'<input name={key} value="{value}" '
+                        f'placeholder="{esc(placeholder)}"></div>')
+    return (f'<label>Topic <span class=muted>(optional: leave empty and Grok picks one from '
+            f"VyomQuant's features and content pillars)</span></label>"
+            f'<textarea name=topic rows=2 placeholder="e.g. Why most crypto backtests lie: '
+            f'overfitting in one example">{esc(str(defaults.get("topic") or ""))}</textarea>'
+            f'<div style="margin-top:10px;max-width:260px"><label>Angle</label>'
+            f'<select name=angle>{angles}</select></div>'
+            + "".join(rows))
+
+
+def _also_formats(fmt: str) -> str:
+    """Extra formats to produce from the same brief, in the same run."""
+    others = [(k, label) for k, label, _ in FORMATS if k != fmt] + (
+        [] if fmt == "article" else [("article", "Article draft")])
+    if not others:
+        return ""
+    boxes = "".join(f'<label class=chk><input type=checkbox name=also_formats value="{k}"> '
+                    f'{esc(label)}</label> ' for k, label in others)
+    return ('<div style="margin-top:12px"><label>Also make, from the same brief</label>'
+            '<div class=muted style="font-size:12px">One production run, one brief, several '
+            'outputs. Each is tracked and retried on its own.</div>'
+            f'{boxes}</div>')
+
+
 @router.get("/admin/pipeline/create", response_class=HTMLResponse)
 def pipeline_create(user=Depends(require_viewer), msg: str = "", error: str = "",
-                    fmt: str = "text"):
+                    fmt: str = "text", source_type: str = "manual", source_id: int = 0):
     org_id = require_org()
     fmt = fmt if fmt in autopilot.FORMAT_KIND else "text"
+    source_html, brief_defaults, source_error = _source_panel(org_id, source_type, source_id)
     engine = settings.video_engine()
     dests = [d for d in social.list_destinations(org_id)
              if d["status"] in social.PUBLISHABLE_STATUS and d["connection_mode"] != "manual"]
@@ -787,21 +896,26 @@ def pipeline_create(user=Depends(require_viewer), msg: str = "", error: str = ""
                          f'first; nothing is voiced or rendered until I press Make the video'
                          f'</label>')
         look_box += '</div></div>'
-    where_n = "3" if look_box else "2"
     can = _is_admin(user)
+    # Everything after the source: the brief, then the look, then where it goes. Numbered from 2
+    # because the source is step 1 whether it is a story or a typed topic.
+    brief_box = _brief_fields(brief_defaults, angles)
+    also_box = _also_formats(fmt)
+    # Step 1 is the source and its brief, step 2 the look (video and carousel only), and the
+    # last step is where it goes -- the same numbering the page had, with the topic box grown
+    # into a brief.
+    where_n = "3" if look_box else "2"
     form = f"""<form method=post action="/admin/pipeline/create/run" class="card makeform">
 <input type=hidden name=format value="{fmt}">
-<p class=muted style="margin-top:0">{esc(describe)}</p>{warn}
-<div class=step><div class=sn>1</div><div class=sb>
-<label>Topic <span class=muted>(optional: leave empty and Grok picks one from VyomQuant's
-features and content pillars)</span></label>
-<textarea name=topic rows=2 placeholder="e.g. Why most crypto backtests lie: overfitting in one example"></textarea>
-<div style="margin-top:10px;max-width:260px"><label>Angle</label>
-<select name=angle>{angles}</select></div></div></div>
+<input type=hidden name=source_type value="{esc(source_type)}">
+<input type=hidden name=source_id value="{int(source_id)}">
+<p class=muted style="margin-top:0">{esc(describe)}</p>{warn}{source_error}
+<div class=step><div class=sn>1</div><div class=sb><label>Source and brief</label>
+{source_html}{brief_box}</div></div>
 {look_box}
 <div class=step><div class=sn>{where_n}</div><div class=sb><label>Where it goes</label>
-<div>{dest_html}</div>{copy_html}<div style="margin-top:8px">{owner_box}</div></div></div>
-<div class=gobar><button class=big {"" if can else "disabled"}>Generate {esc(dict((k, l) for k, l, _ in FORMATS)[fmt].lower())}</button>
+<div>{dest_html}</div>{copy_html}{also_box}<div style="margin-top:8px">{owner_box}</div></div></div>
+<div class=gobar><button class=big {"" if can else "disabled"}>Generate content</button>
 <span class=muted>{"Everything goes to Review first: nothing is posted until you approve it." if can else "An administrator starts generation."}</span></div>
 </form>"""
 
@@ -846,6 +960,7 @@ features and content pillars)</span></label>
         f"<td>{b['n']} draft(s)</td><td class=muted>{esc((b['channels'] or 'still writing…')[:140])}</td>"
         f"<td><a href='/admin/pipeline/review#batch-{b['id']}'>review →</a></td></tr>"
         for b in batches)
+    runs_html = _production_runs(org_id, user)
     batch_html = (f"""<h2>Copy drafts for unconnected platforms</h2>
 <p class=muted>Written for you to copy and post by hand. They are listed first on Review,
 grouped under their request.</p>
@@ -874,11 +989,108 @@ grouped under their request.</p>
 <p class=muted>To generate on a cadence instead (e.g. 3 posts a week, a video every Friday), use
 the <a href="/admin/autopilot">Schedules</a> tab. Scheduled firing is
 {_pill(autopilot.enabled(), 'on', 'off')} (<a href="/admin/pipeline/setup#sec-autopilot">switch</a>).</p>
+{runs_html}
 <h2>In progress and recent</h2>
 <table><tr><th>When</th><th>Request</th><th>Status</th><th>Topic</th><th>Detail</th><th></th></tr>
 {run_rows or "<tr><td colspan=6 class=muted>Nothing generated yet.</td></tr>"}</table>
 {batch_html}"""
     return _page("Create content", "create", body, user, org_id)
+
+
+#: How each output state reads, and which pill tone it takes. Keyed by
+#: `content_run_outputs.status`.
+OUTPUT_STATE = {
+    "pending": ("Pending", ""),
+    "generating": ("Generating…", "warn"),
+    "generated": ("Generated", "ok"),
+    "compliance_blocked": ("Compliance blocked", "bad"),
+    "needs_review": ("Needs review", "warn"),
+    "approved": ("Approved", "ok"),
+    "published": ("Published", "ok"),
+    "failed": ("Failed", "bad"),
+    "cancelled": ("Cancelled", ""),
+}
+
+
+def _output_link(output: dict) -> str:
+    """Where to go to act on this output, by the table its artefact landed in."""
+    kind, asset_id = output.get("generated_asset_type"), output.get("generated_asset_id")
+    if not asset_id:
+        return ""
+    if kind == "video_project":
+        return f'<a href="/admin/video/{asset_id}">video project &rarr;</a>'
+    if kind == "content_item":
+        return f'<a href="/admin/review/{asset_id}">review &rarr;</a>'
+    if kind == "draft":
+        return f'<a href="/admin/pipeline/review#draft-{asset_id}">draft &rarr;</a>'
+    if kind == "autopilot_plan":
+        return '<span class=muted>starting…</span>'
+    return ""
+
+
+def _production_runs(org_id: int, user) -> str:
+    """The production dashboard: one block per run, one row per output.
+
+    Deliberately reads the output rows rather than assuming a queued job succeeded. An output is
+    only 'generated' once its artefact exists, which `content_orchestrator.sweep` establishes by
+    reading the artefact's own table.
+    """
+    from . import content_orchestrator as orch
+
+    runs = orch.recent_runs(org_id, limit=8)
+    if not runs:
+        return ""
+    can = _is_admin(user)
+    blocks = []
+    for run in runs:
+        detail = orch.run_detail(int(run["id"]), org_id)
+        if detail is None:
+            continue
+        rows = []
+        for o in detail["outputs"]:
+            label, tone = OUTPUT_STATE.get(o["status"], (o["status"], ""))
+            what = o["format"] + (f" · {o['channel']}" if o["channel"] else "")
+            retry = ""
+            if can and o["status"] in ("failed", "compliance_blocked"):
+                retry = (f'<form method=post style="display:inline" '
+                         f'action="/admin/pipeline/output/{o["id"]}/retry">'
+                         f'<button class="btn ghost" style="padding:2px 8px;font-size:12px">'
+                         f'retry</button></form>')
+            rows.append(
+                f'<tr><td>{esc(what)}</td>'
+                f'<td><span class="pill {tone}">{esc(label)}</span></td>'
+                f'<td class=muted>{esc(str(o.get("error_message") or "")[:160])}</td>'
+                f'<td>{_output_link(o)} {retry}</td></tr>')
+        done, bad = int(run["completed_outputs"] or 0), int(run["failed_outputs"] or 0)
+        total = int(run["requested_outputs"] or 0)
+        src = (f' · from <a href="/admin/crypto-news/stories/{int(run["source_id"])}">'
+               f'{esc(str(run["source_title"] or "a news story")[:70])}</a>'
+               if run["source_type"] == "crypto_news" and run["source_id"] else "")
+        blocks.append(f"""<div class=card style="margin:10px 0">
+<div class=row style="justify-content:space-between;align-items:baseline;gap:10px">
+<div><b>Run #{int(run['id'])}</b> <span class=muted>{esc((run['topic'] or '(topic chosen by the model)')[:80])}</span>{src}</div>
+<div><span class="pill {'ok' if run['status'] == 'completed' else ('bad' if run['status'] == 'failed' else 'warn')}">{esc(str(run['status']))}</span>
+<span class=muted style="font-size:12px">{done} of {total} done{f', {bad} failed' if bad else ''}</span></div></div>
+<table style="margin-top:8px"><tr><th>Output</th><th>State</th><th>Detail</th><th></th></tr>
+{"".join(rows)}</table></div>""")
+    return ("<h2>Production runs</h2><p class=muted>One brief, every output it asked for. A "
+            "failure on one output keeps the others and can be retried on its own.</p>"
+            + "".join(blocks))
+
+
+@router.post("/admin/pipeline/output/{output_id}/retry")
+def pipeline_retry_output(output_id: int, user=Depends(require_admin)):
+    """Re-queue one failed output. Refuses anything that already produced an artefact."""
+    from . import content_orchestrator as orch
+
+    org_id = require_org()
+    try:
+        orch.retry_output(output_id, org_id, user)
+    except orch.RunError as exc:
+        return RedirectResponse(f"/admin/pipeline/create?error={quote_plus(str(exc))}", 303)
+    return RedirectResponse(
+        f"/admin/pipeline/create?msg={quote_plus(f'Output #{output_id} is being made again.')}",
+        303)
 
 
 @router.post("/admin/pipeline/create/run")
@@ -902,18 +1114,42 @@ async def pipeline_create_run(request: Request, user=Depends(require_admin)):
                       f"/admin/studio/{batch_id}")
         if not ids:
             return RedirectResponse(f"/admin/studio/{batch_id}", 303)
+    # One production run for everything this brief asked for. The run reaches exactly the
+    # generators this handler used to call directly -- `autopilot.run_once` for a format bound to
+    # a destination, `video.create_project` for a video with none -- and starts them in this
+    # request, because both only persist a row and queue the real work. What it adds is a shared
+    # identity: each output has its own state, its own job and its own retry.
+    from . import content_orchestrator as orch
+
+    also = [k for k in form.getlist("also_formats") if k in orch.FORMATS]
+    brief = {k: str(form.get(k) or "") for k, _, _, _ in BRIEF_INPUTS}
+    source_type = str(form.get("source_type") or "manual")
+    source_type = source_type if source_type in orch.SOURCE_TYPES else "manual"
+    source_id = int(form.get("source_id") or 0) or None
     try:
-        autopilot.run_once(org_id=org_id, user=user, fmt=fmt, destination_ids=ids,
-                           topic=topic, angle=angle,
-                           auto_approve=bool(form.get("auto_approve")),
-                           approve_script=bool(form.get("approve_script")),
-                           length=str(form.get("length") or ""),
-                           look=str(form.get("look") or ""),
-                           voice=str(form.get("voice") or ""),
-                           ai_style=str(form.get("ai_style") or ""))
-    except ValueError as exc:
+        detail = orch.create_content_run(
+            org_id=org_id, user=user,
+            source_type=source_type, source_id=source_id,
+            topic=topic, angle=angle,
+            formats=[fmt, *also],
+            destination_ids=ids,
+            brief=brief,
+            auto_approve=bool(form.get("auto_approve")),
+            video_settings={"pillar": "educational",
+                            "approve_script": bool(form.get("approve_script")),
+                            "length": str(form.get("length") or ""),
+                            "theme": str(form.get("look") or ""),
+                            "voice": str(form.get("voice") or ""),
+                            "ai_style": str(form.get("ai_style") or "")},
+        )
+    except (orch.RunError, ValueError) as exc:
         return RedirectResponse(f"/admin/pipeline/create?fmt={esc(fmt)}&error={esc(str(exc))}",
                                 303)
+    failed = [o for o in detail["outputs"] if o["status"] == "failed"]
+    if failed and len(failed) == len(detail["outputs"]):
+        reason = str(failed[0].get("error_message") or "Nothing could be started.")
+        return RedirectResponse(f"/admin/pipeline/create?fmt={esc(fmt)}&error={esc(reason)}", 303)
+    batch_note += f" Run #{detail['run']['id']}."
     where = {"text": "The drafts reach Review in about a minute.",
              "carousel": "Slides render on the worker, then reach Review.",
              "video": ("The script is being written (about a minute). Open the video link "
