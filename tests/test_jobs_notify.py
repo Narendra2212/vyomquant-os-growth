@@ -26,7 +26,15 @@ def migrated():
 
 
 @pytest.fixture(autouse=True)
-def clean(migrated):
+def clean(migrated, monkeypatch):
+    # Migration 043 seeds enabled crypto news sources for organisation 1, so the
+    # `crypto_news.jobs.sweep` producer in `jobs._SWEEPS` would enqueue its six jobs into every
+    # tick measured here, and `crypto_news_ingest` would fetch live publisher feeds from a test
+    # run. This module tests queue mechanics -- what a tick reports, how a lease is reaped -- so
+    # the producer stays off, the same way the autopilot suite gates AUTOPILOT_ENABLED.
+    # `crypto_news` reads the flag from the environment on each call, and
+    # tests/test_crypto_news_integration.py covers the sweep itself.
+    monkeypatch.setenv("CRYPTO_NEWS_ENABLED", "false")
     q("TRUNCATE jobs, notifications, notification_preferences, users RESTART IDENTITY CASCADE")
     # Organisation 1 is seeded by the migration and must survive; anything a test created must
     # not, or a second run collides on organisations_slug_key. DELETE rather than TRUNCATE for
