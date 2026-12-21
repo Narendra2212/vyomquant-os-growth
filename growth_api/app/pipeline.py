@@ -746,7 +746,26 @@ def _source_panel(org_id: int, source_type: str, source_id: int) -> tuple[str, d
         f'{esc(s.get("publisher") or "source")}</a> '
         f'<span class=muted>{esc((s.get("published_at") or "")[:10])}</span></li>'
         for s in srcs[:6])
-    card = f"""<div class=card style="background:var(--chip);margin:0 0 12px">
+    from . import brand_promotion as bp
+
+    # Stated, not hidden: for a news story the promotion is mandatory and cannot be switched off
+    # here, so the page says so and shows exactly which brand, claim and destination will be used.
+    promo = bp.promotion_for("text", "linkedin",
+                             category=str(resolved.get("category") or ""),
+                             event_type=str(resolved.get("event_type") or ""))
+    mandatory = ""
+    if bp.required_for("crypto_news", str(resolved.get("trend_label") or "")):
+        mandatory = f"""<div class=flash style="margin:0 0 12px">
+<b>{esc(bp.brand_name())} brand promotion is automatically included in every generated output.</b>
+<div class=muted style="font-size:12px;margin-top:4px">
+Policy {esc(bp.POLICY_VERSION)} &middot; destination
+<a href="{esc(bp.site_url())}" rel="noopener noreferrer" target=_blank>{esc(bp.site_label())}</a>
+&middot; every output is checked for its mention, product context, call to action and link before
+it reaches Review. The editorial angle and brief below are yours to change; the promotion is not
+optional for news.</div>
+<div class=muted style="font-size:12px;margin-top:6px"><i>{esc(promo.text)}</i></div></div>"""
+
+    card = mandatory + f"""<div class=card style="background:var(--chip);margin:0 0 12px">
 <div style="margin-bottom:4px"><span class=pill>{esc(ev.get('category') or 'news')}</span>
 <span class=pill>{esc(ev.get('verification_status') or 'unverified')}</span>{assets}</div>
 <div style="font-weight:650"><a href="/admin/crypto-news/stories/{int(source_id)}">
@@ -1004,12 +1023,32 @@ OUTPUT_STATE = {
     "generating": ("Generating…", "warn"),
     "generated": ("Generated", "ok"),
     "compliance_blocked": ("Compliance blocked", "bad"),
+    "brand_blocked": ("Brand validation blocked", "bad"),
     "needs_review": ("Needs review", "warn"),
     "approved": ("Approved", "ok"),
     "published": ("Published", "ok"),
     "failed": ("Failed", "bad"),
     "cancelled": ("Cancelled", ""),
 }
+
+
+def _brand_cell(output: dict) -> str:
+    """The brand-promotion verdict for one output, with the CTA it used."""
+    if not output.get("brand_required"):
+        return '<span class=muted style="font-size:12px">not required</span>'
+    check = output.get("brand_check") or {}
+    if not check:
+        return '<span class="pill warn">brand pending</span>'
+    if check.get("ok"):
+        cta = esc(str(output.get("brand_cta_url") or ""))
+        return (f'<span class="pill ok">brand ok</span> '
+                f'<span class=muted style="font-size:11px">{esc(str(output.get("brand_cta_key") or ""))}'
+                f' &rarr; {cta}</span>')
+    missing = "; ".join(str(m) for m in (check.get("missing") or []))[:140]
+    waived = (f' <span class=muted style="font-size:11px">waived: '
+              f'{esc(str(output.get("brand_override_reason") or "")[:60])}</span>'
+              if output.get("brand_override_by") else "")
+    return f'<span class="pill bad">brand missing</span> <span class=muted style="font-size:11px">{esc(missing)}</span>{waived}'
 
 
 def _output_link(output: dict) -> str:
@@ -1051,7 +1090,7 @@ def _production_runs(org_id: int, user) -> str:
             label, tone = OUTPUT_STATE.get(o["status"], (o["status"], ""))
             what = o["format"] + (f" · {o['channel']}" if o["channel"] else "")
             retry = ""
-            if can and o["status"] in ("failed", "compliance_blocked"):
+            if can and o["status"] in ("failed", "compliance_blocked", "brand_blocked"):
                 retry = (f'<form method=post style="display:inline" '
                          f'action="/admin/pipeline/output/{o["id"]}/retry">'
                          f'<button class="btn ghost" style="padding:2px 8px;font-size:12px">'
@@ -1059,6 +1098,7 @@ def _production_runs(org_id: int, user) -> str:
             rows.append(
                 f'<tr><td>{esc(what)}</td>'
                 f'<td><span class="pill {tone}">{esc(label)}</span></td>'
+                f'<td>{_brand_cell(o)}</td>'
                 f'<td class=muted>{esc(str(o.get("error_message") or "")[:160])}</td>'
                 f'<td>{_output_link(o)} {retry}</td></tr>')
         done, bad = int(run["completed_outputs"] or 0), int(run["failed_outputs"] or 0)
@@ -1071,7 +1111,7 @@ def _production_runs(org_id: int, user) -> str:
 <div><b>Run #{int(run['id'])}</b> <span class=muted>{esc((run['topic'] or '(topic chosen by the model)')[:80])}</span>{src}</div>
 <div><span class="pill {'ok' if run['status'] == 'completed' else ('bad' if run['status'] == 'failed' else 'warn')}">{esc(str(run['status']))}</span>
 <span class=muted style="font-size:12px">{done} of {total} done{f', {bad} failed' if bad else ''}</span></div></div>
-<table style="margin-top:8px"><tr><th>Output</th><th>State</th><th>Detail</th><th></th></tr>
+<table style="margin-top:8px"><tr><th>Output</th><th>State</th><th>Brand promotion</th><th>Detail</th><th></th></tr>
 {"".join(rows)}</table></div>""")
     return ("<h2>Production runs</h2><p class=muted>One brief, every output it asked for. A "
             "failure on one output keeps the others and can be retried on its own.</p>"

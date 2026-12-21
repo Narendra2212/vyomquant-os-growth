@@ -30,7 +30,7 @@ import json
 import logging
 from typing import Any, Callable
 
-from . import jobs, llm
+from . import brand_promotion, jobs, llm
 from .auth import ROLE_RANK, audit
 from .db import one, q
 
@@ -55,6 +55,10 @@ BRIEF_FIELDS: tuple[str, ...] = ("audience", "main_message", "tone", "length", "
 
 #: An output that has reached one of these has nothing left to generate, so a retry must refuse.
 SETTLED: frozenset[str] = frozenset({"generated", "needs_review", "approved", "published"})
+
+#: States an output can be retried from. 'brand_blocked' is retryable because regenerating is
+#: exactly the repair: the copy exists but its mandatory promotion could not be verified.
+RETRYABLE: frozenset[str] = frozenset({"failed", "compliance_blocked", "brand_blocked"})
 
 _MAX_OUTPUTS_PER_RUN = 24
 _MAX_BRIEF_CHARS = 4000
@@ -101,6 +105,11 @@ def _resolve_crypto_news(org_id: int, source_id: int | None, topic: str) -> dict
     return {
         "topic": topic or evidence["headline"][:280],
         "angle": "educational",
+        # Read from the story, and used to decide both the product hook and whether promotion is
+        # mandatory. Taken from the database row, never from the request.
+        "category": str(story.get("category") or ""),
+        "event_type": str(story.get("event_type") or ""),
+        "trend_label": str(story.get("trend_label") or ""),
         "brief": {
             "audience": "Systematic and algorithmic crypto traders",
             "main_message": evidence["summary"][:600],
@@ -267,6 +276,15 @@ def create_content_run(*, org_id: int, user: dict[str, Any], source_type: str = 
     merged_brief = {**_clean_brief(resolved.get("brief")), **_clean_brief(brief)}
     direction = _brief_as_direction(merged_brief, resolved.get("direction") or "")
 
+    # Mandatory VyomQuant promotion, decided once for the whole run from the source and the
+    # story's trend label, and recorded on the run so no later path can quietly drop it.
+    brand_required = brand_promotion.required_for(source_type,
+                                                  str(resolved.get("trend_label") or ""))
+    if brand_required:
+        direction = (direction + "\n\n" + brand_promotion.instruction_for(
+            "text", category=str(resolved.get("category") or ""),
+            event_type=str(resolved.get("event_type") or ""))).strip()[:8000]
+
     # Destinations are re-read from the database for this organisation; the ids the browser sent
     # are only used to filter that list, never trusted as a source of truth (Part 13).
     wanted = {int(v) for v in (destination_ids or [])}
@@ -284,15 +302,21 @@ def create_content_run(*, org_id: int, user: dict[str, Any], source_type: str = 
                        f"{_MAX_OUTPUTS_PER_RUN}. Split the request.")
 
     run = one("""INSERT INTO content_runs (org_id, created_by, source_type, source_id, topic,
-                                           angle, editorial_brief, status, requested_outputs)
-                 VALUES (%s,%s,%s,%s,%s,%s,%s::jsonb,'queued',%s) RETURNING *""",
+                                           angle, editorial_brief, status, requested_outputs,
+                                           brand_required, brand_policy_version)
+                 VALUES (%s,%s,%s,%s,%s,%s,%s::jsonb,'queued',%s,%s,%s) RETURNING *""",
               (org_id, user["id"], source_type, source_id, topic, angle,
                json.dumps({**merged_brief, "direction": direction,
                            "video": _clean_video_settings(video_settings),
                            "destination_ids": [int(d["id"]) for d in destinations],
                            "destination_names": [f"{d['platform']} · {d['destination_name']}"
                                                  for d in destinations],
-                           "auto_approve": bool(auto_approve)}), len(slots)))
+                           "category": str(resolved.get("category") or ""),
+                           "event_type": str(resolved.get("event_type") or ""),
+                           "trend_label": str(resolved.get("trend_label") or ""),
+                           "auto_approve": bool(auto_approve)}), len(slots),
+               brand_required,
+               brand_promotion.POLICY_VERSION if brand_required else ""))
 
     for src in resolved.get("sources") or []:
         q("""INSERT INTO content_run_sources (org_id, run_id, source_type, source_id,
@@ -307,11 +331,12 @@ def create_content_run(*, org_id: int, user: dict[str, Any], source_type: str = 
     created = []
     for slot in slots:
         row = one("""INSERT INTO content_run_outputs (org_id, run_id, format, channel,
-                                                      destination_id, status)
-                     VALUES (%s,%s,%s,%s,%s,'pending')
+                                                      destination_id, status, brand_required)
+                     VALUES (%s,%s,%s,%s,%s,'pending',%s)
                      ON CONFLICT ON CONSTRAINT content_run_outputs_slot DO NOTHING
                      RETURNING *""",
-                  (org_id, run["id"], slot["format"], slot["channel"], slot["destination_id"]))
+                  (org_id, run["id"], slot["format"], slot["channel"], slot["destination_id"],
+                   brand_required))
         if row is not None:
             created.append(row)
 
@@ -392,14 +417,17 @@ def _run_of(output: dict[str, Any]) -> dict[str, Any] | None:
 
 def _mark(output_id: int, status: str, *, error: str = "",
           asset_type: str | None = None, asset_id: int | None = None) -> None:
+    # An empty `error` keeps whatever is already there rather than clearing it: the brand
+    # validator writes its reason before the status is set, and the two must not race. The job
+    # start and `retry_output` both clear it explicitly, which is where clearing belongs.
     q("""UPDATE content_run_outputs
             SET status = %s,
-                error_message = NULLIF(%s, ''),
+                error_message = CASE WHEN %s = '' THEN error_message ELSE %s END,
                 generated_asset_type = COALESCE(%s, generated_asset_type),
                 generated_asset_id = COALESCE(%s, generated_asset_id),
                 updated_at = now()
           WHERE id = %s""",
-      (status, error[:2000], asset_type, asset_id, output_id))
+      (status, error[:2000], error[:2000], asset_type, asset_id, output_id))
 
 
 def _recount(run_id: int) -> dict[str, Any] | None:
@@ -413,7 +441,8 @@ def _recount(run_id: int) -> dict[str, Any] | None:
         WITH tally AS (
             SELECT count(*) FILTER (WHERE status IN ('generated','needs_review','approved',
                                                      'published')) AS done,
-                   count(*) FILTER (WHERE status IN ('failed','compliance_blocked')) AS bad,
+                   count(*) FILTER (WHERE status IN ('failed','compliance_blocked',
+                                                     'brand_blocked')) AS bad,
                    count(*) FILTER (WHERE status IN ('pending','generating')) AS busy
               FROM content_run_outputs WHERE run_id = %s
         )
@@ -464,12 +493,58 @@ def _generate_draft(run: dict[str, Any], output: dict[str, Any]) -> tuple[str, i
     if not body:
         body = _fallback_body(run, channel)
 
+    # Mandatory promotion, applied here rather than trusted to the prompt. `ensure` returns copy
+    # that carries it whatever the model did -- including the deterministic fallback above, which
+    # never saw an instruction at all (11.9).
+    promo = None
+    if output["brand_required"]:
+        brief = run.get("editorial_brief") or {}
+        body, promo = brand_promotion.ensure(
+            body, output["format"], channel,
+            category=str(brief.get("category") or ""),
+            event_type=str(brief.get("event_type") or ""))
+
     row = save_draft("content", channel, title, body, auto=False,
                      org_id=run["org_id"], content_run_id=run["id"])
     # 'rejected' is the compliance gate refusing the copy, which is a reviewable outcome, not a
     # generation failure: the draft exists and an editor can rewrite it.
-    status = "compliance_blocked" if row["status"] == "rejected" else "needs_review"
-    return status, int(row["id"])
+    if row["status"] == "rejected":
+        return "compliance_blocked", int(row["id"])
+
+    if output["brand_required"]:
+        # Re-read the stored body: `compliance.check` may have rewritten it (it appends the ASCI
+        # disclaimer, and can return `fixed_text`), so the promotion must be verified against what
+        # was actually saved, not against what was sent.
+        stored = one("SELECT body FROM drafts WHERE id = %s", (int(row["id"]),)) or {}
+        check = brand_promotion.validate(str(stored.get("body") or body),
+                                        fmt=output["format"], channel=channel)
+        _record_brand(int(output["id"]), check, promo)
+        if not check.ok:
+            return "brand_blocked", int(row["id"])
+    return "needs_review", int(row["id"])
+
+
+def _record_brand(output_id: int, check: Any, promo: Any) -> None:
+    """Store what the brand engine used and what the validator found.
+
+    A failed check also writes `error_message`, so an operator sees *why* an output is brand
+    blocked in the run panel without opening the JSON.
+    """
+    q("""UPDATE content_run_outputs
+            SET brand_check = %s::jsonb,
+                brand_policy_version = %s,
+                brand_cta_key = %s,
+                brand_cta_url = %s,
+                brand_claim = %s,
+                brand_placement = %s,
+                error_message = CASE WHEN %s THEN error_message ELSE %s END,
+                updated_at = now()
+          WHERE id = %s""",
+      (json.dumps(check.as_dict()), brand_promotion.POLICY_VERSION,
+       str(getattr(promo, "cta_key", "") or ""), str(getattr(promo, "cta_url", "") or ""),
+       str(getattr(promo, "claim", "") or ""), str(getattr(promo, "placement", "") or ""),
+       bool(check.ok), f"Brand promotion incomplete: {check.reason}"[:2000],
+       output_id))
 
 
 def _fallback_body(run: dict[str, Any], channel: str) -> str:
@@ -544,7 +619,8 @@ def _generate_video(run: dict[str, Any], output: dict[str, Any]) -> tuple[str, i
     """Start the existing video pipeline. No stage is added, removed or reordered."""
     from . import video
 
-    cfg = (run.get("editorial_brief") or {}).get("video") or {}
+    brief = run.get("editorial_brief") or {}
+    cfg = brief.get("video") or {}
     src = one("""SELECT source_type, source_id, source_title, source_url, publisher,
                         evidence_snapshot
                    FROM content_run_sources WHERE run_id = %s ORDER BY id LIMIT 1""",
@@ -556,12 +632,29 @@ def _generate_video(run: dict[str, Any], output: dict[str, Any]) -> tuple[str, i
         extra["source"] = {"type": src["source_type"], "id": src["source_id"],
                            "title": src["source_title"], "url": src["source_url"],
                            "publisher": src["publisher"]}
+
+    direction = _direction_for(run)
+    if output["brand_required"]:
+        # The script stage reads `artefacts["brand_promotion"]["narration_line"]` and must place
+        # that exact sentence in the narration; the SEO stage appends the description block. The
+        # brief is stored on the project so every stage sees the same approved wording, and so the
+        # validator can check the rendered result against it later.
+        promo = brand_promotion.video_brief(
+            length_key=str(cfg.get("length") or "standard"),
+            category=str(brief.get("category") or ""),
+            event_type=str(brief.get("event_type") or ""))
+        extra["brand_promotion"] = promo.as_dict()
+        direction = (direction + "\n\n" + brand_promotion.instruction_for(
+            "video", category=str(brief.get("category") or ""))
+            + f"\nSay this line verbatim in the narration: \"{promo.extras['narration_line']}\""
+        ).strip()[:8000]
+
     project = video.create_project(
         org_id=run["org_id"],
         topic=(run["topic"] or "")[:300],
         pillar=str(cfg.get("pillar") or "educational"),
         created_by=run["created_by"],
-        direction=_direction_for(run),
+        direction=direction,
         approve_script=bool(cfg.get("approve_script", True)),
         length=str(cfg.get("length") or ""),
         voice=str(cfg.get("voice") or ""),
@@ -570,6 +663,9 @@ def _generate_video(run: dict[str, Any], output: dict[str, Any]) -> tuple[str, i
         extra_artefacts=extra,
     )
     q("UPDATE video_projects SET content_run_id = %s WHERE id = %s", (run["id"], project["id"]))
+    if output["brand_required"]:
+        _record_brand(int(output["id"]), brand_promotion.BrandCheck(
+            ok=False, missing=("the video has not reached its review stage yet",)), promo)
     return "generating", int(project["id"])
 
 
@@ -680,8 +776,9 @@ def _reconcile_plan(output: dict[str, Any]) -> int:
 
 
 def _reconcile_video(output: dict[str, Any]) -> int:
-    project = one("SELECT stage, status, last_error FROM video_projects WHERE id = %s "
-                  "AND org_id = %s", (output["generated_asset_id"], output["org_id"]))
+    project = one("SELECT stage, status, last_error, artefacts FROM video_projects "
+                  "WHERE id = %s AND org_id = %s",
+                  (output["generated_asset_id"], output["org_id"]))
     if project is None:
         return 0
     if project["status"] == "failed":
@@ -692,6 +789,15 @@ def _reconcile_video(output: dict[str, Any]) -> int:
               error=str(project["last_error"] or "The compliance stage blocked this video.")[:2000])
         return 1
     if project["status"] in ("awaiting_review", "ready") or project["stage"] in ("review", "done"):
+        if output["brand_required"]:
+            # Checked against what the stages actually produced -- narration, subtitles,
+            # description, overlays -- not against the brief they were given. A brand name living
+            # only in the script JSON is explicitly not enough (Part 10).
+            check = brand_promotion.validate_video(project.get("artefacts") or {})
+            _record_brand(int(output["id"]), check, None)
+            if not check.ok:
+                _mark(output["id"], "brand_blocked", error=check.reason[:2000])
+                return 1
         _mark(output["id"], "needs_review")
         return 1
     return 0
@@ -759,8 +865,9 @@ def retry_output(output_id: int, org_id: int, user: dict[str, Any]) -> dict[str,
     if output["status"] in SETTLED:
         raise RunError(f"That output is already {output['status'].replace('_', ' ')}; "
                        f"retrying would make a second copy.")
-    if output["status"] == "generating":
-        raise RunError("That output is still being made.")
+    if output["status"] not in RETRYABLE:
+        raise RunError(f"That output is {output['status'].replace('_', ' ')} and cannot be "
+                       f"retried.")
 
     q("""UPDATE content_run_outputs
             SET status = 'pending', error_message = NULL, generated_asset_type = NULL,
@@ -780,6 +887,33 @@ def retry_output(output_id: int, org_id: int, user: dict[str, Any]) -> dict[str,
     audit("content_run_retry", f"output #{output_id}", f"run #{output['run_id']}", user=user)
     _recount(int(output["run_id"]))
     return job
+
+
+def override_brand(output_id: int, org_id: int, user: dict[str, Any], reason: str) -> None:
+    """Let a brand-blocked output through, on the record.
+
+    11.8 allows an exception only when it is explicit and audited, so this needs an administrator
+    and a reason, writes both to the row, and goes into the audit log. It never silently publishes:
+    the output moves to `needs_review`, so a human still approves it.
+    """
+    if ROLE_RANK.get(str(user.get("role") or ""), 0) < ROLE_RANK["admin"]:
+        raise RunError("Only an administrator can waive the brand-promotion requirement.")
+    reason = (reason or "").strip()
+    if len(reason) < 10:
+        raise RunError("Give a reason of at least 10 characters for waiving the requirement.")
+    output = one("SELECT * FROM content_run_outputs WHERE id = %s AND org_id = %s",
+                 (output_id, org_id))
+    if output is None:
+        raise RunError("That output was not found.")
+    if output["status"] != "brand_blocked":
+        raise RunError("That output is not blocked on brand promotion.")
+    q("""UPDATE content_run_outputs
+            SET status = 'needs_review', brand_override_by = %s, brand_override_reason = %s,
+                brand_override_at = now(), updated_at = now()
+          WHERE id = %s""", (user["id"], reason[:1000], output_id))
+    audit("content_run_brand_override", f"output #{output_id}",
+          f"run #{output['run_id']}: {reason[:200]}", user=user)
+    _recount(int(output["run_id"]))
 
 
 def cancel_run(run_id: int, org_id: int, user: dict[str, Any]) -> None:

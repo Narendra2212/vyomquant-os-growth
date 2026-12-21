@@ -249,6 +249,49 @@ def _draft_all(topic: str, angle: str, dests: list[dict], *, context: str = "",
     return entries, failed
 
 
+def _news_story_meta(story_id: int, org_id: int) -> dict:
+    """The story's category and event type, for choosing the product hook. Org-scoped."""
+    from .db import one as _one
+    return _one("""SELECT category, event_type, trend_label FROM crypto_news_stories
+                    WHERE id = %s AND org_id = %s""", (story_id, org_id)) or {}
+
+
+def _news_brand_instruction(story_id: int, org_id: int) -> str:
+    """The mandatory promotion brief for a news-derived autopilot firing."""
+    from . import brand_promotion
+    meta = _news_story_meta(story_id, org_id)
+    return brand_promotion.instruction_for("text",
+                                           category=str(meta.get("category") or ""),
+                                           event_type=str(meta.get("event_type") or ""))
+
+
+def _brand_entries(entries: list[dict], story_id: int | None, org_id: int) -> list[dict]:
+    """Guarantee the promotion on every news-derived entry, per platform.
+
+    Autopilot files through `publishing.create_item`, not through Content Studio, so without this
+    a news-driven plan would be the one path that could publish an unbranded output -- which
+    11.9 forbids explicitly. Applied per entry because each platform has its own copy and its own
+    character budget, so one branded entry does not cover the rest.
+    """
+    if not story_id or not entries:
+        return entries
+    from . import brand_promotion
+    meta = _news_story_meta(story_id, org_id)
+    category = str(meta.get("category") or "")
+    event_type = str(meta.get("event_type") or "")
+    if not brand_promotion.required_for("crypto_news", str(meta.get("trend_label") or "")):
+        return entries
+    for entry in entries:
+        try:
+            entry["body"], _ = brand_promotion.ensure(
+                entry.get("body") or "", "text", entry.get("platform") or "",
+                category=category, event_type=event_type)
+        except Exception:  # noqa: BLE001 - never lose a draft over its promotion
+            log.exception("brand promotion failed for %s on story %s",
+                          entry.get("platform"), story_id)
+    return entries
+
+
 def _claim(plan_id: int) -> dict | None:
     """Claim one firing. Guarded by `next_due_at <= now()` so two workers, two ticks or a retry
     cannot fire the same slot twice: only one UPDATE changes the row."""
@@ -310,7 +353,10 @@ def run_plan(plan_id: int) -> dict:
     # A one-off plan created by Content Studio carries the editorial brief in `direction` (044).
     # A scheduled plan leaves it empty, so `topic + ""` is the prompt it has always built.
     context = f"\n\n{plan['direction']}" if (plan.get("direction") or "").strip() else ""
+    if news_story_id:
+        context += "\n\n" + _news_brand_instruction(news_story_id, plan["org_id"])
     entries, failed = _draft_all(topic, angle, chosen, context=context)
+    entries = _brand_entries(entries, news_story_id, plan["org_id"])
     if not entries:
         _retry_soon(plan_id)
         _record(plan, "failed", "No draft could be generated. " + "; ".join(failed),

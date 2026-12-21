@@ -789,11 +789,33 @@ JSON keys:
             f"The script stage produced {len(narration.split())} words of narration twice; a "
             f"{length['label']} video needs about {words_wanted}. Re-run it, or simplify the "
             f"topic (a pasted outline works better in the 'Full script' or 'Direction' box).")
+    narration = _with_brand_line(project, narration)
     data["narration"] = narration
     if short or not str(data.get("short_hook") or "").strip():
         data["short_hook"] = narration if short else " ".join(narration.split()[:130])
     words = len(narration.split())
     return {"script": data, "estimated_minutes": round(words / WORDS_PER_MINUTE, 1)}, {}
+
+
+def _with_brand_line(project: Project, narration: str) -> str:
+    """Put the approved promotional sentence into the narration when the project requires one.
+
+    A news-derived project carries `artefacts["brand_promotion"]["narration_line"]`, and the
+    promotion only counts if it is *spoken*: the voiceover stage reads this narration, and the
+    subtitles are built from the same text, so putting the line here is what makes it reach the
+    audio and the caption file rather than sitting in the metadata.
+
+    Appended only when the model did not already work it in, so a naturally integrated mention is
+    preferred over a bolted-on one.
+    """
+    promo = (project.artefacts.get("brand_promotion") or {})
+    line = str(promo.get("narration_line") or "").strip()
+    if not line:
+        return narration
+    from . import brand_promotion
+    if brand_promotion.brand_name().lower() in (narration or "").lower():
+        return narration
+    return (narration.rstrip() + " " + line).strip()
 
 
 # ---------------- pasted script ----------------
@@ -1885,6 +1907,10 @@ def _render(project: Project) -> tuple[dict, dict]:
             stored_srt = storage.save_path(srt_path, org_id=project.org_id, kind="caption",
                                            filename=f"project-{project.id}.srt")
             out["captions"] = {"key": stored_srt.key, "cues": srt_text.count("-->")}
+            # The caption text itself, so brand validation can confirm the promotional line
+            # really reached the subtitle file rather than inferring it from the narration.
+            # Bounded: only what a validator needs to search, not the whole track.
+            out["subtitles_text"] = srt_text[:20000]
 
         # Branding, fetched once and reused by both cuts. Each piece is optional and each
         # failure costs that piece alone -- except the disclaimer, which `_mux` blocks on.
@@ -2057,6 +2083,15 @@ JSON keys:
     description = (data.get("description") or "").strip()
     if chapters:
         description += "\n\nChapters\n" + "\n".join(chapters)
+    # A news-derived video's description must carry the approved product CTA and destination
+    # (Part 10.7). Appended after the chapters so the hook and the chapter list keep their
+    # positions, and only when the model has not already written the brand in.
+    promo_block = str((project.artefacts.get("brand_promotion") or {})
+                      .get("description_block") or "").strip()
+    if promo_block:
+        from . import brand_promotion
+        if brand_promotion.site_label().lower() not in description.lower():
+            description += "\n\n" + promo_block
     data["description"] = description
     data["chapters"] = chapters
     return {"seo": data}, {}

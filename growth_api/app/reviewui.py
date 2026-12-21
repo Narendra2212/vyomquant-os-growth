@@ -301,6 +301,43 @@ def _target_card(target: dict, can_edit: bool) -> str:
             + f"</summary>{note}{body}</details>")
 
 
+def _brand_panel(asset_type: str, asset_id: int, org_id: int) -> str:
+    """The promotion this asset is required to carry, and whether it still does.
+
+    Shown to the reviewer because an edit is the easiest way to delete a mandatory promotion by
+    accident: the panel names the brand, the claim and the destination, so "what must stay in
+    this copy" is visible at the moment someone is changing it.
+    """
+    from . import brand_promotion as bp
+    from .db import one as _one
+
+    row = _one("""SELECT brand_required, brand_check, brand_cta_key, brand_cta_url, brand_claim,
+                         brand_placement, brand_policy_version, brand_override_reason
+                    FROM content_run_outputs
+                   WHERE generated_asset_type = %s AND generated_asset_id = %s AND org_id = %s
+                   ORDER BY id DESC LIMIT 1""", (asset_type, asset_id, org_id))
+    if row is None or not row["brand_required"]:
+        return ""
+    check = row["brand_check"] or {}
+    if check.get("ok"):
+        state = '<span class="pill ok">brand promotion present</span>'
+    elif row["brand_override_reason"]:
+        state = ('<span class="pill warn">waived by an administrator</span> '
+                 f'<span class=muted>{esc(str(row["brand_override_reason"])[:160])}</span>')
+    else:
+        state = ('<span class="pill bad">brand promotion incomplete</span> '
+                 f'<span class=muted>{esc("; ".join(str(m) for m in check.get("missing") or []))[:200]}</span>')
+    return f"""<div class=card style="margin-top:10px">
+<h3 style="margin-top:0">Required {esc(bp.brand_name())} promotion</h3>
+<p>{state}</p>
+<div class=muted style="font-size:13px">This asset came from a trending news story, so it must
+keep a {esc(bp.brand_name())} mention, a product context, a call to action and the approved
+destination <a href="{esc(bp.site_url())}" rel="noopener noreferrer" target=_blank>{esc(bp.site_label())}</a>.
+If you edit the copy, keep them. Policy {esc(str(row['brand_policy_version'] or '—'))} &middot;
+CTA {esc(str(row['brand_cta_key'] or '—'))} &middot; placement
+{esc(str(row['brand_placement'] or '—'))}.</div></div>"""
+
+
 def _provenance_card(asset_type: str, asset_id: int, org_id: int) -> str:
     """What this item was made from: the brief, the story, and the evidence as it read then.
 
@@ -320,6 +357,7 @@ def _provenance_card(asset_type: str, asset_id: int, org_id: int) -> str:
 
     brief = prov.get("editorial_brief") or {}
     ev = prov.get("evidence_snapshot") or {}
+    brand_html = _brand_panel(asset_type, asset_id, org_id)
     bits = [f"<b>{esc(k.replace('_', ' ').title())}:</b> {esc(str(brief[k])[:300])}"
             for k in orch.BRIEF_FIELDS if brief.get(k)]
     story_line = ""
@@ -342,7 +380,7 @@ def _provenance_card(asset_type: str, asset_id: int, org_id: int) -> str:
 <h2>What this was made from</h2>
 <p class=muted>Production run <a href="/admin/pipeline/create">#{int(prov['id'])}</a> &middot;
 topic: {esc(str(prov.get('topic') or '')[:160])} &middot; angle: {esc(str(prov.get('angle') or ''))}</p>
-{story_line}{disputed_html}
+{story_line}{disputed_html}{brand_html}
 {('<p class=muted style="font-size:13px">' + ' &middot; '.join(bits) + '</p>') if bits else ''}
 {('<p class=muted style="font-size:13px">Reporting cited:</p><ul style="font-size:13px">' + links + '</ul>') if links else ''}
 </div>"""

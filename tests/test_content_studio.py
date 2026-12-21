@@ -355,6 +355,51 @@ class TestReviewAndIsolation:
         assert "Failed" in page and "broke" in page
         assert f"/admin/pipeline/output/{out['id']}/retry" in page
 
+    def test_a_destination_output_is_reconciled_onto_the_item_autopilot_filed(self, world,
+                                                                               monkeypatch):
+        """The carry-over from the last report: drive autopilot to completion and prove
+        `_reconcile_plan` re-points the output at the `social_content_items` row, rather than
+        leaving it at the plan."""
+        from cryptography.fernet import Fernet
+
+        from growth_api.app import autopilot, publishing, social
+
+        from tests.test_social_meta import make_destination
+
+        q("UPDATE organisations SET auto_publish_enabled = false WHERE id = %s",
+          (world["org_a"],))
+        # Destination secrets are encrypted at rest, so creating one needs the key.
+        monkeypatch.setenv("SOCIAL_SECRET_KEY", Fernet.generate_key().decode())
+        monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "1:x")
+        social.register()
+        dest = make_destination(world["admin_a"], platform="telegram", external="@vq",
+                                name="VQ channel", org_id=world["org_a"])
+
+        detail = orch.create_content_run(
+            org_id=world["org_a"], user=world["admin_a"], topic="Fees and slippage",
+            formats=["text"], destination_ids=[int(dest["id"])])
+        out = run_outputs(detail["run"]["id"])[0]
+        # Started in the request: a plan exists and the output points at it.
+        assert out["status"] == "generating"
+        assert out["generated_asset_type"] == "autopilot_plan" and out["generated_asset_id"]
+
+        # Run autopilot's own job to completion.
+        plan_id = int(out["generated_asset_id"])
+        result = autopilot.run_plan(plan_id)
+        assert result.get("item_id"), result
+
+        moved = orch.reconcile_run(int(detail["run"]["id"]))
+        assert moved == 1
+        after = run_outputs(detail["run"]["id"])[0]
+        assert after["generated_asset_type"] == "content_item"
+        assert int(after["generated_asset_id"]) == int(result["item_id"])
+        assert after["status"] == "needs_review"
+        # The item knows which run produced it, so the Review inbox can show provenance.
+        item = publishing.get_item(int(result["item_id"]), world["org_a"])
+        assert item["content_run_id"] == detail["run"]["id"]
+        run = one("SELECT * FROM content_runs WHERE id = %s", (detail["run"]["id"],))
+        assert run["status"] == "completed" and run["completed_outputs"] == 1
+
     def test_the_story_page_hands_off_instead_of_generating(self, world):
         sid = story(world["org_a"])
         page = world["client_a"].get(f"/admin/crypto-news/stories/{sid}").text
