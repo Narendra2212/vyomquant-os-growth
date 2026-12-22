@@ -28,7 +28,7 @@ from . import hyperframes, looks
 log = logging.getLogger(__name__)
 
 SIZE = (1080, 1350)
-KINDS = ("cover", "point", "stat", "list", "quote", "chart", "compare", "cta")
+KINDS = ("cover", "point", "stat", "list", "quote", "chart", "compare", "source", "promo", "cta")
 
 
 def available() -> tuple[bool, str]:
@@ -102,6 +102,22 @@ def _slide_body(s: dict, n: int, total: int, e, qr: dict | None = None) -> str:
         return (f'<div class="center"><h2>{heading}</h2><div class="cols">'
                 f'{col(s.get("left_title"), s.get("left_items"), "l")}'
                 f'{col(s.get("right_title"), s.get("right_items"), "r")}</div></div>')
+    if kind == "source":
+        # Attribution for a news carousel: who reported it, and the caveat. Never a link list
+        # the reader cannot use on an image; the caption carries the URLs.
+        items = "".join(f'<li><span class="tick">&#8599;</span><span>{e(i)}</span></li>'
+                        for i in _list(s.get("items"), 4))
+        return (f'<div class="center"><div class="kicker">Sources</div>'
+                f'<h2>{heading or "Who reported it"}</h2><ul class="checks">{items}</ul>'
+                f'<p class="lead small">{text}</p></div>')
+    if kind == "promo":
+        # The dedicated VyomQuant advertisement slide: the brand, what it is, the one capability
+        # that fits the story. Wording comes from the brief, never from the model.
+        items = "".join(f'<li><span class="tick">&#10003;</span><span>{e(i)}</span></li>'
+                        for i in _list(s.get("items"), 3))
+        return (f'<div class="center promo"><div class="adlabel">{e(s.get("kicker") or "")}'
+                f'</div><h2>{heading}</h2><p class="lead">{text}</p>'
+                f'<ul class="checks">{items}</ul></div>')
     if kind == "cta" and qr:
         # The closing slide sends people to the platform: the ask, a code to scan, and the
         # address as a button, so it works whether they scan, tap the link in bio or type it.
@@ -223,6 +239,13 @@ h2{{font-size:70px;line-height:1.08;margin:0 0 34px;font-weight:850}}
 .dots i{{display:inline-block;width:14px;height:14px;border-radius:50%;margin-left:10px;
  background:{fg}40}}
 .dots i.on{{background:{acc};width:40px;border-radius:8px}}
+.promo{{justify-content:flex-start;top:170px;bottom:200px}}
+.promo h2{{margin-top:6px;font-size:60px;margin-bottom:22px}}
+.promo .lead{{font-size:36px;line-height:1.32;margin-bottom:26px}}
+.promo .checks li{{font-size:36px;padding:16px 24px;margin-bottom:16px}}
+.promo .tick{{width:52px;height:52px;font-size:30px}}
+.adlabel{{align-self:flex-start;padding:12px 28px;border-radius:999px;background:{acc};
+ color:{bg};font-size:30px;font-weight:900;letter-spacing:.04em;margin-bottom:22px}}
 .disc{{position:absolute;left:84px;right:84px;bottom:120px;font-size:24px;line-height:1.35;
  opacity:.65}}
 """
@@ -289,6 +312,8 @@ def prompt_spec() -> str:
                   "values": "plain numbers matching labels", "unit": "%, s, ₹ ..."},
         "compare": {"heading": "max 7 words", "left_title": "x", "left_items": "2-4",
                     "right_title": "y", "right_items": "2-4"},
+        "source": {"heading": "max 5 words", "items": "the publishers that reported it",
+                   "text": "max 18 words: what is confirmed and what is not"},
         "cta": {"heading": "max 7 words: a direct ask to go to the platform now",
                 "text": "max 16 words: the one thing they can do there today"},
     }, indent=1)

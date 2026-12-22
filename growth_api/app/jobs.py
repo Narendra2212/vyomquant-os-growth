@@ -96,6 +96,8 @@ HEAVY_KINDS: tuple[str, ...] = (
     "obs_upload_finalise", "adobe_asset_import", "creative_remux",
     # Autopilot carousels draw slides with Pillow and the DejaVu fonts, both worker-image only.
     "autopilot_carousel",
+    # Content Studio carousels: the same headless-Chrome slide render, for one run's output.
+    "content_output_carousel",
     # Local clip extraction: minutes of CPU transcribing, then one FFmpeg encode per clip. The
     # heaviest kind in this list by wall time, and the one that most needs to be nowhere near
     # the web host.

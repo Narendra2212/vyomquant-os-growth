@@ -206,6 +206,10 @@ TEMPLATES: dict[str, dict] = {
     "cta": {"label": "Call to action", "visual": "motion",
             "fields": {"headline": 60, "subhead": 90},
             "use": "the closing scene"},
+    "promo": {"label": "VyomQuant advertisement", "visual": "motion", "internal": True,
+              "fields": {"headline": 60, "subhead": 140, "items": [3, 48], "cta": 60},
+              "use": "the dedicated advertisement scene of a news video; built from the "
+                     "approved brief, never chosen by the model"},
     "screen": {"label": "Product screen", "visual": "screen",
                "fields": {"path": 120, "caption": 90},
                "use": "show the real product page at `path` (a path on the product site)"},
@@ -756,6 +760,36 @@ def _endcard_scene(p: dict, e, portrait: bool, seconds: float, ctx: dict) -> tup
     return body, js
 
 
+def _promo_scene(p: dict, e, portrait: bool, seconds: float, ctx: dict) -> tuple[str, str]:
+    """The advertisement: the brand, what it is, the capability that fits the story, the ask.
+
+    Deliberately unlike the news scenes (a labelled card on an accent panel) so a viewer can
+    tell the advertisement from the reporting. The words come from the approved brief."""
+    u, acc, fg, bg = ctx["unit"], ctx["acc"], ctx["fg"], ctx["bg"]
+    items = "".join(
+        f'<div class="item a"><div class="dot">&#10003;</div><div>{e(t)}</div></div>'
+        for t in (p.get("items") or [])[:3])
+    width = int((900 if portrait else 1500) * u)
+    body = (
+        f'<div style="position:absolute;left:50%;top:{int((260 if portrait else 120) * u)}px;'
+        f'transform:translateX(-50%);width:{width}px;box-sizing:border-box;'
+        f'padding:{int(56 * u)}px;border-radius:{int(36 * u)}px;background:{fg}10;'
+        f'border:{max(2, int(3 * u))}px solid {acc}aa">'
+        f'<div class="a" style="display:inline-block;padding:{int(10 * u)}px {int(26 * u)}px;'
+        f'border-radius:999px;background:{acc};color:{bg};font-weight:900;'
+        f'font-size:{int(30 * u)}px;letter-spacing:.06em">VYOMQUANT</div>'
+        f'<div class="a" style="font-size:{int(30 * u)}px;opacity:.8;margin:{int(16 * u)}px 0 0;'
+        f'letter-spacing:.04em">Algorithmic crypto trading platform</div>'
+        f'<h1 class="a" style="margin-top:{int(34 * u)}px;font-size:{int((76 if portrait else 72) * u)}px">'
+        f'{e(p.get("headline"))}</h1>'
+        f'<div class="sub a" style="margin-bottom:{int(30 * u)}px">{e(p.get("subhead"))}</div>'
+        f'{items}'
+        f'<div class="a" style="margin-top:{int(30 * u)}px;display:inline-block;'
+        f'padding:{int(22 * u)}px {int(46 * u)}px;border-radius:999px;background:{acc};'
+        f'color:{bg};font-weight:900;font-size:{int(42 * u)}px">{e(p.get("cta"))}</div></div>')
+    return body, _stagger(".a", 0.2, 0.2)
+
+
 def _template_body(template: str, p: dict, e, portrait: bool, page_label: str,
                    has_image: bool, seconds: float = 4.0,
                    ctx: dict | None = None) -> tuple[str, str]:
@@ -771,6 +805,8 @@ def _template_body(template: str, p: dict, e, portrait: bool, page_label: str,
         return _flow_scene(p, e, portrait, seconds, ctx)
     if template == "endcard":
         return _endcard_scene(p, e, portrait, seconds, ctx)
+    if template == "promo":
+        return _promo_scene(p, e, portrait, seconds, ctx)
     if template == "bullets" or template == "steps":
         items = "".join(
             f'<div class="item a"><div class="dot">{i + 1 if template == "steps" else "•"}'

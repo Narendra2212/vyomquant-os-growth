@@ -55,6 +55,8 @@ def world():
     yield {"org_a": orgs["a"], "org_b": orgs["b"], "admin_a": admin_a, "admin_b": admin_b,
            "viewer_a": viewer_a, "client_a": client_a, "client_b": client_b,
            "client_viewer_a": client_viewer_a}
+    from tests._news_cleanup import purge
+    purge(orgs.values())
 
 
 @pytest.fixture(autouse=True)
@@ -179,7 +181,15 @@ class TestUnifiedProduction:
     def test_a_run_without_anything_to_make_is_refused(self, world):
         with pytest.raises(orch.RunError):
             orch.create_content_run(org_id=world["org_a"], user=world["admin_a"],
-                                    formats=["text"])  # no destination, no channel
+                                    formats=[])  # nothing chosen at all
+
+    def test_text_with_no_destination_and_no_channel_still_drafts(self, world):
+        """Generation never depends on a connected account: a bare text request drafts the
+        default platforms for review instead of producing nothing."""
+        detail = orch.create_content_run(org_id=world["org_a"], user=world["admin_a"],
+                                         topic=f"Fees matter {_TAG}", formats=["text"])
+        assert sorted(o["channel"] for o in detail["outputs"]) == sorted(
+            orch.DEFAULT_TEXT_CHANNELS)
 
     def test_a_viewer_cannot_start_a_run_but_an_editor_can(self, world):
         """The floor is an editor, matching the Crypto News API, which editors use today. The

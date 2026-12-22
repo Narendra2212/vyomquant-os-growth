@@ -754,9 +754,16 @@ def _source_panel(org_id: int, source_type: str, source_id: int) -> tuple[str, d
                              category=str(resolved.get("category") or ""),
                              event_type=str(resolved.get("event_type") or ""))
     mandatory = ""
+    vbrief = bp.video_brief(category=str(resolved.get("category") or ""),
+                            event_type=str(resolved.get("event_type") or ""))
     if bp.required_for("crypto_news", str(resolved.get("trend_label") or "")):
         mandatory = f"""<div class=flash style="margin:0 0 12px">
-<b>{esc(bp.brand_name())} brand promotion is automatically included in every generated output.</b>
+<b>Every news-generated asset automatically includes a {esc(bp.brand_name())} promotion after its
+news-led content. Videos include a dedicated spoken and visual {esc(bp.brand_name())}
+advertisement segment.</b>
+<div class=muted style="font-size:12px;margin-top:4px">Order: news hook &rarr; news explanation
+&rarr; transition &rarr; {esc(bp.brand_name())} advertisement &rarr; call to action. Advertised
+capability: <b>{esc(vbrief.extras["ad_headline"])}</b> ({esc(vbrief.claim)}).</div>
 <div class=muted style="font-size:12px;margin-top:4px">
 Policy {esc(bp.POLICY_VERSION)} &middot; destination
 <a href="{esc(bp.site_url())}" rel="noopener noreferrer" target=_blank>{esc(bp.site_label())}</a>
@@ -1026,6 +1033,7 @@ OUTPUT_STATE = {
     "brand_blocked": ("Brand validation blocked", "bad"),
     "needs_review": ("Needs review", "warn"),
     "approved": ("Approved", "ok"),
+    "rejected": ("Rejected", ""),
     "published": ("Published", "ok"),
     "failed": ("Failed", "bad"),
     "cancelled": ("Cancelled", ""),
@@ -1064,6 +1072,19 @@ def _output_link(output: dict) -> str:
         return f'<a href="/admin/pipeline/review#draft-{asset_id}">draft &rarr;</a>'
     if kind == "autopilot_plan":
         return '<span class=muted>starting…</span>'
+    if kind == "carousel":
+        slides = (output.get("asset_manifest") or {}).get("slides") or []
+        thumbs = "".join(
+            f'<a href="/admin/media/{int(sl["asset_id"])}/download" target=_blank '
+            f'title="slide {int(sl["position"])}: {esc(str(sl.get("role") or sl.get("kind") or ""))}'
+            f'{"" if (sl.get("verification") or {}).get("ok") else " (image check failed)"}">'
+            f'<img src="/admin/media/{int(sl["asset_id"])}/download" alt="slide '
+            f'{int(sl["position"])}" style="width:54px;height:68px;object-fit:cover;'
+            f'border-radius:4px;margin:2px;border:2px solid '
+            f'{"transparent" if (sl.get("verification") or {}).get("ok") else "#e5484d"}"></a>'
+            for sl in slides)
+        return f'<div>{thumbs}</div><span class=muted style="font-size:11px">' \
+               f'{len(slides)} slides &middot; click a slide to download</span>'
     return ""
 
 
@@ -1095,6 +1116,14 @@ def _production_runs(org_id: int, user) -> str:
                          f'action="/admin/pipeline/output/{o["id"]}/retry">'
                          f'<button class="btn ghost" style="padding:2px 8px;font-size:12px">'
                          f'retry</button></form>')
+            if can and o["status"] == "needs_review" and o.get("generated_asset_type") == "carousel":
+                retry += "".join(
+                    f'<form method=post style="display:inline" '
+                    f'action="/admin/pipeline/output/{o["id"]}/review">'
+                    f'<input type=hidden name=decision value="{d}">'
+                    f'<button class="btn {"" if d == "approve" else "ghost"}" '
+                    f'style="padding:2px 8px;font-size:12px">{d}</button></form> '
+                    for d in ("approve", "reject"))
             rows.append(
                 f'<tr><td>{esc(what)}</td>'
                 f'<td><span class="pill {tone}">{esc(label)}</span></td>'
@@ -1131,6 +1160,22 @@ def pipeline_retry_output(output_id: int, user=Depends(require_admin)):
     return RedirectResponse(
         f"/admin/pipeline/create?msg={quote_plus(f'Output #{output_id} is being made again.')}",
         303)
+
+
+@router.post("/admin/pipeline/output/{output_id}/review")
+async def pipeline_review_output(output_id: int, request: Request, user=Depends(require_admin)):
+    """Approve or reject an output that has no destination to file it to (a carousel made for
+    manual download). Approval never publishes anything."""
+    from . import content_orchestrator as orch
+
+    org_id = require_org()
+    form = await request.form()
+    try:
+        status = orch.review_output(output_id, org_id, user, str(form.get("decision") or ""))
+    except orch.RunError as exc:
+        return RedirectResponse(f"/admin/pipeline/create?error={quote_plus(str(exc))}", 303)
+    return RedirectResponse(
+        f"/admin/pipeline/create?msg={quote_plus(f'Output #{output_id} is {status}.')}", 303)
 
 
 @router.post("/admin/pipeline/create/run")

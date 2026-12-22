@@ -229,14 +229,22 @@ def render(slides: list[dict], *, org_id: int, slug: str, handle: str = "",
                 raise RuntimeError(why)
             for index, slide in enumerate(slides):
                 last = index == len(slides) - 1
+                items = "\n".join(slide.get("items") or [])
                 plain = {"heading": slide.get("heading") or slide.get("title")
                          or slide.get("value") or "",
-                         "text": slide.get("text") or slide.get("note") or slide.get("quote")
-                         or "\n".join(slide.get("items") or [])}
+                         "text": "\n".join(p for p in (slide.get("text") or slide.get("note")
+                                                       or slide.get("quote") or "",
+                                                       items if slide.get("kind") in
+                                                       ("promo", "source") else "") if p)
+                         or items}
                 paths.append(render_slide(plain, index, len(slides),
                                           Path(tmp) / f"slide-{index + 1}.png", handle=handle,
                                           disclaimer=compliance.ASCI_SHORT if last else "",
                                           qr_url=qr_url if last else ""))
+        from . import media_verify
+        checks = [media_verify.verify_slide(path, index + 1, renderer=how, size=SIZE,
+                                            qr_url=qr_url if index == len(paths) - 1 else "")
+                  for index, path in enumerate(paths)]
         for index, path in enumerate(paths):
             stored = storage.save_path(path, org_id=org_id, kind="image",
                                        filename=f"{slug}-slide-{index + 1}.png")
@@ -247,5 +255,10 @@ def render(slides: list[dict], *, org_id: int, slug: str, handle: str = "",
                    RETURNING *""",
                 (org_id, stored.filename, stored.mime, stored.bytes, stored.sha256, stored.key,
                  SIZE[0], SIZE[1], json.dumps({"carousel_slide": index + 1, "renderer": how,
-                                               "theme": theme}))))
+                                               "theme": theme,
+                                               "verification": checks[index]}))))
+            # What the image check found, for the caller's brand validation and manifest. The
+            # rows are returned whatever it found: refusing is the caller's decision.
+            rows[-1]["verification"] = checks[index]
+            rows[-1]["slide"] = slides[index] if index < len(slides) else {}
     return rows

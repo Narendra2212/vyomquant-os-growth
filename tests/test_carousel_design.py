@@ -96,7 +96,12 @@ def test_the_copy_prompt_offers_every_slide_kind(monkeypatch):
 
     monkeypatch.setattr(llm, "complete_json", fake)
     out = autopilot.carousel_copy("Backtesting", "educational")
+    # Every kind the model may write. `promo` is the VyomQuant advertisement slide of a news
+    # carousel: its wording comes from the approved brief, so the model is never offered it.
     for kind in carouselhtml.KINDS:
+        if kind == "promo":
+            assert '"promo"' not in seen["prompt"]
+            continue
         assert f'"{kind}"' in seen["prompt"]
     assert out["slides"][0]["kind"] == "cover"
 

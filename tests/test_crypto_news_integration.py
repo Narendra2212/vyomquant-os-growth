@@ -89,6 +89,8 @@ def world():
         "client_viewer_a": client_viewer_a,
         "client_admin_b": client_admin_b,
     }
+    from tests._news_cleanup import purge
+    purge([org_a, org_b])
 
 
 def _now_rfc() -> str:

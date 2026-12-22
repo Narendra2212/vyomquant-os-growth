@@ -54,13 +54,22 @@ BRIEF_FIELDS: tuple[str, ...] = ("audience", "main_message", "tone", "length", "
                                  "instructions")
 
 #: An output that has reached one of these has nothing left to generate, so a retry must refuse.
-SETTLED: frozenset[str] = frozenset({"generated", "needs_review", "approved", "published"})
+SETTLED: frozenset[str] = frozenset({"generated", "needs_review", "approved", "rejected",
+                                     "published"})
 
 #: States an output can be retried from. 'brand_blocked' is retryable because regenerating is
 #: exactly the repair: the copy exists but its mandatory promotion could not be verified.
 RETRYABLE: frozenset[str] = frozenset({"failed", "compliance_blocked", "brand_blocked"})
 
 _MAX_OUTPUTS_PER_RUN = 24
+
+#: Platforms a text request is drafted for when nothing is connected and none was named, so a
+#: text request never silently produces nothing.
+DEFAULT_TEXT_CHANNELS: tuple[str, ...] = ("x", "linkedin", "telegram")
+
+#: Queue kind per format. Carousels draw slides in headless Chrome, which only the media worker
+#: image has, so they run under a kind listed in `jobs.HEAVY_KINDS`.
+JOB_KIND = {"carousel": "content_output_carousel"}
 _MAX_BRIEF_CHARS = 4000
 
 
@@ -231,19 +240,20 @@ def _plan_slots(formats: list[str], channels: list[str], destinations: list[dict
     for fmt in formats:
         if fmt == "article":
             add("article", "blog")
-        elif fmt == "video":
-            # Always one slot. With destinations it goes through autopilot, which creates the
-            # project *and* files it to those destinations; without, straight to
-            # `video.create_project`, which is the path a news story takes.
-            add("video", "")
+        elif fmt in ("video", "carousel"):
+            # Always exactly one slot, with or without destinations. Generation never depends on
+            # a connected account: the asset is made, validated and reviewed first, and the
+            # chosen destinations (if any) receive it afterwards through the existing publishing
+            # path. A destination never decides whether news evidence or the VyomQuant
+            # advertisement goes in.
+            add(fmt, "")
         else:
             if destinations:
                 add(fmt, "")
             # Channels with no connected destination become review-only copy drafts, which is
             # what the Create stage's "also write drafts for platforms not connected yet" does.
-            if fmt == "text":
-                for ch in channels:
-                    add("text", ch)
+            for ch in channels or ([] if destinations else list(DEFAULT_TEXT_CHANNELS)):
+                add("text", ch)
     return slots
 
 
@@ -285,6 +295,26 @@ def create_content_run(*, org_id: int, user: dict[str, Any], source_type: str = 
             "text", category=str(resolved.get("category") or ""),
             event_type=str(resolved.get("event_type") or ""))).strip()[:8000]
 
+    # The creative brief: hook, explanation, transition, advertisement and CTA, built once from
+    # the immutable evidence and stored on the run. Every output of this run reads the same one,
+    # so a post, a carousel and a video of the same story tell it in the same order and advertise
+    # the same approved capability.
+    creative: dict[str, Any] = {}
+    if source_type == "crypto_news" and resolved.get("sources"):
+        from .crypto_news import creative_brief
+        try:
+            creative = creative_brief.build(
+                resolved["sources"][0].get("evidence_snapshot") or {},
+                category=str(resolved.get("category") or ""),
+                event_type=str(resolved.get("event_type") or ""),
+                trend_label=str(resolved.get("trend_label") or ""),
+                audience=merged_brief.get("audience", ""), tone=merged_brief.get("tone", ""),
+                length_key=str((video_settings or {}).get("length") or "standard"))
+        except creative_brief.BriefError as exc:
+            raise RunError(f"This story cannot be briefed: {exc}") from exc
+        direction = (direction + "\n\n" + creative_brief.instruction(creative, "text")
+                     ).strip()[:8000]
+
     # Destinations are re-read from the database for this organisation; the ids the browser sent
     # are only used to filter that list, never trusted as a source of truth (Part 13).
     wanted = {int(v) for v in (destination_ids or [])}
@@ -314,7 +344,8 @@ def create_content_run(*, org_id: int, user: dict[str, Any], source_type: str = 
                            "category": str(resolved.get("category") or ""),
                            "event_type": str(resolved.get("event_type") or ""),
                            "trend_label": str(resolved.get("trend_label") or ""),
-                           "auto_approve": bool(auto_approve)}), len(slots),
+                           "auto_approve": bool(auto_approve),
+                           "creative_brief": creative}), len(slots),
                brand_required,
                brand_promotion.POLICY_VERSION if brand_required else ""))
 
@@ -350,7 +381,7 @@ def create_content_run(*, org_id: int, user: dict[str, Any], source_type: str = 
             _run_output_now(run, row)
             continue
         job = jobs.enqueue(
-            "content_output_generate",
+            JOB_KIND.get(row["format"], "content_output_generate"),
             {"run_id": run["id"], "output_id": row["id"]},
             org_id=org_id,
             # Keyed on the output row, which is already unique per (run, format, channel,
@@ -375,11 +406,11 @@ def create_content_run(*, org_id: int, user: dict[str, Any], source_type: str = 
 def _starts_fast(output: dict[str, Any]) -> bool:
     """True when starting this output is a row insert plus an enqueue, with no model call.
 
-    Every slot without a channel is either `autopilot.run_once` or `video.create_project`, and
-    both only persist a row and queue the real work. Every slot *with* a channel writes copy, so
-    it calls the model and must be queued.
+    A video only inserts its project and queues the research stage; a destination-bound text
+    output only inserts an autopilot plan and queues it. Every output that writes copy calls the
+    model, and a carousel renders images, so those are queued.
     """
-    return not output["channel"]
+    return not output["channel"] and output["format"] in ("video", "text")
 
 
 def _run_output_now(run: dict[str, Any], output: dict[str, Any]) -> None:
@@ -440,7 +471,7 @@ def _recount(run_id: int) -> dict[str, Any] | None:
     return one("""
         WITH tally AS (
             SELECT count(*) FILTER (WHERE status IN ('generated','needs_review','approved',
-                                                     'published')) AS done,
+                                                     'rejected','published')) AS done,
                    count(*) FILTER (WHERE status IN ('failed','compliance_blocked',
                                                      'brand_blocked')) AS bad,
                    count(*) FILTER (WHERE status IN ('pending','generating')) AS busy
@@ -497,6 +528,9 @@ def _generate_draft(run: dict[str, Any], output: dict[str, Any]) -> tuple[str, i
     # that carries it whatever the model did -- including the deterministic fallback above, which
     # never saw an instruction at all (11.9).
     promo = None
+    creative = _creative(run)
+    if creative:
+        body = news_first(body, creative, channel)
     if output["brand_required"]:
         brief = run.get("editorial_brief") or {}
         body, promo = brand_promotion.ensure(
@@ -522,6 +556,31 @@ def _generate_draft(run: dict[str, Any], output: dict[str, Any]) -> tuple[str, i
         if not check.ok:
             return "brand_blocked", int(row["id"])
     return "needs_review", int(row["id"])
+
+
+def news_first(body: str, creative: dict[str, Any], channel: str = "") -> str:
+    """Copy reshaped so the news leads, the attribution follows, and the promotion comes last.
+
+    * any sentence naming VyomQuant in the opening of the copy is removed -- the hook is the
+      story, never the brand (the full promotion is appended by `brand_promotion.ensure`);
+    * when no publisher the story was sourced from is named, the attribution is added.
+    """
+    import re as _re
+    name = brand_promotion.brand_name().lower()
+    sentences = _re.split(r"(?<=[.!?])\s+", (body or "").strip())
+    cut = max(1, len(sentences) // 3)
+    head = [x for x in sentences[:cut] if name not in x.lower()]
+    text = " ".join(head + sentences[cut:]).strip() if head or sentences[cut:] else body
+    # Keep paragraph breaks the model wrote when nothing was removed.
+    if len(head) == cut:
+        text = body.strip()
+    pubs = [s.get("publisher") for s in creative.get("sources", []) if s.get("publisher")]
+    urls = [s.get("url") for s in creative.get("sources", []) if s.get("url")]
+    if pubs and not any(p.lower() in text.lower() for p in pubs):
+        if channel == "x":
+            return f"{text} (via {pubs[0]})"
+        text += f"\n\nReported by {', '.join(pubs[:3])}" + (f": {urls[0]}" if urls else ".")
+    return text
 
 
 def _record_brand(output_id: int, check: Any, promo: Any) -> None:
@@ -615,39 +674,73 @@ def _generate_destination_post(run: dict[str, Any],
     return "generating", (int(plan_id) if plan_id else None)
 
 
+def _source_of(run: dict[str, Any]) -> dict[str, Any] | None:
+    return one("""SELECT source_type, source_id, source_title, source_url, publisher,
+                         evidence_snapshot
+                    FROM content_run_sources WHERE run_id = %s ORDER BY id LIMIT 1""",
+               (run["id"],))
+
+
+def _creative(run: dict[str, Any]) -> dict[str, Any]:
+    return dict((run.get("editorial_brief") or {}).get("creative_brief") or {})
+
+
+def _evidence_context(run: dict[str, Any]) -> str:
+    """The run's evidence and brief as one labelled context block for a generator."""
+    src = _source_of(run)
+    parts = [_direction_for(run)]
+    if src is not None and src.get("evidence_snapshot"):
+        from .crypto_news import content_bridge
+        ev = src["evidence_snapshot"]
+        try:
+            parts.insert(0, content_bridge.evidence_as_direction(ev))
+        except (KeyError, TypeError):
+            parts.insert(0, json.dumps(ev)[:4000])
+    return "\n\n".join(p for p in parts if p)[:9000]
+
+
 def _generate_video(run: dict[str, Any], output: dict[str, Any]) -> tuple[str, int]:
-    """Start the existing video pipeline. No stage is added, removed or reordered."""
+    """Start the existing video pipeline. No stage is added, removed or reordered.
+
+    The one path for every video of a run, with or without destinations: the project carries
+    the evidence snapshot, the source, the creative brief and the approved advertisement segment
+    in the artefacts the stages already read. Destinations receive the finished cuts later
+    (`_reconcile_video`), once the advertisement has been verified in the rendered file.
+    """
     from . import video
 
     brief = run.get("editorial_brief") or {}
     cfg = brief.get("video") or {}
-    src = one("""SELECT source_type, source_id, source_title, source_url, publisher,
-                        evidence_snapshot
-                   FROM content_run_sources WHERE run_id = %s ORDER BY id LIMIT 1""",
-              (run["id"],))
-    # Everything Part 10 requires the project to carry, in the artefacts the stages already read.
+    src = _source_of(run)
+    creative = _creative(run)
     extra: dict[str, Any] = {"content_run_id": run["id"]}
     if src is not None:
         extra["crypto_news"] = src.get("evidence_snapshot") or {}
         extra["source"] = {"type": src["source_type"], "id": src["source_id"],
                            "title": src["source_title"], "url": src["source_url"],
                            "publisher": src["publisher"]}
+    if creative:
+        extra["creative_brief"] = creative
 
     direction = _direction_for(run)
+    promo = None
     if output["brand_required"]:
-        # The script stage reads `artefacts["brand_promotion"]["narration_line"]` and must place
-        # that exact sentence in the narration; the SEO stage appends the description block. The
-        # brief is stored on the project so every stage sees the same approved wording, and so the
-        # validator can check the rendered result against it later.
+        # The script stage places the approved segment (transition, advertisement, CTA) after
+        # the model's news narration; the storyboard turns it into its own scenes; the SEO stage
+        # appends the description block. One stored brief, so every stage and the validator see
+        # the same approved wording.
         promo = brand_promotion.video_brief(
             length_key=str(cfg.get("length") or "standard"),
             category=str(brief.get("category") or ""),
             event_type=str(brief.get("event_type") or ""))
         extra["brand_promotion"] = promo.as_dict()
-        direction = (direction + "\n\n" + brand_promotion.instruction_for(
-            "video", category=str(brief.get("category") or ""))
-            + f"\nSay this line verbatim in the narration: \"{promo.extras['narration_line']}\""
-        ).strip()[:8000]
+        if creative:
+            from .crypto_news import creative_brief
+            direction = (_evidence_context(run) + "\n\n"
+                         + creative_brief.instruction(creative, "video")).strip()[:8000]
+        else:
+            direction = (direction + "\n\n" + brand_promotion.instruction_for(
+                "video", category=str(brief.get("category") or ""))).strip()[:8000]
 
     project = video.create_project(
         org_id=run["org_id"],
@@ -667,6 +760,129 @@ def _generate_video(run: dict[str, Any], output: dict[str, Any]) -> tuple[str, i
         _record_brand(int(output["id"]), brand_promotion.BrandCheck(
             ok=False, missing=("the video has not reached its review stage yet",)), promo)
     return "generating", int(project["id"])
+
+
+def _generate_carousel(run: dict[str, Any], output: dict[str, Any]) -> tuple[str, int, str]:
+    """Write, structure, render and verify a carousel; file it only if destinations exist.
+
+    Steps, each of which can stop the output:
+      1. slide copy from the model, given the full evidence and brief (deterministic slides from
+         the brief when the model is unavailable or returns nothing usable);
+      2. for a news run, the fixed sequence enforced: hook, news, sources, the VyomQuant
+         advertisement slide, CTA -- the advertisement and CTA wording come from the brief;
+      3. real images rendered (`carousel.render`), each decoded and checked (size, not blank,
+         brand marks drawn, QR code readable on the last);
+      4. the brand check run on the copy *and* the image verification;
+      5. a manifest stored on the output; then, only if destinations were chosen, one review
+         item filed through the existing publishing path.
+    """
+    from . import autopilot, carousel
+
+    brief = run.get("editorial_brief") or {}
+    creative = _creative(run)
+    context = _evidence_context(run) if creative else _direction_for(run)
+    if creative:
+        from .crypto_news import creative_brief
+        context += "\n\n" + creative_brief.instruction(creative, "carousel")
+    copy: dict[str, Any] = {}
+    attempts = 0
+    while attempts < 2 and not copy:
+        attempts += 1
+        try:
+            copy = autopilot.carousel_copy(run["topic"] or "", run["angle"] or "educational",
+                                           context=context)
+        except Exception as exc:  # noqa: BLE001 - malformed or missing model output
+            log.warning("content run %s carousel copy attempt %s failed: %s",
+                        run["id"], attempts, exc)
+    if not copy:
+        if not creative:
+            raise RunError("The carousel copy could not be written; retry when the model is "
+                           "available.")
+        copy = {"slides": [], "caption": ""}
+    slides = copy["slides"]
+    if creative:
+        from .crypto_news import creative_brief
+        slides = creative_brief.enforce_carousel(slides, creative)
+    elif output["brand_required"]:
+        slides = carousel.with_closing_cta(slides)
+    if len(slides) < 2:
+        raise RunError("The carousel has fewer than two usable slides.")
+
+    rows = carousel.render(slides, org_id=run["org_id"],
+                           slug=f"run-{run['id']}-out-{output['id']}",
+                           theme=str((brief.get("video") or {}).get("theme") or ""))
+    rendered_slides = [r.get("slide") or {} for r in rows]
+    checks = [r.get("verification") or {"index": i + 1, "ok": False,
+                                        "detail": "not verified"}
+              for i, r in enumerate(rows)]
+    caption = copy.get("caption") or ""
+    if creative:
+        caption = _news_caption(creative, caption)
+
+    manifest = {
+        "run_id": run["id"], "output_id": output["id"],
+        "slides": [{"position": i + 1, "asset_id": int(r["id"]),
+                    "storage_key": r.get("storage_key"), "kind": rendered_slides[i].get("kind"),
+                    "role": rendered_slides[i].get("role", ""),
+                    "width": r.get("width"), "height": r.get("height"),
+                    "bytes": r.get("bytes"), "sha256": r.get("sha256"),
+                    "verification": checks[i]} for i, r in enumerate(rows)],
+        "caption": caption,
+        "sources": creative.get("sources", []) if creative else [],
+        "renderer": (checks[0].get("renderer") if checks else ""),
+        "brief_version": creative.get("version", "") if creative else "",
+    }
+    status = "needs_review"
+    if output["brand_required"]:
+        check = brand_promotion.validate_carousel(rendered_slides, rendered=checks)
+        promo = brand_promotion.carousel_brief(category=str(brief.get("category") or ""),
+                                               event_type=str(brief.get("event_type") or ""))
+        _record_brand(int(output["id"]), check, promo)
+        manifest["brand_check"] = check.as_dict()
+        if not check.ok:
+            status = "brand_blocked"
+    elif not all(c.get("ok") for c in checks):
+        status = "failed"
+        _mark(int(output["id"]), "failed", error="; ".join(
+            f"slide {c.get('index')}: {c.get('detail')}" for c in checks if not c.get("ok")))
+    q("UPDATE content_run_outputs SET asset_manifest = %s::jsonb WHERE id = %s",
+      (json.dumps(manifest, default=str), output["id"]))
+
+    first = int(rows[0]["id"])
+    dest_ids = [int(d) for d in (brief.get("destination_ids") or [])]
+    if status == "needs_review" and dest_ids:
+        plan = autopilot.distribution_plan(
+            org_id=run["org_id"], user_id=run["created_by"], fmt="carousel",
+            destination_ids=dest_ids, topic=run["topic"] or "", angle=run["angle"],
+            direction=_direction_for(run))
+        item = autopilot.file_carousel(plan, topic=run["topic"] or "", angle=run["angle"],
+                                       caption=caption, slides=rendered_slides,
+                                       asset_ids=[int(r["id"]) for r in rows])
+        q("UPDATE social_content_items SET content_run_id = %s WHERE id = %s AND org_id = %s",
+          (run["id"], item["id"], run["org_id"]))
+        return "needs_review", int(item["id"]), "content_item"
+    return status, first, "carousel"
+
+
+def _news_caption(creative: dict[str, Any], caption: str) -> str:
+    """A carousel caption that keeps the news first, the attribution, and the promotion."""
+    pubs = ", ".join(s["publisher"] for s in creative.get("sources", [])[:3] if s.get("publisher"))
+    urls = [s["url"] for s in creative.get("sources", [])[:2] if s.get("url")]
+    body = caption.strip() or f"{creative['hook']['text']}\n\n{creative['news']['summary']}"
+    if pubs and pubs.split(",")[0].strip().lower() not in body.lower():
+        body += f"\n\nReported by {pubs}."
+    if urls and urls[0] not in body:
+        body += "\nSources: " + " ".join(urls)
+    text, _ = brand_promotion.ensure(body, "text", "instagram",
+                                     category=creative["story"].get("category", ""),
+                                     event_type=creative["story"].get("event_type", ""))
+    return text[:2100]
+
+
+@jobs.handler("content_output_carousel")
+def content_output_carousel_job(job: dict) -> dict[str, Any]:
+    """The same generator under a heavy kind, so slide rendering lands on the media worker."""
+    return content_output_generate_job(job)
 
 
 @jobs.handler("content_output_generate")
@@ -691,17 +907,22 @@ def content_output_generate_job(job: dict) -> dict[str, Any]:
       "error_message = NULL, updated_at = now() WHERE id = %s", (output_id,))
     has_dests = bool((run.get("editorial_brief") or {}).get("destination_ids"))
     try:
+        # The format decides the generator; destinations never do. Before this the
+        # destination check came first, so a video with a destination ticked went through the
+        # text autopilot path and lost its evidence, its brief and its advertisement.
         if output["channel"]:
             # A named channel is always its own draft for review (an article, or a platform with
             # no connected destination).
             status, asset_id = _generate_draft(run, output)
             asset_type = "draft"
-        elif has_dests:
-            status, asset_id = _generate_destination_post(run, output)
-            asset_type = "autopilot_plan"
         elif output["format"] == "video":
             status, asset_id = _generate_video(run, output)
             asset_type = "video_project"
+        elif output["format"] == "carousel":
+            status, asset_id, asset_type = _generate_carousel(run, output)
+        elif has_dests:
+            status, asset_id = _generate_destination_post(run, output)
+            asset_type = "autopilot_plan"
         else:
             raise RunError("No destination is connected for this format any more.")
     except Exception as exc:  # noqa: BLE001 - one output's failure is recorded, not propagated
@@ -716,6 +937,49 @@ def content_output_generate_job(job: dict) -> dict[str, Any]:
     _recount(run["id"])
     return {"output_id": output_id, "status": status, "asset_type": asset_type,
             "asset_id": asset_id}
+
+
+# =============================================================================================
+# The same evidence and brief for scheduled (autopilot) news firings
+# =============================================================================================
+
+def news_inputs(org_id: int, story_id: int, *, fmt: str,
+                length_key: str = "standard") -> dict[str, Any]:
+    """Evidence, creative brief and promotion for a story, for a path outside Content Studio.
+
+    Autopilot can pick a news story on its own schedule. Without this it handed the video
+    pipeline a bare headline and the carousel writer a topic string, so a scheduled news video
+    had no evidence and no advertisement. Same resolver, same brief, same approved wording as a
+    Content Studio run, so the two paths cannot drift apart.
+    """
+    from .crypto_news import creative_brief
+
+    resolved = resolve_source(org_id, "crypto_news", story_id, "")
+    src = (resolved.get("sources") or [{}])[0]
+    evidence = src.get("evidence_snapshot") or {}
+    category = str(resolved.get("category") or "")
+    event_type = str(resolved.get("event_type") or "")
+    brief = creative_brief.build(evidence, category=category, event_type=event_type,
+                                 trend_label=str(resolved.get("trend_label") or ""),
+                                 length_key=length_key)
+    from .crypto_news import content_bridge
+    context = (content_bridge.evidence_as_direction(evidence) + "\n\n"
+               + creative_brief.instruction(brief, fmt))[:8000]
+    out: dict[str, Any] = {"brief": brief, "context": context, "evidence": evidence,
+                           "category": category, "event_type": event_type,
+                           "required": brand_promotion.required_for(
+                               "crypto_news", str(resolved.get("trend_label") or "")),
+                           "source": {"type": "crypto_news", "id": story_id,
+                                      "title": src.get("source_title"),
+                                      "url": src.get("source_url"),
+                                      "publisher": src.get("publisher")}}
+    if fmt == "video":
+        promo = brand_promotion.video_brief(length_key=length_key, category=category,
+                                            event_type=event_type)
+        out["artefacts"] = {"crypto_news": evidence, "source": out["source"],
+                            "creative_brief": brief,
+                            **({"brand_promotion": promo.as_dict()} if out["required"] else {})}
+    return out
 
 
 # =============================================================================================
@@ -790,17 +1054,43 @@ def _reconcile_video(output: dict[str, Any]) -> int:
         return 1
     if project["status"] in ("awaiting_review", "ready") or project["stage"] in ("review", "done"):
         if output["brand_required"]:
-            # Checked against what the stages actually produced -- narration, subtitles,
-            # description, overlays -- not against the brief they were given. A brand name living
-            # only in the script JSON is explicitly not enough (Part 10).
-            check = brand_promotion.validate_video(project.get("artefacts") or {})
+            # Checked against what the stages actually produced -- the spoken narration, the
+            # scenes in their order, the subtitle file, the description and the render stage's
+            # inspection of the final file -- not against the brief they were given. A brand
+            # name living only in the script JSON is explicitly not enough (Part 10).
+            artefacts = project.get("artefacts") or {}
+            scenes = None
+            if artefacts.get("engine") == "storyboard":
+                scenes = q("SELECT position, segment, narration, template FROM video_scenes "
+                           "WHERE project_id = %s ORDER BY position, id",
+                           (output["generated_asset_id"],))
+            check = brand_promotion.validate_video(artefacts, scenes)
             _record_brand(int(output["id"]), check, None)
             if not check.ok:
                 _mark(output["id"], "brand_blocked", error=check.reason[:2000])
                 return 1
+        _distribute_video(output)
         _mark(output["id"], "needs_review")
         return 1
     return 0
+
+
+def _distribute_video(output: dict[str, Any]) -> None:
+    """Send a verified video to the run's destinations, once, through `sweep_videos`."""
+    run = _run_of(output)
+    dest_ids = [int(d) for d in ((run or {}).get("editorial_brief") or {})
+                .get("destination_ids") or []]
+    if not run or not dest_ids:
+        return
+    if one("SELECT 1 FROM autopilot_runs WHERE video_project_id = %s AND org_id = %s",
+           (output["generated_asset_id"], output["org_id"])):
+        return
+    from . import autopilot
+    plan = autopilot.distribution_plan(
+        org_id=run["org_id"], user_id=run["created_by"], fmt="video", destination_ids=dest_ids,
+        topic=run["topic"] or "", angle=run["angle"])
+    autopilot.file_video_when_done(plan, project_id=int(output["generated_asset_id"]),
+                                   topic=run["topic"] or "", angle=run["angle"])
 
 
 def _reconcile_draft(output: dict[str, Any]) -> int:
@@ -871,10 +1161,10 @@ def retry_output(output_id: int, org_id: int, user: dict[str, Any]) -> dict[str,
 
     q("""UPDATE content_run_outputs
             SET status = 'pending', error_message = NULL, generated_asset_type = NULL,
-                generated_asset_id = NULL, updated_at = now()
+                generated_asset_id = NULL, asset_manifest = '{}'::jsonb, updated_at = now()
           WHERE id = %s""", (output_id,))
     job = jobs.enqueue(
-        "content_output_generate",
+        JOB_KIND.get(output["format"], "content_output_generate"),
         {"run_id": output["run_id"], "output_id": output_id},
         org_id=org_id,
         # The attempt count is part of the key so a retry is a new job rather than the previous
@@ -914,6 +1204,31 @@ def override_brand(output_id: int, org_id: int, user: dict[str, Any], reason: st
     audit("content_run_brand_override", f"output #{output_id}",
           f"run #{output['run_id']}: {reason[:200]}", user=user)
     _recount(int(output["run_id"]))
+
+
+def review_output(output_id: int, org_id: int, user: dict[str, Any], decision: str) -> str:
+    """A human decision on an output with no review item of its own (a destination-less carousel).
+
+    Only an output waiting for review can be decided, and only by an editor or above; a
+    brand-blocked output must be fixed or explicitly waived first, so it can never be approved
+    from here. Approval records the decision; it publishes nothing.
+    """
+    _check_can_generate(user)
+    if decision not in ("approve", "reject"):
+        raise RunError("Choose approve or reject.")
+    output = one("SELECT * FROM content_run_outputs WHERE id = %s AND org_id = %s",
+                 (output_id, org_id))
+    if output is None:
+        raise RunError("That output was not found.")
+    if output["status"] != "needs_review":
+        raise RunError(f"That output is {output['status'].replace('_', ' ')}, not waiting for "
+                       f"review.")
+    status = "approved" if decision == "approve" else "rejected"
+    _mark(output_id, status)
+    audit(f"content_run_output_{status}", f"output #{output_id}", f"run #{output['run_id']}",
+          user=user)
+    _recount(int(output["run_id"]))
+    return status
 
 
 def cancel_run(run_id: int, org_id: int, user: dict[str, Any]) -> None:
