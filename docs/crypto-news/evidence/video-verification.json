@@ -1,0 +1,118 @@
+{
+ "verification": {
+  "ad_spoken": {
+   "detail": "no speech recogniser installed",
+   "checked": false
+  },
+  "ad_visual": {
+   "ok": true,
+   "at_s": 35.77,
+   "score": 0.979,
+   "detail": "match 0.98 (needs 0.80)",
+   "seconds": 15.35,
+   "start_s": 27.33
+  },
+  "end_card_qr": {
+   "ok": true,
+   "detail": "decoded",
+   "decoded": "https://vyomquant.in/?utm_source=video&utm_medium=qr&utm_campaign=v9",
+   "expected": "https://vyomquant.in/?utm_source=video&utm_medium=qr&utm_campaign=v9"
+  },
+  "disclaimer_seconds": {
+   "ok": true,
+   "detail": "5.5s on the end card",
+   "seconds": 5.5
+  }
+ },
+ "qc": {
+  "checks": [
+   {
+    "ok": true,
+    "name": "video stream",
+    "detail": "video codec h264",
+    "severity": "fail"
+   },
+   {
+    "ok": true,
+    "name": "audio stream",
+    "detail": "audio codec aac",
+    "severity": "fail"
+   },
+   {
+    "ok": true,
+    "name": "resolution",
+    "detail": "1080x1920 (expected 1080x1920)",
+    "severity": "fail"
+   },
+   {
+    "ok": true,
+    "name": "length",
+    "detail": "59.9s (expected 59.9s)",
+    "severity": "fail"
+   },
+   {
+    "ok": true,
+    "name": "loudness",
+    "detail": "-14.0 LUFS (aim -16 to -14)",
+    "severity": "warn"
+   },
+   {
+    "ok": false,
+    "name": "no long silences",
+    "detail": "1 silence(s) over 2.5s",
+    "severity": "warn"
+   },
+   {
+    "ok": true,
+    "name": "no black frames",
+    "detail": "none",
+    "severity": "warn"
+   }
+  ],
+  "passed": true
+ },
+ "scenes": [
+  {
+   "position": 0,
+   "segment": "hook",
+   "template": "title",
+   "narration": "A major exchange paused withdrawals for six hours on Tuesday after a wallet upgrade failed, according to CoinDesk and The Block."
+  },
+  {
+   "position": 1,
+   "segment": "news",
+   "template": "title",
+   "narration": "Trading stayed open, but spreads widened on several pairs while transfers were frozen."
+  },
+  {
+   "position": 2,
+   "segment": "news",
+   "template": "title",
+   "narration": "The exchange said all funds are safe and that withdrawals have resumed."
+  },
+  {
+   "position": 3,
+   "segment": "transition",
+   "template": "title",
+   "narration": "For anyone automating orders, venue differences like this matter."
+  },
+  {
+   "position": 4,
+   "segment": "vyomquant_ad",
+   "template": "promo",
+   "narration": "VyomQuant is an algorithmic crypto trading platform where you can connect supported exchanges with your own trading-only API keys and test a strategy before it places a single order. Start free at vyomquant.in."
+  },
+  {
+   "position": 5,
+   "segment": "disclaimer",
+   "template": "title",
+   "narration": "Crypto products and NFTs are unregulated and can be highly risky."
+  },
+  {
+   "position": 6,
+   "segment": "disclaimer",
+   "template": "title",
+   "narration": "There may be no regulatory recourse for any loss from such transactions."
+  }
+ ]
+}

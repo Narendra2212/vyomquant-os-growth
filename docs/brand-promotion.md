@@ -40,8 +40,15 @@ which appends the disclaimer) rather than around it.
 |---|---|---|
 | X, LinkedIn, Telegram, Instagram, other channels | one mention, a topic-specific product context, a CTA, the bare domain, inside the channel's character budget | the stored `drafts.body` |
 | Article / blog | a `## Where VyomQuant fits` section with the approved one-liner, the hook and a CTA | the stored `drafts.body` |
-| Carousel | brand mark on every slide (`handle`), product context on a slide, closing CTA slide with a QR to the site | the slide list |
-| Video | the spoken line in the narration, the same line in the subtitles, the on-screen CTA, the description block | `video_projects.artefacts` |
+| Carousel | hook → news → `source` slide → dedicated `promo` advertisement slide → closing CTA slide with a QR to the site; brand mark on every slide | the slide list **and** every rendered PNG (decoded, 1080×1350, not blank, brand regions drawn and not overlapped, QR read back) |
+| Video | a dedicated advertisement **segment** after the news: transition, "VyomQuant is an algorithmic crypto trading platform where you can …", CTA — spoken, captioned, shown on its own `promo` scene, then the QR end card with the full disclosure for ≥ 5 s | the spoken narration, the scene order (`video_scenes.segment`), the caption file, the description, and the render stage's inspection of the final file (`artefacts.render.verification`) |
+
+Since policy `2026-12-22.1` the sequence is fixed for every news-derived asset:
+**news hook → news explanation → transition → VyomQuant advertisement → CTA**, built once per run
+by `crypto_news/creative_brief.py`. The advertisement wording comes from `CAPABILITY_ACTIONS` and
+`TRANSITIONS` in `brand_promotion.py`, checked against `product_facts.json` at import like the hooks.
+The advertisement scene of a news video cannot be deleted, and an edit must keep the brand and a
+product context. See `docs/crypto-news/MASTER_CONTENT_SYSTEM_AUDIT.md`.
 
 The promotion is topic-specific, not one pasted paragraph: `PRODUCT_HOOKS` maps a news category to
 a genuine capability (volatility → backtesting with fees and slippage; exchange news → connectivity

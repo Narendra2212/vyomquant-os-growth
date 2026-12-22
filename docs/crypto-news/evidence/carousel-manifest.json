@@ -1,0 +1,174 @@
+{
+ "run_id": 68,
+ "slides": [
+  {
+   "kind": "cover",
+   "role": "hook",
+   "bytes": 500172,
+   "width": 1080,
+   "height": 1350,
+   "sha256": "66de55dd3ca1394f23b19786dfaf15d1e7a526edf5de82679edba9e9cadabc6d",
+   "asset_id": 15,
+   "position": 1,
+   "verification": {
+    "ok": true,
+    "bytes": 500172,
+    "index": 1,
+    "width": 1080,
+    "height": 1350,
+    "sha256": "66de55dd3ca1394f23b19786dfaf15d1e7a526edf5de82679edba9e9cadabc6d",
+    "renderer": "html",
+    "brand_ink": {
+     "brand": 0.0644,
+     "handle": 0.0415
+    }
+   }
+  },
+  {
+   "kind": "point",
+   "role": "news",
+   "bytes": 489173,
+   "width": 1080,
+   "height": 1350,
+   "sha256": "77a6c845577cfa5930e18e4bdcd383e85b0d6f2569c3e0a2a532247f55596cfa",
+   "asset_id": 16,
+   "position": 2,
+   "verification": {
+    "ok": true,
+    "bytes": 489173,
+    "index": 2,
+    "width": 1080,
+    "height": 1350,
+    "sha256": "77a6c845577cfa5930e18e4bdcd383e85b0d6f2569c3e0a2a532247f55596cfa",
+    "renderer": "html",
+    "brand_ink": {
+     "brand": 0.0644,
+     "handle": 0.0415
+    }
+   }
+  },
+  {
+   "kind": "list",
+   "role": "news",
+   "bytes": 500028,
+   "width": 1080,
+   "height": 1350,
+   "sha256": "4e382c4e0a514678f65da64ce65f8023de8107b2a5cb49befe39fc7dba971bd9",
+   "asset_id": 17,
+   "position": 3,
+   "verification": {
+    "ok": true,
+    "bytes": 500028,
+    "index": 3,
+    "width": 1080,
+    "height": 1350,
+    "sha256": "4e382c4e0a514678f65da64ce65f8023de8107b2a5cb49befe39fc7dba971bd9",
+    "renderer": "html",
+    "brand_ink": {
+     "brand": 0.0644,
+     "handle": 0.0415
+    }
+   }
+  },
+  {
+   "kind": "source",
+   "role": "source",
+   "bytes": 494338,
+   "width": 1080,
+   "height": 1350,
+   "sha256": "1b46ad4c22fba541121199f90dd264791b1fcce5181784cd8efd9af400b8d70a",
+   "asset_id": 18,
+   "position": 4,
+   "verification": {
+    "ok": true,
+    "bytes": 494338,
+    "index": 4,
+    "width": 1080,
+    "height": 1350,
+    "sha256": "1b46ad4c22fba541121199f90dd264791b1fcce5181784cd8efd9af400b8d70a",
+    "renderer": "html",
+    "brand_ink": {
+     "brand": 0.0644,
+     "handle": 0.0415
+    }
+   }
+  },
+  {
+   "kind": "promo",
+   "role": "vyomquant_ad",
+   "bytes": 568469,
+   "width": 1080,
+   "height": 1350,
+   "sha256": "2ee5f9f830d85c00f0b65b1524db7b1d6fdc4dcb66edea2d555f6aa7bc82caa1",
+   "asset_id": 19,
+   "position": 5,
+   "verification": {
+    "ok": true,
+    "bytes": 568469,
+    "index": 5,
+    "width": 1080,
+    "height": 1350,
+    "sha256": "2ee5f9f830d85c00f0b65b1524db7b1d6fdc4dcb66edea2d555f6aa7bc82caa1",
+    "renderer": "html",
+    "brand_ink": {
+     "brand": 0.0644,
+     "handle": 0.0415
+    }
+   }
+  },
+  {
+   "kind": "cta",
+   "role": "cta",
+   "bytes": 513179,
+   "width": 1080,
+   "height": 1350,
+   "sha256": "69926e16584389ccec260e0e14683551de97e1b8f39387f6144017354b686b95",
+   "asset_id": 20,
+   "position": 6,
+   "verification": {
+    "ok": true,
+    "qr": "https://vyomquant.in/?utm_source=carousel&utm_medium=qr&utm_campaign=c-run-68-out-86",
+    "bytes": 513179,
+    "index": 6,
+    "width": 1080,
+    "height": 1350,
+    "sha256": "69926e16584389ccec260e0e14683551de97e1b8f39387f6144017354b686b95",
+    "renderer": "html",
+    "brand_ink": {
+     "brand": 0.0644,
+     "handle": 0.0415
+    }
+   }
+  }
+ ],
+ "caption": "An exchange paused withdrawals for six hours.\n\nReported by CoinDesk, The Block.\nSources: https://www.coindesk.com/markets/exchange-pause?fb49a1a955 https://www.theblock.co/post/exchange-pause?fb49a1a955\n\nOn VyomQuant, venue differences matter to anyone automating orders, which is why connectivity and each venue's status are worth checking before you rely on them. See which venues it can route to at vyomquant.in.",
+ "sources": [
+  {
+   "url": "https://www.coindesk.com/markets/exchange-pause?fb49a1a955",
+   "publisher": "CoinDesk",
+   "published_at": "2026-12-22T19:37:08.517020+00:00",
+   "relationship": "independent"
+  },
+  {
+   "url": "https://www.theblock.co/post/exchange-pause?fb49a1a955",
+   "publisher": "The Block",
+   "published_at": "2026-12-22T19:37:08.549819+00:00",
+   "relationship": "independent"
+  }
+ ],
+ "renderer": "html",
+ "output_id": 86,
+ "brand_check": {
+  "ok": true,
+  "found": [
+   "brand mark @vyomquant on every slide",
+   "closing CTA slide",
+   "hook, news, advertisement, CTA in order",
+   "product context on a slide",
+   "every rendered slide verified"
+  ],
+  "missing": [],
+  "policy_version": "2026-12-22.1"
+ },
+ "brief_version": "2026-12-22.1"
+}

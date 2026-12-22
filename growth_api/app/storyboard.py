@@ -131,12 +131,14 @@ def ai_footage_ready() -> bool:
 
 
 def _catalogue(ai: bool) -> str:
-    names = [n for n in hyperframes.TEMPLATES if ai or n != "ai_video"]
+    names = [n for n, t in hyperframes.TEMPLATES.items()
+             if (ai or n != "ai_video") and not t.get("internal")]
     return json.dumps({n: json.loads(hyperframes.preview_json())[n] for n in names}, indent=1)
 
 
 def plan_with_model(texts: list[str], *, title: str, aspect: str, knowledge: str,
-                    ai_style: str = "auto", chosen: dict | None = None) -> list[dict]:
+                    ai_style: str = "auto", chosen: dict | None = None,
+                    news_led: bool = False) -> list[dict]:
     """Templates per scene. With AI footage on and the style left on auto, the same call also
     picks the film's AI style (written to `chosen["ai_style"]`)."""
     from . import llm, looks
@@ -156,7 +158,7 @@ Templates (name -> when to use, and its props):
 
 Rules:
 - Vary templates; do not use the same one more than twice in a row.
-- First scene: "title". Last scene: "cta" pointing to the product site.
+{'- First scene: "title" -- the news hook, with the story in the headline. These scenes are the NEWS part only: the last one is the bridge to the advertisement, so make it a "title" (or "line"/"candles") with the twist in `emphasis`, never "cta" or "screen". A dedicated VyomQuant advertisement scene and the end card follow automatically; do not mention VyomQuant on screen.' if news_led else '- First scene: "title". Last scene: "cta" pointing to the product site.'}
 - Use "screen" only for a scene that talks about the product itself; its `path` is a page path
   on {PRODUCT_SITE} such as "/" or "/pricing".
 - Use "stock" sparingly, for atmosphere only.
@@ -252,6 +254,86 @@ def _safe_path(path: str | None) -> str:
     return re.sub(r"[^A-Za-z0-9/_\-.?=&]", "", path)[:120] or "/"
 
 
+def split_news_led(narration: str, promo: dict) -> tuple[str, dict, str]:
+    """(news narration, advertisement parts, what follows) for a news-led project.
+
+    The script stage placed the approved segment -- transition, advertisement, CTA -- after the
+    news, and the compliance stage appended the spoken disclosure after that. This finds the
+    segment by its exact words and returns the three parts; for any other project it returns
+    the narration untouched with no advertisement parts.
+    """
+    text = " ".join((narration or "").split())
+    segment = " ".join(str(promo.get("segment") or "").split())
+    if not segment:
+        return text, {}, ""
+    parts = {"transition": " ".join(str(promo.get("transition_line") or "").split()),
+             "ad": " ".join(str(promo.get("ad_line") or "").split()),
+             "cta": " ".join(str(promo.get("cta_line") or "").split())}
+    if segment in text:
+        at = text.index(segment)
+        return text[:at].strip(), parts, text[at + len(segment):].strip()
+    # The approved segment is not there word for word (the script was edited on the approval
+    # page, or a compliance rewrite touched it). The advertisement is still mandatory, so it is
+    # rebuilt from the approved wording: the news is what precedes the spoken disclosure, minus
+    # any sentence that named the brand, and the disclosure stays last.
+    from . import brand_promotion, compliance
+    name = brand_promotion.brand_name().lower()
+    lead = compliance.ASCI_FULL.split(".")[0]
+    at = text.find(lead)
+    news, tail = (text[:at], text[at:]) if at >= 0 else (text, "")
+    kept = [x for x in re.split(r"(?<=[.!?])\s+", news.strip())
+            if x and name not in x.lower()]
+    return " ".join(kept).strip(), {**parts, "rebuilt": "true"}, tail.strip()
+
+
+def _at_least_two(text: str) -> list[str]:
+    """A hook and an explanation, even for a short film: split one scene at a sentence."""
+    sentences = [x for x in _SENTENCE.split(text) if x.strip()]
+    if len(sentences) < 2:
+        return [text]
+    return [sentences[0], " ".join(sentences[1:])]
+
+
+def news_led_scenes(news: list[dict], parts: dict, tail: str, promo: dict) -> list[dict]:
+    """The news scenes, then the transition, the advertisement and the disclosure, labelled.
+
+    Segments: the first scene is the `hook`, the rest of the reporting is `news`; the
+    transition gets a plain title; the advertisement is one `vyomquant_ad` scene on the
+    `promo` template, its words and props from the approved brief; whatever followed (the
+    spoken risk disclosure) becomes `disclaimer` title scenes.
+    """
+    out: list[dict] = []
+    for i, scene in enumerate(news):
+        template = scene.get("template")
+        if template in ("cta", "screen", "promo"):
+            first = " ".join(str(scene.get("narration") or "").split()[:8])
+            scene = {**scene, "template": "title", "props": {"headline": first, "subhead": ""}}
+        out.append({**scene, "segment": "hook" if i == 0 else "news"})
+    if parts.get("transition"):
+        out.append({"narration": parts["transition"], "template": "title", "segment": "transition",
+                    "props": {"headline": _short(parts["transition"], 60), "subhead": ""}})
+    action = parts["ad"].split(" where you can ", 1)[-1].rstrip(".")
+    out.append({"narration": " ".join(p for p in (parts["ad"], parts.get("cta")) if p),
+                "template": "promo", "segment": "vyomquant_ad",
+                "props": {"headline": str(promo.get("ad_headline") or "Test it before you trade"),
+                          "subhead": _short(action[:1].upper() + action[1:], 140),
+                          "items": list(promo.get("ad_points") or [])[:3],
+                          "cta": _short(parts.get("cta", "").rstrip("."), 60)}})
+    for text in split_narration(tail) if tail else []:
+        first = re.split(r"(?<=[.!?])\s", text)[0]
+        out.append({"narration": text, "template": "title", "segment": "disclaimer",
+                    "props": {"headline": _short(first, 60), "subhead": ""}})
+    return out
+
+
+def _short(text: str, limit: int) -> str:
+    text = " ".join((text or "").split())
+    if len(text) <= limit:
+        return text
+    cut = text[:limit].rsplit(" ", 1)[0]
+    return cut.rstrip(",;:") + "..."
+
+
 def build(project) -> tuple[dict, dict]:
     """The storyboard stage: scenes from the approved narration, templates from Grok."""
     from . import video
@@ -259,7 +341,12 @@ def build(project) -> tuple[dict, dict]:
     narration = project.artefacts.get("narration_final") or ""
     if not narration.strip():
         raise video.StageBlocked("No approved narration to storyboard. Re-run compliance.")
-    texts = split_narration(narration, words_per_minute=video.WORDS_PER_MINUTE)
+    promo = project.artefacts.get("brand_promotion") or {}
+    news_text, ad_parts, tail = split_news_led(narration, promo)
+    texts = split_narration(news_text if ad_parts else narration,
+                            words_per_minute=video.WORDS_PER_MINUTE)
+    if ad_parts and len(texts) == 1:
+        texts = _at_least_two(texts[0])
     aspect = "vertical 9:16" if _size(project)[1] > _size(project)[0] else "landscape 16:9"
     planned_by = "grok"
     from . import looks
@@ -267,14 +354,18 @@ def build(project) -> tuple[dict, dict]:
     try:
         plan = plan_with_model(texts, title=project.title or project.topic, aspect=aspect,
                                knowledge=project.topic or project.title or "",
-                               ai_style=looks.ai_style_of(project.artefacts), chosen=chosen)
+                               ai_style=looks.ai_style_of(project.artefacts), chosen=chosen,
+                               news_led=bool(ad_parts))
     except Exception as exc:  # noqa: BLE001 - a storyboard without the model is still a video
         log.warning("storyboard model call failed for %s: %s", project.id, exc)
         plan, planned_by = _fallback_plan(texts), f"fallback ({type(exc).__name__})"
-    replace_scenes(project.id, project.org_id, [
-        {"narration": t, **p} for t, p in zip(texts, plan)])
-    out = {"storyboard": {"scenes": len(texts), "planned_by": planned_by,
-                          "size": list(_size(project))}}
+    scenes = [{"narration": t, **p} for t, p in zip(texts, plan)]
+    if ad_parts:
+        scenes = news_led_scenes(scenes, ad_parts, tail, promo)
+    replace_scenes(project.id, project.org_id, scenes)
+    out = {"storyboard": {"scenes": len(scenes), "planned_by": planned_by,
+                          "size": list(_size(project)),
+                          "news_led": bool(ad_parts)}}
     if chosen.get("ai_style"):
         out["ai_style"] = chosen["ai_style"]   # stored on the project: the render uses it
     return out, {}
@@ -287,11 +378,11 @@ def replace_scenes(project_id: int, org_id: int, scenes: list[dict]) -> None:
         template, props, check = _safe_props(template, scene.get("props") or {},
                                               scene.get("narration") or "")
         q("""INSERT INTO video_scenes (org_id, project_id, position, narration, visual, template,
-                                       props, compliance)
-             VALUES (%s, %s, %s, %s, %s, %s, %s::jsonb, %s::jsonb)""",
+                                       props, compliance, segment)
+             VALUES (%s, %s, %s, %s, %s, %s, %s::jsonb, %s::jsonb, %s)""",
           (org_id, project_id, position, scene.get("narration") or "",
            hyperframes.TEMPLATES[template]["visual"], template, json.dumps(props),
-           json.dumps(check)))
+           json.dumps(check), str(scene.get("segment") or "")))
 
 
 def scenes_of(project_id: int) -> list[dict]:
@@ -313,6 +404,7 @@ def update_scene(scene_id: int, *, narration: str, template: str, props: dict,
     narration = " ".join((narration or "").split())
     if not narration:
         raise ValueError("A scene needs narration.")
+    _guard_advert(scene, narration)
     props = hyperframes.clean_props(template, props)
     if template == "screen":
         props["path"] = _safe_path(props.get("path"))
@@ -351,7 +443,35 @@ def versions_of(scene_id: int) -> list[dict]:
              (scene_id,))
 
 
+def _advert_required(project_id: int) -> bool:
+    row = one("SELECT artefacts FROM video_projects WHERE id = %s", (project_id,))
+    return bool(((row or {}).get("artefacts") or {}).get("brand_promotion"))
+
+
+def _guard_advert(scene: dict, narration: str | None) -> None:
+    """The mandatory advertisement scene cannot be deleted or edited into something else.
+
+    Editors may reword it, but it must still name the brand with a product context; anything
+    else would let an edit silently remove the promotion a news video is required to carry.
+    """
+    if str(scene.get("segment") or "") != "vyomquant_ad":
+        return
+    if not _advert_required(int(scene["project_id"])):
+        return
+    from . import brand_promotion
+    if narration is None:
+        raise ValueError("This is the mandatory VyomQuant advertisement of a news video; it "
+                         "cannot be deleted. Reword it instead.")
+    if brand_promotion.brand_name().lower() not in narration.lower() or \
+            not brand_promotion._has_product_context(narration):  # noqa: SLF001
+        raise ValueError("The advertisement scene must still name VyomQuant and say what it "
+                         "does (for example backtesting or paper trading).")
+
+
 def delete_scene(scene_id: int) -> None:
+    current = one("SELECT * FROM video_scenes WHERE id = %s", (scene_id,))
+    if current is not None:
+        _guard_advert(current, None)
     scene = one("DELETE FROM video_scenes WHERE id = %s RETURNING project_id", (scene_id,))
     if scene:
         _renumber(scene["project_id"])
@@ -1083,7 +1203,9 @@ def _assemble(rows: list[dict], clips: list[Path], audios: list[Path], size, tmp
 
 #: Every video and every Short ends on a card with a QR code to the platform: a viewer on a TV
 #: or a second screen scans it, and a Short's viewer gets the address without a link in bio.
-END_CARD_SECONDS = float(os.getenv("VIDEO_END_CARD_SECONDS", "4.5"))
+#: At least five seconds: the end card carries the full ASCI risk disclosure, which the house
+#: rules (claims.md) require on screen for five seconds or more in promotional video.
+END_CARD_SECONDS = max(5.0, float(os.getenv("VIDEO_END_CARD_SECONDS", "5.5")))
 
 
 def end_card_on() -> bool:
@@ -1267,6 +1389,9 @@ def render(project) -> tuple[dict, dict]:
         stored_srt = storage.save_path(srt, org_id=project.org_id, kind="caption",
                                        filename=f"project-{project.id}.srt")
         out["captions"] = {"key": stored_srt.key, "words": len(words), "word_level": True}
+        # The caption text itself, so brand validation reads what the subtitle file says rather
+        # than inferring it from the narration. Bounded to what a validator needs.
+        out["subtitles_text"] = srt.read_text(encoding="utf-8")[:20000]
 
         logo = video._fetch_brand_asset(kit.logo_asset_id, project.org_id, tmp / "logo",
                                         ("image",))
@@ -1286,6 +1411,9 @@ def render(project) -> tuple[dict, dict]:
         if not report["passed"]:
             raise video.StageBlocked("Quality check failed: " + "; ".join(
                 c["detail"] for c in report["checks"] if not c["ok"] and c["severity"] == "fail"))
+        if project.artefacts.get("brand_promotion"):
+            out["verification"] = verify_final(project, rows, clips, main, total,
+                                               end_card=bool(out.get("end_card")), tmp=tmp)
         asset = video._store_asset(project, main, kind="video",
                                    filename=f"{video._slug(project)}-main.mp4")
         q("UPDATE video_projects SET main_asset_id = %s WHERE id = %s", (asset["id"], project.id))
@@ -1304,6 +1432,77 @@ def render(project) -> tuple[dict, dict]:
     out["scenes"] = {"total": len(rows), "rendered": rendered, "reused": reused,
                      "seconds": round(time.monotonic() - started, 1)}
     return {"render": out}, {}
+
+
+#: How alike the final cut's frame and the advertisement scene's own frame must be (centre
+#: region, so burned-in captions and the corner logo do not count against the match).
+AD_MATCH = float(os.getenv("VIDEO_AD_MATCH", "0.80"))
+_AD_REGION = (0.08, 0.12, 0.92, 0.58)
+
+
+def verify_final(project, rows: list[dict], clips: list[Path], main: Path, total: float, *,
+                 end_card: bool, tmp: Path) -> dict:
+    """Open the finished file and confirm what the advertisement requires actually rendered.
+
+    * `ad_visual`: a frame of the final cut at the middle of the advertisement scene matches
+      that scene's own render -- the advertisement is on screen at its time, not just planned;
+    * `end_card_qr`: the end card's QR code, read from the final file, opens the tracked
+      platform address;
+    * `disclaimer_seconds`: the ASCI disclosure is on screen for at least five seconds (the end
+      card carries it in full);
+    * `ad_spoken`: the words recognised in the advertisement window name the brand -- checked
+      when a speech recogniser is installed, reported as unchecked otherwise.
+    Never raises: each check records what it found.
+    """
+    from . import brand_promotion, media_verify
+
+    result: dict = {}
+    ad_index = next((i for i, r in enumerate(rows) if r.get("segment") == "vyomquant_ad"), None)
+    start = sum(scene_seconds(r) for r in rows[:ad_index]) if ad_index is not None else 0.0
+    length = scene_seconds(rows[ad_index]) if ad_index is not None else 0.0
+    if ad_index is None:
+        result["ad_visual"] = {"ok": False, "detail": "no advertisement scene"}
+    else:
+        try:
+            mid = start + length * 0.55
+            final_frame = media_verify.frame_at(main, mid, tmp / "verify-ad-final.png")
+            own_frame = media_verify.frame_at(clips[ad_index], length * 0.55,
+                                              tmp / "verify-ad-scene.png")
+            score = media_verify.similarity(final_frame, own_frame, box_fraction=_AD_REGION)
+            result["ad_visual"] = {"ok": score >= AD_MATCH, "score": round(score, 3),
+                                   "at_s": round(mid, 2), "start_s": round(start, 2),
+                                   "seconds": round(length, 2),
+                                   "detail": f"match {score:.2f} (needs {AD_MATCH:.2f})"}
+        except Exception as exc:  # noqa: BLE001 - a failed check is a finding, not a crash
+            result["ad_visual"] = {"ok": False, "detail": f"could not inspect ({exc})"}
+    if end_card:
+        try:
+            frame = media_verify.frame_at(main, max(0.0, total - 1.0), tmp / "verify-end.png")
+            found = media_verify.decode_qr(frame)
+            expected = qr_url(project.id)
+            result["end_card_qr"] = {"ok": media_verify.same_destination(found, expected),
+                                     "decoded": found or "", "expected": expected,
+                                     "detail": "decoded" if found else "no QR code read"}
+        except Exception as exc:  # noqa: BLE001
+            result["end_card_qr"] = {"ok": False, "detail": f"could not read ({exc})"}
+    else:
+        result["end_card_qr"] = {"ok": False, "detail": "the end card was not rendered"}
+    shown = END_CARD_SECONDS if end_card else 0.0
+    result["disclaimer_seconds"] = {"ok": shown >= 5.0, "seconds": shown,
+                                    "detail": f"{shown:.1f}s on the end card"}
+    if ad_index is not None:
+        try:
+            heard = media_verify.transcribe(main, start, start + length, tmp)
+        except Exception as exc:  # noqa: BLE001
+            heard, result["ad_spoken"] = None, {"checked": False, "detail": str(exc)[:200]}
+        if heard is not None:
+            ok = media_verify.spoken_brand(heard, brand_promotion.brand_name())
+            result["ad_spoken"] = {"checked": True, "ok": ok, "transcript": heard[:300],
+                                   "detail": "brand heard" if ok else "brand not heard"}
+        else:
+            result.setdefault("ad_spoken", {"checked": False,
+                                            "detail": "no speech recogniser installed"})
+    return result
 
 
 #: Streaming platforms normalise to about -14 LUFS; mastering to it keeps the narration from

@@ -114,29 +114,32 @@ def test_create_page_lists_unconnected_platforms_for_media_formats(owner, fmt):
     assert "(post by hand)" not in page.split("Also make it for")[0]
 
 
+def _last_run_destinations() -> list[int]:
+    """The destinations a Content Studio run will distribute to once its asset exists."""
+    from growth_api.app.db import one as _one
+    run = _one("SELECT editorial_brief FROM content_runs ORDER BY id DESC LIMIT 1")
+    return [int(d) for d in (run["editorial_brief"].get("destination_ids") or [])]
+
+
 def test_carousel_create_run_includes_hand_platforms(owner, monkeypatch):
     seen = {}
-    monkeypatch.setattr(autopilot, "run_once",
-                        lambda **kw: seen.update(kw) or {"status": "rendering"})
     tg = make_destination(owner, platform="telegram", external="@vq", name="VQ")
     r = client_for(owner).post("/admin/pipeline/create/run", data={
         "format": "carousel", "topic": "walk-forward", "angle": "educational",
         "destination_ids": str(tg["id"]), "hand_platforms": ["instagram", "tiktok"]},
         follow_redirects=False)
     assert r.status_code == 303 and "error" not in r.headers["location"]
+    seen["destination_ids"] = _last_run_destinations()
     platforms = {social.destination(i, 1)["platform"] for i in seen["destination_ids"]}
     assert platforms == {"telegram", "instagram", "tiktok"}
 
 
 def test_video_create_run_works_with_only_unconnected_platforms(owner, monkeypatch):
-    seen = {}
-    monkeypatch.setattr(autopilot, "run_once",
-                        lambda **kw: seen.update(kw) or {"status": "rendering"})
     r = client_for(owner).post("/admin/pipeline/create/run", data={
         "format": "video", "topic": "", "angle": "educational",
         "hand_platforms": ["youtube", "instagram", "tiktok"]}, follow_redirects=False)
     assert r.status_code == 303 and "error" not in r.headers["location"]
-    assert len(seen["destination_ids"]) == 3
+    assert len(_last_run_destinations()) == 3
 
 
 # ------------------------------------------------------------------ carousel end to end

@@ -798,24 +798,29 @@ JSON keys:
 
 
 def _with_brand_line(project: Project, narration: str) -> str:
-    """Put the approved promotional sentence into the narration when the project requires one.
+    """Place the approved advertisement segment after the news narration.
 
-    A news-derived project carries `artefacts["brand_promotion"]["narration_line"]`, and the
-    promotion only counts if it is *spoken*: the voiceover stage reads this narration, and the
-    subtitles are built from the same text, so putting the line here is what makes it reach the
-    audio and the caption file rather than sitting in the metadata.
+    A news-derived project carries `artefacts["brand_promotion"]`, whose `segment` is the
+    transition, the advertisement and the call to action, in that order and in approved words.
+    The promotion only counts if it is *spoken*: the voiceover reads this narration and the
+    captions are built from the same words, so placing it here is what makes it reach the audio
+    and the caption file rather than sitting in the metadata.
 
-    Appended only when the model did not already work it in, so a naturally integrated mention is
-    preferred over a bolted-on one.
+    The model was told not to mention VyomQuant itself; any sentence that does anyway is
+    removed, so the film has one advertisement, in one place, after the news -- never a stray
+    mention in the hook. The compliance stage then appends the spoken ASCI disclosure after it.
     """
     promo = (project.artefacts.get("brand_promotion") or {})
-    line = str(promo.get("narration_line") or "").strip()
-    if not line:
+    segment = str(promo.get("segment") or promo.get("narration_line") or "").strip()
+    if not segment:
         return narration
     from . import brand_promotion
-    if brand_promotion.brand_name().lower() in (narration or "").lower():
-        return narration
-    return (narration.rstrip() + " " + line).strip()
+    name = brand_promotion.brand_name().lower()
+    site = brand_promotion.site_label().lower()
+    text = (narration or "").replace(segment, " ")
+    sentences = re.split(r"(?<=[.!?])\s+", " ".join(text.split()))
+    kept = [x for x in sentences if x and name not in x.lower() and site not in x.lower()]
+    return (" ".join(kept).rstrip() + " " + segment).strip()
 
 
 # ---------------- pasted script ----------------

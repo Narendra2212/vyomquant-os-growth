@@ -57,3 +57,7 @@ pillow>=10
 # QR codes on every video's end card (storyboard.end_card_props): pure Python, no
 # dependencies, and it writes SVG, so the code stays sharp at any resolution.
 segno>=1.6,<2
+
+# Reads back the QR code from a rendered carousel slide and from a video's end card, so the
+# render is verified to open the approved address rather than assumed to (media_verify).
+opencv-python-headless>=4.9,<6

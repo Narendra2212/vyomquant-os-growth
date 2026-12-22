@@ -43,7 +43,7 @@ log = logging.getLogger(__name__)
 
 #: Bumped whenever a template, hook or CTA below changes. Recorded on every output so a published
 #: asset can be traced to the exact policy that produced it.
-POLICY_VERSION = "2026-12-21.1"
+POLICY_VERSION = "2026-12-22.1"
 
 _FACTS_PATH = Path(__file__).parent / "data" / "product_facts.json"
 
@@ -268,12 +268,22 @@ def promotion_for(fmt: str, channel: str = "", *, category: str = "", event_type
         text = f"{name}: {cta}"
         placement = "inline"
     else:
-        text = f"On {name}, {context}. {cta}"
+        # The advertisement proper: what VyomQuant is, and the one capability that fits the
+        # story (`CAPABILITY_ACTIONS`, checked against the product facts at import).
+        action = (CAPABILITY_ACTIONS.get(cta_key) or CAPABILITY_ACTIONS["educational"])[0]
+        lead = context[0].upper() + context[1:]
+        text = (f"{lead}. {name} is an algorithmic crypto trading platform where you can "
+                f"{action}. {cta}")
+        if len(text) > _PROMO_BUDGET.get(channel, 400):
+            text = (f"{lead}. {name}, an algorithmic crypto trading platform: "
+                    f"{cta[0].lower() + cta[1:]}")
         placement = "closing_line"
 
     budget = _PROMO_BUDGET.get(channel, 400)
     if len(text) > budget and placement != "closing_section":
-        text = f"{name}: {cta}"
+        text = f"{name}, an algorithmic crypto trading platform: {cta}"
+        if len(text) > budget:
+            text = f"{name}: {cta}"
     return Promotion(text=text, cta_key=cta_key, cta_url=site_url(), claim=claim,
                      placement=placement)
 
@@ -418,53 +428,167 @@ def _unverified_claims(text: str) -> list[str]:
 # Video
 # =============================================================================================
 
+#: What a viewer can do with each capability, in one spoken clause. Every action names only what
+#: `product_facts.json` lists for that CTA key's capability (checked by `_verify_actions`).
+CAPABILITY_ACTIONS: dict[str, tuple[str, str, tuple[str, ...]]] = {
+    # cta_key: (spoken action, on-screen headline, three on-screen points)
+    "backtesting": ("backtest a trading rule on historical data with fees and slippage included, "
+                    "then paper-trade it on live prices before risking capital",
+                    "Backtest with fees and slippage",
+                    ("Visual strategy builder", "Fees and slippage modelled",
+                     "Paper trade on live prices")),
+    "paper": ("paper-trade a strategy on real market prices with simulated capital before it "
+              "touches an exchange balance",
+              "Paper trade before you risk capital",
+              ("Live prices, simulated capital", "Backtest first", "Promote to live only by choice")),
+    "builder": ("build a strategy visually on a no-code canvas and backtest it before it trades",
+                "Build the rule visually",
+                ("No-code node canvas", "29 built-in indicators", "Backtest before it trades")),
+    "exchange": ("connect supported exchanges with your own trading-only API keys and test a "
+                 "strategy before it places a single order",
+                 "Test before you route an order",
+                 ("Binance, Bybit, Coinbase, Kraken, OKX, KuCoin", "Trading-only API keys",
+                  "Paper trade first")),
+    "security": ("connect exchanges with trading-only API keys, encrypted at rest, with "
+                 "withdrawal permission never needed",
+                 "Trading-only keys, no withdrawals",
+                 ("Keys encrypted before storage", "Withdrawal permission never needed",
+                  "Paper trade first")),
+    "risk": ("set position caps, leverage limits and stop-loss rules per strategy, and test them "
+             "before going live",
+             "Risk rules before the order",
+             ("Position caps", "Stop-loss and take-profit", "Leverage limits per strategy")),
+    "educational": ("turn a market idea into a written rule, backtest it, and paper-trade it first",
+                    "Turn an idea into a tested rule",
+                    ("Visual strategy builder", "Honest backtests", "Paper trade first")),
+}
+
+
+#: The bridge from the news to the advertisement, by capability. Says why the story matters to a
+#: systematic trader without claiming the product had anything to do with the event.
+TRANSITIONS: dict[str, str] = {
+    "backtesting": "Moves like this are exactly why a trading rule should be tested before it is "
+                   "trusted.",
+    "paper": "Events like this are where execution assumptions get tested for real.",
+    "builder": "An observation like this only becomes useful once it is written down as a rule.",
+    "exchange": "For anyone automating orders, venue differences like this matter.",
+    "security": "Incidents like this are a reminder that how you connect to an exchange matters.",
+    "risk": "Risk like this is part of a strategy's real cost, not a footnote.",
+    "educational": "For systematic traders, the useful question is what rule this suggests, and "
+                   "whether it holds up.",
+}
+
+
+def _verify_actions() -> None:
+    """Refuse at import if an advertised action names a capability the facts do not list."""
+    blob = " ".join(str(c) for c in facts().get("capabilities") or []).lower()
+    if not blob:
+        return
+    needles = {"backtest": "backtest", "paper": "paper trading", "slippage": "slippage",
+               "no-code": "no-code", "29 built-in": "29 built-in", "trading-only": "trading-only",
+               "position caps": "position caps", "leverage limits": "leverage limits",
+               "withdrawal": "withdrawal permission", "encrypted": "encrypted",
+               "kucoin": "kucoin"}
+    for key, (action, headline, points) in CAPABILITY_ACTIONS.items():
+        said = " ".join([action, headline, *points]).lower()
+        for word, fact in needles.items():
+            if word in said and fact not in blob:
+                raise RuntimeError(f"brand_promotion: the {key!r} advert says {word!r} but "
+                                   f"product_facts.json does not list {fact!r}")
+        if key not in CTA_VARIANTS:
+            raise RuntimeError(f"brand_promotion: advert for unknown CTA key {key!r}")
+
+
+_verify_actions()
+
+
 def video_brief(*, length_key: str = "standard", category: str = "",
                 event_type: str = "") -> Promotion:
     """What a news video must say, show, caption and describe.
 
-    The spoken line is what makes the promotion real: a brand name living only in the script JSON
-    or the metadata is explicitly not enough (Part 10). Returned as `extras` so the video stages
-    can take the piece each of them owns.
+    The advertisement is a segment of its own, after the news: a transition sentence, the
+    advertisement proper (which names VyomQuant as an algorithmic crypto trading platform and
+    says what a viewer can do with one approved capability), and the call to action. The spoken
+    words are what make the promotion real: a brand name living only in the script JSON or the
+    metadata is explicitly not enough (Part 10).
     """
     from . import video as video_mod
 
     context, cta_key, claim = _hook(category, event_type)
     name, site = brand_name(), site_label()
-    short = str(length_key) == "short"
-
-    spoken = (f"{name} lets you backtest and paper-trade rules like this before risking capital."
-              if short else
-              f"If this is the kind of move you want a rule for, {context}. {name} is where you "
-              f"can backtest it and paper-trade it on live prices first.")
+    action, headline, points = CAPABILITY_ACTIONS.get(cta_key) or CAPABILITY_ACTIONS["educational"]
+    transition = TRANSITIONS.get(cta_key) or TRANSITIONS["educational"]
+    ad = (f"{name} is an algorithmic crypto trading platform where you can {action}.")
+    cta = f"Start free at {site}."
     try:
         overlay = video_mod.brand().cta
     except Exception:  # noqa: BLE001 - a brand lookup must not stop a brief being built
         overlay = f"Start free at {site}"
+    segment = " ".join([transition, ad, cta])
     return Promotion(
-        text=spoken, cta_key=cta_key, cta_url=site_url(), claim=claim, placement="narration",
+        text=ad, cta_key=cta_key, cta_url=site_url(), claim=claim, placement="vyomquant_ad",
         extras={
-            "narration_line": spoken,
+            "transition_line": transition,
+            "ad_line": ad,
+            "cta_line": cta,
+            # The whole spoken segment, in order. The script stage places exactly this.
+            "segment": segment,
+            # Kept for older readers: the sentence that names the brand.
+            "narration_line": ad,
+            "subtitle_line": ad,
+            "ad_headline": headline,
+            "ad_points": list(points),
             "overlay_text": overlay,
             "end_card": f"{name} · {site}",
             "description_block": (f"{name} is {_one_liner()} {_cta(cta_key, with_url=True)}"),
-            "subtitle_line": spoken,
         })
 
 
-def validate_video(artefacts: dict[str, Any]) -> BrandCheck:
-    """Check the promotion reached the narration, the subtitles and the description.
+def validate_video(artefacts: dict[str, Any],
+                   scenes: list[dict[str, Any]] | None = None) -> BrandCheck:
+    """Check the advertisement reached what the audience actually gets.
 
-    Reads the artefacts the existing stages already write, so it needs no second renderer.
+    * spoken: the approved narration (`narration_final`, which the storyboard keeps equal to the
+      scenes' words) names the brand with a product context;
+    * structure: when the project has scenes, a dedicated `vyomquant_ad` scene exists after the
+      hook and the news, and before any disclaimer scene;
+    * subtitles: the caption file the render stored carries the brand;
+    * description: the SEO description carries the brand CTA and the destination;
+    * rendered: the render stage's own verification of the final file -- the ad scene's picture
+      is in the cut at its time, the end card's QR code decodes to the approved address, and the
+      transcript of the ad window says the brand (when speech recognition is available).
+
+    A missing artefact never passes by being absent: a project that reached review without
+    subtitles or without a render verification fails, rather than skipping the check.
     """
     name = brand_name()
     missing: list[str] = []
     found: list[str] = []
 
-    narration = str(((artefacts.get("script") or {}).get("narration")) or "")
-    if name.lower() in narration.lower():
+    spoken = str(artefacts.get("narration_final")
+                 or (artefacts.get("script") or {}).get("narration") or "")
+    if name.lower() in spoken.lower() and _has_product_context(spoken):
         found.append("narration")
     else:
-        missing.append("the narration does not say the brand name")
+        missing.append("the narration does not say the brand with a product context")
+
+    if scenes is not None:
+        segs = [str(s.get("segment") or "") for s in scenes]
+        if "vyomquant_ad" not in segs:
+            missing.append("there is no dedicated VyomQuant advertisement scene")
+        else:
+            at = segs.index("vyomquant_ad")
+            ad = scenes[at]
+            news_before = sum(1 for g in segs[:at] if g in ("hook", "news"))
+            if at < 2 or news_before < 2:
+                missing.append("the advertisement does not come after the news hook and "
+                               "explanation")
+            elif any(g == "disclaimer" for g in segs[:at]):
+                missing.append("the advertisement comes after the risk disclaimer")
+            elif name.lower() not in str(ad.get("narration") or "").lower():
+                missing.append("the advertisement scene does not say the brand")
+            else:
+                found.append("advertisement scene after the news")
 
     render = artefacts.get("render") or {}
     srt = str(render.get("subtitles_text") or "")
@@ -473,9 +597,11 @@ def validate_video(artefacts: dict[str, Any]) -> BrandCheck:
             found.append("subtitles")
         else:
             missing.append("the subtitles do not carry the promotional line")
+    elif render:
+        missing.append("the render stored no subtitle text to check")
 
     seo = (artefacts.get("seo") or {})
-    description = " ".join(str(seo.get(k) or "") for k in ("description", "body", "text"))
+    description = " ".join(str(seo.get(k) or "") for k in ("description", "body", "text")).strip()
     if description:
         if name.lower() in description.lower() and site_label().lower() in description.lower():
             found.append("description")
@@ -494,6 +620,29 @@ def validate_video(artefacts: dict[str, Any]) -> BrandCheck:
         if branding.get("logo"):
             found.append("logo")
 
+    verified = render.get("verification")
+    if scenes is not None and render:
+        if not isinstance(verified, dict):
+            missing.append("the final video was not verified after rendering")
+        else:
+            for key, label in (("ad_visual", "the advertisement is not visible in the final "
+                                             "video at its scene time"),
+                               ("end_card_qr", "the end card's QR code does not open the "
+                                               "approved address"),
+                               ("disclaimer_seconds", "the risk disclaimer is on screen for "
+                                                      "less than five seconds")):
+                if (verified.get(key) or {}).get("ok"):
+                    found.append(key)
+                else:
+                    detail = (verified.get(key) or {}).get("detail") or "not checked"
+                    missing.append(f"{label} ({detail})")
+            asr = verified.get("ad_spoken") or {}
+            if asr.get("ok"):
+                found.append("ad_spoken")
+            elif asr.get("checked"):
+                missing.append(f"the advertisement is not heard in the final audio "
+                               f"({asr.get('detail') or 'transcript mismatch'})")
+
     return BrandCheck(ok=not missing, missing=tuple(missing), found=tuple(found))
 
 
@@ -507,11 +656,25 @@ def carousel_brief(*, category: str = "", event_type: str = "") -> Promotion:
         text=f"On {brand_name()}, {context}.", cta_key=cta_key, cta_url=site_url(), claim=claim,
         placement="slide", extras={"handle": handle(),
                                    "closing_heading": f"Try it yourself on {brand_name()}",
-                                   "closing_text": f"{context.capitalize()}."})
+                                   "closing_text": f"{context.capitalize()}.",
+                                   "promo_heading": _ad_parts(cta_key)[1],
+                                   "promo_text": (f"{brand_name()} is an algorithmic crypto "
+                                                  f"trading platform where you can "
+                                                  f"{_ad_parts(cta_key)[0]}.")})
 
 
-def validate_carousel(slides: list[dict[str, Any]], *, handle_text: str = "") -> BrandCheck:
-    """Every slide carries the brand mark, and the last slide is a call to action."""
+def _ad_parts(cta_key: str) -> tuple[str, str, tuple[str, ...]]:
+    return CAPABILITY_ACTIONS.get(cta_key) or CAPABILITY_ACTIONS["educational"]
+
+
+def validate_carousel(slides: list[dict[str, Any]], *, handle_text: str = "",
+                      rendered: list[dict[str, Any]] | None = None) -> BrandCheck:
+    """The slides tell the story first, advertise second, and every slide carries the mark.
+
+    `slides` is the copy that was rendered; `rendered` is the per-image verification from
+    `carousel_verify.verify` -- decoded, sized, brand mark drawn, QR code decoded. With
+    `rendered` given, a slide whose image failed is a failure, whatever the copy said.
+    """
     missing: list[str] = []
     found: list[str] = []
     if not slides:
@@ -533,10 +696,33 @@ def validate_carousel(slides: list[dict[str, Any]], *, handle_text: str = "") ->
         else:
             found.append("closing CTA slide")
 
+    if any(s.get("role") for s in slides):
+        from .crypto_news import creative_brief
+        order = creative_brief.carousel_order_problems(slides)
+        missing.extend(order)
+        if not order:
+            found.append("hook, news, advertisement, CTA in order")
+        promo = next((s for s in slides if s.get("role") == "vyomquant_ad"), None)
+        if promo is not None:
+            text = " ".join(str(promo.get(k) or "") for k in ("heading", "text", "kicker"))
+            if brand_name().lower() not in text.lower() or not _has_product_context(text):
+                missing.append("the advertisement slide does not explain a product capability")
+
     body = " ".join(str(s.get(k) or "") for s in slides for k in ("heading", "text"))
     if not _has_product_context(body):
         missing.append("no slide carries a product context")
     else:
         found.append("product context on a slide")
+    for banned in _unverified_claims(body):
+        missing.append(f"unverified or forbidden claim: {banned}")
+
+    if rendered is not None:
+        if len(rendered) != len(slides):
+            missing.append(f"{len(rendered)} images rendered for {len(slides)} slides")
+        bad = [r for r in rendered if not r.get("ok")]
+        for r in bad:
+            missing.append(f"slide {r.get('index')}: {r.get('detail') or 'image check failed'}")
+        if rendered and not bad:
+            found.append("every rendered slide verified")
 
     return BrandCheck(ok=not missing, missing=tuple(missing), found=tuple(found))

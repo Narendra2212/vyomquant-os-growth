@@ -55,6 +55,8 @@ def world():
     client = TestClient(main.app)
     client.cookies.set(auth.SESSION_COOKIE, token)
     yield {"org": org, "admin": u, "client": client}
+    from tests._news_cleanup import purge
+    purge([org])
 
 
 @pytest.fixture
@@ -332,7 +334,9 @@ class TestVideoPromotion:
         assert "VyomQuant" in out
         assert promo["narration_line"] in out
 
-    def test_a_narration_that_already_names_the_brand_is_left_alone(self):
+    def test_a_stray_mention_is_replaced_by_the_dedicated_segment_after_the_news(self):
+        """The news video's advertisement is one segment, after the reporting. A mention the
+        model wove into the news is removed so the brand is never in the hook and never twice."""
         from types import SimpleNamespace
 
         from growth_api.app import video
@@ -340,7 +344,12 @@ class TestVideoPromotion:
         promo = bp.video_brief(length_key="standard", category="Bitcoin").as_dict()
         project = SimpleNamespace(artefacts={"brand_promotion": promo})
         woven = "The regulator decided. On VyomQuant you can backtest a rule like this."
-        assert video._with_brand_line(project, woven) == woven
+        out = video._with_brand_line(project, woven)
+        assert out.startswith("The regulator decided.")
+        assert out.endswith(promo["segment"])
+        assert out.count("VyomQuant") == 1
+        # Placing it twice is idempotent: the segment is not duplicated.
+        assert video._with_brand_line(project, out) == out
 
     def test_a_video_is_brand_blocked_until_narration_subtitles_and_description_carry_it(self):
         bad = {"script": {"narration": "The regulator decided today."},
@@ -421,7 +430,7 @@ class TestReviewShowsBrandState:
         sid = story(world["org"])
         page = world["client"].get(
             f"/admin/pipeline/create?source_type=crypto_news&source_id={sid}").text
-        assert "VyomQuant brand promotion is automatically included" in page
+        assert "automatically includes a VyomQuant promotion" in page
         assert bp.site_label() in page
 
     def test_a_branded_output_reports_its_cta_on_the_create_page(self, world, bare_model):
