@@ -124,6 +124,14 @@ def _exclusions() -> tuple[str, ...]:
             return ()
         try:
             from . import settings
+            # A host that cannot render never claims rendering work, whether or not a worker is
+            # reporting in right now. Before, this asked "is a worker alive?": during a deploy
+            # the worker container is rebuilt for minutes, its heartbeat went stale, and the web
+            # host claimed carousels and renders it could only fail (seen in production: "Pillow
+            # is not installed here", "ffmpeg is not on PATH"). The work now waits, queued,
+            # until the worker is back.
+            if not settings.host_can_render():
+                return HEAVY_KINDS
             return HEAVY_KINDS if settings.defer_heavy_to_worker() else ()
         except Exception:  # noqa: BLE001 - routing must never stop a tick
             return ()

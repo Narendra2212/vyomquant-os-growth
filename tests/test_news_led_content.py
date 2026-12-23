@@ -695,3 +695,79 @@ class TestNewsPageFlow:
         chans = sorted(o["channel"] for o in q(
             "SELECT channel FROM content_run_outputs WHERE run_id = %s", (run["id"],)))
         assert chans == ["linkedin", "x"]
+
+
+# ------------------------------------------------------------------ production failures
+
+class TestProductionFailures:
+    """What broke carousels and renders in production on 2026-12-23."""
+
+    def test_a_host_that_cannot_render_never_claims_heavy_work(self, monkeypatch):
+        from growth_api.app import jobs, settings
+        monkeypatch.delenv("JOB_EXCLUDE_KINDS", raising=False)
+        monkeypatch.setattr(jobs, "IS_WORKER", False)
+        monkeypatch.setattr(settings, "host_can_render", lambda: False)
+        monkeypatch.setattr(settings, "live_workers", lambda: [])   # worker being rebuilt
+        excluded = jobs._exclusions()
+        assert "content_output_carousel" in excluded and "video_render" in excluded
+
+    def test_a_carousel_on_a_host_without_a_renderer_waits_instead_of_failing(self, world,
+                                                                             monkeypatch):
+        from growth_api.app import carouselhtml
+        monkeypatch.setattr(carouselhtml, "available", lambda: (False, "no chrome"))
+        monkeypatch.setattr(carousel, "available", lambda: (False, "no pillow"))
+        sid = make_story(world["org"])
+        detail = orch.create_content_run(org_id=world["org"], user=world["admin"],
+                                         source_type="crypto_news", source_id=sid,
+                                         formats=["carousel"])
+        out = detail["outputs"][0]
+        res = orch.content_output_carousel_job({"payload": {"output_id": out["id"]}})
+        assert "waiting" in res
+        row = one("SELECT status, error_message FROM content_run_outputs WHERE id = %s",
+                  (out["id"],))
+        assert row["status"] == "pending" and "media worker" in row["error_message"]
+        again = q("SELECT kind, run_after FROM jobs WHERE kind = 'content_output_carousel' "
+                  "AND payload->>'output_id' = %s ORDER BY id", (str(out["id"]),))
+        assert len(again) == 2 and again[-1]["run_after"] > again[0]["run_after"]
+
+    def test_one_non_compliant_slide_no_longer_fails_the_carousel(self, monkeypatch):
+        from growth_api.app import compliance
+
+        real = compliance.check
+
+        def check(text, channel, kind="content"):
+            if "guaranteed" in text.lower():
+                return real("Guaranteed returns of 20% every month", channel, kind)
+            return real(text, channel, kind)
+
+        monkeypatch.setattr(compliance, "check", check)
+        brief = creative_brief.build(evidence())
+        slides = creative_brief.enforce_carousel(
+            [{"kind": "cover", "heading": "Guaranteed gains ahead"},
+             {"kind": "point", "heading": "What happened", "text": "A pause."},
+             {"kind": "point", "heading": "Guaranteed", "text": "guaranteed upside"}], brief)
+        kept, dropped = orch.compliant_slides(slides, brief)
+        roles = [s["role"] for s in kept]
+        assert roles[0] == "hook" and "Guaranteed" not in kept[0]["heading"]
+        assert "news" in roles and roles[-2:] == ["vyomquant_ad", "cta"]
+        assert len(dropped) == 2
+        assert not creative_brief.carousel_order_problems(kept)
+
+
+def test_a_busy_worker_keeps_reporting_in(monkeypatch):
+    """The heartbeat no longer waits for the current job to end (a long render made the worker
+    look offline, and the web host then took heavy jobs it could not run)."""
+    import time as _time
+
+    from growth_api.app import settings, worker
+    beats = []
+    monkeypatch.setattr(worker, "HEARTBEAT_SECONDS", 0.05)
+    monkeypatch.setattr(settings, "worker_capabilities", lambda: {"ffmpeg": [True, "ok"]})
+    monkeypatch.setattr(settings, "beat", lambda *a, **k: beats.append(_time.monotonic()))
+    worker._stop = False
+    try:
+        worker._start_heartbeat_thread("all")
+        _time.sleep(0.4)                       # "a long job": the main loop never beats
+    finally:
+        worker._stop = True
+    assert len(beats) >= 3

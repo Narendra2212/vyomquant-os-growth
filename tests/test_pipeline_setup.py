@@ -151,7 +151,10 @@ def test_switching_a_platform_on_in_the_ui_registers_its_connector(monkeypatch):
 def test_heavy_jobs_wait_for_a_live_worker_when_this_host_cannot_render(monkeypatch):
     monkeypatch.delenv("JOB_EXCLUDE_KINDS", raising=False)
     monkeypatch.setattr(settings, "host_can_render", lambda: False)
-    assert jobs._exclusions() == ()  # no worker: keep today's behaviour
+    # No live worker (e.g. it is being rebuilt by a deploy): the work still waits for one. It
+    # used to be claimed here and failed for want of Pillow/FFmpeg, which is what broke
+    # carousels and renders in production during deploys.
+    assert jobs._exclusions() == jobs.HEAVY_KINDS
     settings.beat("w1", "heavy", {"ffmpeg": [True, "ok"]})
     assert jobs._exclusions() == jobs.HEAVY_KINDS
     jobs.IS_WORKER = True

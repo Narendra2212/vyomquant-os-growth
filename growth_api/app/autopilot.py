@@ -554,6 +554,13 @@ def autopilot_carousel_job(job: dict) -> dict:
         if news is not None:
             from .crypto_news import creative_brief
             slides = creative_brief.enforce_carousel(slides, news["brief"])
+        from . import carouselhtml, content_orchestrator
+        if not (carouselhtml.available()[0] or carousel.available()[0]):
+            # Wrong host (the media worker was briefly offline): retried by the queue, never
+            # recorded as a failed run.
+            raise RuntimeError("No slide renderer on this host; waiting for the media worker.")
+        slides, _ = content_orchestrator.compliant_slides(
+            slides, news["brief"] if news is not None else None)
         assets = carousel.render(slides, org_id=plan["org_id"],
                                  slug=f"autopilot-{plan['id']}-{run_id}",
                                  theme=str(plan.get("carousel_theme") or ""))
