@@ -358,10 +358,8 @@ def _story_card(s: dict) -> str:
         {int(s.get('independent_source_count') or 1)} independent / {int(s.get('article_count') or 1)} total article(s) &middot;
         {esc(seen)} UTC &middot; {direction}
       </div>
-      <div style="margin-top:8px">
-        <a class=btn href="/admin/pipeline/create?source_type=crypto_news&amp;source_id={st_id}">Open in Content Studio</a>
-        <a class="btn ghost" href="/admin/crypto-news/stories/{st_id}">Story detail</a>
-      </div>
+      {_make_buttons(st_id)}
+      <div style="margin-top:6px"><a href="/admin/crypto-news/stories/{st_id}">Story detail &rarr;</a></div>
     </div>
     <div style="display:flex;gap:10px;text-align:center;flex:none">
       <div style="background:var(--chip);border-radius:10px;padding:8px 12px;min-width:78px">
@@ -380,6 +378,29 @@ def _story_card(s: dict) -> str:
 def _flash(msg: str, error: str) -> str:
     return ((f'<div class=badbox><b>{esc(error)}</b></div>' if error else "")
             + (f'<div class=flash>{esc(msg)}</div>' if msg else ""))
+
+
+def _make_buttons(story_id: int, *, big: bool = False) -> str:
+    """One click from a story to a video, a carousel or posts, all through Content Studio.
+
+    Each button starts a production run for this story with its evidence, creative brief and
+    mandatory VyomQuant advertisement; the configurable path is one link further.
+    """
+    cls = "btn big" if big else "btn"
+    sid = int(story_id)
+    return (
+        f'<div class=row style="gap:8px;flex-wrap:wrap;margin-top:8px">'
+        f'<form method=post action="/admin/crypto-news/stories/{sid}/create-video" '
+        f'style="display:inline"><input type=hidden name=length value=short>'
+        f'<button class="{cls}">&#9654; Make video</button></form>'
+        f'<form method=post action="/admin/crypto-news/stories/{sid}/create-content" '
+        f'style="display:inline"><input type=hidden name=format value=carousel>'
+        f'<button class="{cls}">&#9638; Make carousel</button></form>'
+        f'<form method=post action="/admin/crypto-news/stories/{sid}/create-content" '
+        f'style="display:inline"><input type=hidden name=format value=text>'
+        f'<button class="{cls} ghost">Make posts</button></form>'
+        f'<a class="btn ghost" href="/admin/pipeline/create?source_type=crypto_news'
+        f'&amp;source_id={sid}">Customise in Content Studio</a></div>')
 
 
 @router.get("/admin/crypto-news", response_class=HTMLResponse)
@@ -645,12 +666,9 @@ def crypto_news_story_page(
   </div>
   <div class=card>
     <h2>Make content from this story</h2>
-    <p class=muted>Crypto News is where a story is researched and verified. Producing content
-    happens in Content Studio, which opens with this story's headline, summary and evidence
-    already filled in, and where one brief can make posts, an article, a carousel and a video in
-    a single production run.</p>
-    <p><a class="btn big" href="/admin/pipeline/create?source_type=crypto_news&amp;source_id={story_id}">
-      Open in Content Studio &rarr;</a></p>
+    <p>Every output opens on the news, explains it with its sources, then carries a
+    VyomQuant advertisement and call to action. Nothing is posted until you approve it.</p>
+    {_make_buttons(story_id, big=True)}
     <div class=muted style="font-size:12px">{esc(gate_note)}</div>
     {runs_html}
   </div>
@@ -936,13 +954,19 @@ async def ui_create_content(story_id: int, request: Request, user=Depends(requir
         return RedirectResponse(
             f"/admin/crypto-news/stories/{story_id}?error={quote_plus(str(exc))}", status_code=303
         )
-    if res.get("mode") == "autopilot_plan":
+    if fmt == "carousel":
+        msg = (f"Carousel started (run #{res['run_id']}): the slides render on the worker in a "
+               f"couple of minutes and appear under Production runs below.")
+    elif res.get("mode") == "autopilot_plan":
         msg = f"Content job queued (plan #{res['plan_id']}). Output lands in Review inbox."
     else:
-        msg = f"Created {len(res.get('drafts') or [])} compliance-checked draft(s) in Review inbox."
+        msg = (f"Run #{res['run_id']}: {len(res.get('drafts') or [])} compliance-checked "
+               f"draft(s) are waiting in Review.")
+    # The run panel in Content Studio shows every output of the run, its brand check and, for a
+    # carousel, the slides themselves.
     return RedirectResponse(
-        f"/admin/crypto-news/stories/{story_id}?msg={quote_plus(msg)}", status_code=303
-    )
+        f"/admin/pipeline/create?fmt={quote_plus(fmt)}&source_type=crypto_news"
+        f"&source_id={int(story_id)}&msg={quote_plus(msg)}#runs", status_code=303)
 
 
 @router.post("/admin/crypto-news/stories/{story_id}/create-video")
@@ -953,6 +977,8 @@ def ui_create_video(
     approve_script: str = Form(""),
     user=Depends(require_editor),
 ):
+    if length not in ("short", "standard", "long"):
+        length = "short"
     org_id = require_org()
     try:
         res = content_bridge.create_video_from_story(

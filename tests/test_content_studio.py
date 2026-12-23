@@ -410,10 +410,13 @@ class TestReviewAndIsolation:
         run = one("SELECT * FROM content_runs WHERE id = %s", (detail["run"]["id"],))
         assert run["status"] == "completed" and run["completed_outputs"] == 1
 
-    def test_the_story_page_hands_off_instead_of_generating(self, world):
+    def test_the_story_page_starts_runs_and_still_hands_off(self, world):
+        """The story page's Make video / Make carousel / Make posts buttons start the same
+        Content Studio production run (evidence, brief, verified promotion) -- they are no
+        longer a separate generator, which is why the old test forbade them. The configurable
+        path into Content Studio stays one link away."""
         sid = story(world["org_a"])
         page = world["client_a"].get(f"/admin/crypto-news/stories/{sid}").text
         assert f"/admin/pipeline/create?source_type=crypto_news&amp;source_id={sid}" in page
-        # The duplicate mini creation forms are gone.
-        assert f"/admin/crypto-news/stories/{sid}/create-content" not in page
-        assert f"/admin/crypto-news/stories/{sid}/create-video" not in page
+        assert f"/admin/crypto-news/stories/{sid}/create-content" in page
+        assert f"/admin/crypto-news/stories/{sid}/create-video" in page

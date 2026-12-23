@@ -174,7 +174,7 @@ def create_content_from_story(
     # named none. Kept here rather than in the orchestrator, which refuses an empty request so the
     # Create page can say what is missing instead of silently drafting for three platforms.
     chans = list(channels or [])
-    if not chans and not destination_ids:
+    if not chans and not destination_ids and fmt in ("text", "article"):
         chans = ["blog"] if fmt == "article" else ["x", "linkedin", "telegram"]
 
     detail = orch.create_content_run(
@@ -193,7 +193,9 @@ def create_content_from_story(
     # already been through `compliance.check`. The queued path is what the Create page uses, and
     # what `enqueue_content_job` (the API's `async_job`) gives a caller who wants it.
     for out in detail["outputs"]:
-        if out["status"] == "pending":
+        # Only copy drafts are written here. A carousel renders slides in headless Chrome, which
+        # only the media worker has: it stays queued under its heavy job kind.
+        if out["status"] == "pending" and out["channel"]:
             orch.content_output_generate_job(
                 {"payload": {"run_id": run["id"], "output_id": out["id"]}})
     outputs = orch.run_detail(run["id"], org_id)["outputs"]
