@@ -621,3 +621,77 @@ class TestVideoRendered:
                     {"position": s["position"], "segment": s["segment"],
                      "template": s["template"], "narration": s["narration"]}
                     for s in scenes]}, indent=1, default=str))
+
+
+# ------------------------------------------------------------------ news page -> carousel/video
+
+class TestNewsPageFlow:
+    """From a Crypto News story straight to a video or a carousel, through the real routes.
+
+    Before this the news pages only linked to Content Studio, and the Carousel and Video cards
+    there dropped the story, so only text ever came out of a news story."""
+
+    def test_every_story_offers_video_carousel_and_posts(self, world):
+        sid = make_story(world["org"])
+        for page in (world["client"].get("/admin/crypto-news").text,
+                     world["client"].get(f"/admin/crypto-news/stories/{sid}").text):
+            assert f"/admin/crypto-news/stories/{sid}/create-video" in page
+            assert 'name=format value=carousel' in page
+            assert "Make video" in page and "Make carousel" in page
+
+    def test_make_carousel_queues_on_the_worker_and_opens_the_run(self, world, monkeypatch):
+        sid = make_story(world["org"])
+        rendered = []
+        monkeypatch.setattr(carousel, "render", lambda *a, **k: rendered.append(1) or [])
+        r = world["client"].post(f"/admin/crypto-news/stories/{sid}/create-content",
+                                 data={"format": "carousel"}, follow_redirects=False)
+        assert r.status_code == 303, r.text
+        loc = r.headers["location"]
+        assert loc.startswith("/admin/pipeline/create?fmt=carousel&source_type=crypto_news")
+        assert f"source_id={sid}" in loc and "error" not in loc
+        assert not rendered                                    # never in the web request
+        run = one("""SELECT r.id, r.source_id FROM content_runs r
+                      WHERE r.org_id = %s ORDER BY r.id DESC LIMIT 1""", (world["org"],))
+        assert run["source_id"] == sid
+        outs = q("SELECT format, channel, status, job_id FROM content_run_outputs "
+                 "WHERE run_id = %s", (run["id"],))
+        assert [(o["format"], o["status"]) for o in outs] == [("carousel", "pending")]
+        assert one("SELECT kind FROM jobs WHERE id = %s",
+                   (outs[0]["job_id"],))["kind"] == "content_output_carousel"
+
+    def test_make_video_starts_a_news_led_project(self, world):
+        sid = make_story(world["org"])
+        r = world["client"].post(f"/admin/crypto-news/stories/{sid}/create-video",
+                                 data={"length": "short"}, follow_redirects=False)
+        assert r.status_code == 303 and r.headers["location"].startswith("/admin/video/"), \
+            r.headers.get("location")
+        pid = int(r.headers["location"].rsplit("/", 1)[-1])
+        art = one("SELECT artefacts FROM video_projects WHERE id = %s", (pid,))["artefacts"]
+        assert art["crypto_news"]["story_id"] == str(sid)
+        assert art["brand_promotion"]["segment"]
+
+    def test_switching_format_in_content_studio_keeps_the_story(self, world):
+        sid = make_story(world["org"])
+        page = world["client"].get(
+            f"/admin/pipeline/create?source_type=crypto_news&source_id={sid}").text
+        for fmt in ("carousel", "video"):
+            assert (f"/admin/pipeline/create?fmt={fmt}&amp;source_type=crypto_news"
+                    f"&amp;source_id={sid}") in page
+        video_page = world["client"].get(
+            f"/admin/pipeline/create?fmt=video&source_type=crypto_news&source_id={sid}").text
+        assert f'name=source_id value="{sid}"' in video_page
+
+    def test_news_drafts_for_unconnected_platforms_are_run_outputs(self, world):
+        sid = make_story(world["org"])
+        r = world["client"].post("/admin/pipeline/create/run", data={
+            "format": "text", "source_type": "crypto_news", "source_id": str(sid),
+            "topic": "", "angle": "educational", "draft_platforms": ["x", "linkedin"]},
+            follow_redirects=False)
+        assert r.status_code == 303 and "error" not in r.headers["location"], \
+            r.headers["location"]
+        assert f"source_id={sid}" in r.headers["location"]
+        run = one("SELECT id FROM content_runs WHERE org_id = %s ORDER BY id DESC LIMIT 1",
+                  (world["org"],))
+        chans = sorted(o["channel"] for o in q(
+            "SELECT channel FROM content_run_outputs WHERE run_id = %s", (run["id"],)))
+        assert chans == ["linkedin", "x"]

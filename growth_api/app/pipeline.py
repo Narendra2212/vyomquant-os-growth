@@ -838,8 +838,12 @@ def pipeline_create(user=Depends(require_viewer), msg: str = "", error: str = ""
              "video": "M3 6h13v12H3zM16 10l5-3v10l-5-3z"}
     minutes = {"text": "about 1 minute", "carousel": "about 2 minutes",
                "video": "script in 1 min, video 5-15 min"}
+    # Switching between Text, Carousel and Video keeps the chosen story: before this the cards
+    # linked to `?fmt=` alone, so a news story silently became a plain topic run.
+    keep = (f"&amp;source_type={quote_plus(source_type)}&amp;source_id={int(source_id)}"
+            if source_type != "manual" and source_id else "")
     tabs = "<div class=fmts>" + "".join(
-        f'<a class="fmt {"on" if k == fmt else ""}" href="/admin/pipeline/create?fmt={k}">'
+        f'<a class="fmt {"on" if k == fmt else ""}" href="/admin/pipeline/create?fmt={k}{keep}">'
         f'<svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" '
         f'stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">'
         f'<path d="{icons[k]}"/></svg><b>{esc(label)}</b><span>{esc(minutes[k])}</span></a>'
@@ -1142,7 +1146,7 @@ def _production_runs(org_id: int, user) -> str:
 <span class=muted style="font-size:12px">{done} of {total} done{f', {bad} failed' if bad else ''}</span></div></div>
 <table style="margin-top:8px"><tr><th>Output</th><th>State</th><th>Brand promotion</th><th>Detail</th><th></th></tr>
 {"".join(rows)}</table></div>""")
-    return ("<h2>Production runs</h2><p class=muted>One brief, every output it asked for. A "
+    return ("<h2 id=runs>Production runs</h2><p class=muted>One brief, every output it asked for. A "
             "failure on one output keeps the others and can be retried on its own.</p>"
             + "".join(blocks))
 
@@ -1193,6 +1197,16 @@ async def pipeline_create_run(request: Request, user=Depends(require_admin)):
     if fmt in manualpost.FORMAT_PLATFORMS:
         hand = [str(v) for v in form.getlist("hand_platforms")]
         ids += [i for i in manualpost.destinations_for(org_id, hand, fmt, user) if i not in ids]
+    source_type = str(form.get("source_type") or "manual")
+    source_id_raw = int(form.get("source_id") or 0) or None
+    back = (f"&source_type={quote_plus(source_type)}&source_id={int(source_id_raw)}"
+            if source_type != "manual" and source_id_raw else "")
+    channels: list[str] = []
+    if drafts_for and source_type == "crypto_news":
+        # A news story's drafts for unconnected platforms are outputs of the run, so they get
+        # the story's evidence, the creative brief and the verified promotion. The legacy copy
+        # batch below has none of those.
+        channels, drafts_for = [c for c in drafts_for if c in llm.PLATFORM_SPECS], []
     if drafts_for:
         batch_id = start_copy_drafts(topic, angle, drafts_for)
         batch_note = (f" Drafts for {len(drafts_for)} unconnected platform(s) are being written: "
@@ -1208,9 +1222,8 @@ async def pipeline_create_run(request: Request, user=Depends(require_admin)):
 
     also = [k for k in form.getlist("also_formats") if k in orch.FORMATS]
     brief = {k: str(form.get(k) or "") for k, _, _, _ in BRIEF_INPUTS}
-    source_type = str(form.get("source_type") or "manual")
     source_type = source_type if source_type in orch.SOURCE_TYPES else "manual"
-    source_id = int(form.get("source_id") or 0) or None
+    source_id = source_id_raw
     try:
         detail = orch.create_content_run(
             org_id=org_id, user=user,
@@ -1218,6 +1231,7 @@ async def pipeline_create_run(request: Request, user=Depends(require_admin)):
             topic=topic, angle=angle,
             formats=[fmt, *also],
             destination_ids=ids,
+            channels=channels,
             brief=brief,
             auto_approve=bool(form.get("auto_approve")),
             video_settings={"pillar": "educational",
@@ -1228,12 +1242,12 @@ async def pipeline_create_run(request: Request, user=Depends(require_admin)):
                             "ai_style": str(form.get("ai_style") or "")},
         )
     except (orch.RunError, ValueError) as exc:
-        return RedirectResponse(f"/admin/pipeline/create?fmt={esc(fmt)}&error={esc(str(exc))}",
+        return RedirectResponse(f"/admin/pipeline/create?fmt={esc(fmt)}{back}&error={esc(str(exc))}",
                                 303)
     failed = [o for o in detail["outputs"] if o["status"] == "failed"]
     if failed and len(failed) == len(detail["outputs"]):
         reason = str(failed[0].get("error_message") or "Nothing could be started.")
-        return RedirectResponse(f"/admin/pipeline/create?fmt={esc(fmt)}&error={esc(reason)}", 303)
+        return RedirectResponse(f"/admin/pipeline/create?fmt={esc(fmt)}{back}&error={esc(reason)}", 303)
     batch_note += f" Run #{detail['run']['id']}."
     where = {"text": "The drafts reach Review in about a minute.",
              "carousel": "Slides render on the worker, then reach Review.",
@@ -1243,7 +1257,7 @@ async def pipeline_create_run(request: Request, user=Depends(require_admin)):
                        "The video pipeline has started; progress shows below. The long cut and "
                        "the Short reach Review when rendering finishes.")}[fmt]
     return RedirectResponse(
-        f"/admin/pipeline/create?fmt={esc(fmt)}&msg={esc('Started. ' + where + batch_note)}", 303)
+        f"/admin/pipeline/create?fmt={esc(fmt)}{back}&msg={esc('Started. ' + where + batch_note)}", 303)
 
 
 #: Length choices for a narrated video (video.LENGTHS).
