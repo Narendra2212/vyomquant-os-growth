@@ -77,6 +77,14 @@ class RunError(ValueError):
     """An operator-facing refusal. The message is safe to render."""
 
 
+class RendererMissing(RuntimeError):
+    """This host cannot render the output; it must wait for the media worker, not fail."""
+
+
+#: How long a carousel waits before trying again when it lands on a host with no renderer.
+RENDER_RETRY_SECONDS = 120
+
+
 # =============================================================================================
 # Source resolution
 # =============================================================================================
@@ -776,8 +784,10 @@ def _generate_carousel(run: dict[str, Any], output: dict[str, Any]) -> tuple[str
       5. a manifest stored on the output; then, only if destinations were chosen, one review
          item filed through the existing publishing path.
     """
-    from . import autopilot, carousel
+    from . import autopilot, carousel, carouselhtml
 
+    if not (carouselhtml.available()[0] or carousel.available()[0]):
+        raise RendererMissing("waiting for the media worker to render the slides")
     brief = run.get("editorial_brief") or {}
     creative = _creative(run)
     context = _evidence_context(run) if creative else _direction_for(run)
@@ -805,6 +815,7 @@ def _generate_carousel(run: dict[str, Any], output: dict[str, Any]) -> tuple[str
         slides = creative_brief.enforce_carousel(slides, creative)
     elif output["brand_required"]:
         slides = carousel.with_closing_cta(slides)
+    slides, dropped = compliant_slides(slides, creative)
     if len(slides) < 2:
         raise RunError("The carousel has fewer than two usable slides.")
 
@@ -821,6 +832,7 @@ def _generate_carousel(run: dict[str, Any], output: dict[str, Any]) -> tuple[str
 
     manifest = {
         "run_id": run["id"], "output_id": output["id"],
+        "dropped_for_compliance": dropped,
         "slides": [{"position": i + 1, "asset_id": int(r["id"]),
                     "storage_key": r.get("storage_key"), "kind": rendered_slides[i].get("kind"),
                     "role": rendered_slides[i].get("role", ""),
@@ -862,6 +874,41 @@ def _generate_carousel(run: dict[str, Any], output: dict[str, Any]) -> tuple[str
           (run["id"], item["id"], run["org_id"]))
         return "needs_review", int(item["id"]), "content_item"
     return status, first, "carousel"
+
+
+def compliant_slides(slides: list[dict[str, Any]], creative: dict[str, Any] | None = None
+                     ) -> tuple[list[dict[str, Any]], list[str]]:
+    """The slides with any that fail the compliance gate removed or rebuilt.
+
+    One model-written slide with a blocked phrase used to fail the whole carousel (seen in
+    production: "The slide copy failed the compliance check (return_claim)"). Each slide is now
+    checked on its own: a failing news slide is dropped, a failing cover is rebuilt from the
+    brief's hook (or dropped when there is no brief), and the brief's own advertisement and CTA
+    slides -- approved wording -- are kept. `carousel.render` still checks the whole set.
+    """
+    from . import compliance
+    from .carousel import _slide_text
+
+    kept: list[dict[str, Any]] = []
+    dropped: list[str] = []
+    for slide in slides:
+        if compliance.check(_slide_text(slide), "internal", kind="internal").ok:
+            kept.append(slide)
+            continue
+        label = str(slide.get("heading") or slide.get("kind") or "slide")[:80]
+        if slide.get("role") == "hook" and creative:
+            rebuilt = {**slide, "heading": creative["hook"]["text"][:80], "text": ""}
+            if compliance.check(_slide_text(rebuilt), "internal", kind="internal").ok:
+                kept.append(rebuilt)
+                dropped.append(f"{label} (cover rebuilt from the brief)")
+                continue
+        dropped.append(label)
+    if creative and kept and not any(s.get("role") == "news" for s in kept):
+        # The explanation is mandatory: fall back to the attributed summary, which is evidence.
+        at = 1 if kept[0].get("role") == "hook" else 0
+        kept.insert(at, {"kind": "point", "role": "news", "heading": "What happened",
+                         "text": creative["news"]["summary"][:200]})
+    return kept, dropped
 
 
 def _news_caption(creative: dict[str, Any], caption: str) -> str:
@@ -925,6 +972,20 @@ def content_output_generate_job(job: dict) -> dict[str, Any]:
             asset_type = "autopilot_plan"
         else:
             raise RunError("No destination is connected for this format any more.")
+    except RendererMissing as exc:
+        # Not a failure: this host has no renderer. Put the output back and try again shortly,
+        # by which time the media worker (whose heartbeat may only be stale during a deploy)
+        # has claimed it.
+        q("UPDATE content_run_outputs SET status = 'pending', error_message = %s, "
+          "updated_at = now() WHERE id = %s", (str(exc)[:300], output_id))
+        jobs.enqueue(JOB_KIND.get(output["format"], "content_output_generate"),
+                     {"run_id": run["id"], "output_id": output_id}, org_id=run["org_id"],
+                     run_after_seconds=RENDER_RETRY_SECONDS,
+                     idempotency_key=f"content_run:{run['id']}:output:{output_id}:wait:"
+                                     f"{int(output.get('attempts') or 0) + 1}",
+                     max_attempts=3)
+        _recount(run["id"])
+        return {"waiting": str(exc), "output_id": output_id}
     except Exception as exc:  # noqa: BLE001 - one output's failure is recorded, not propagated
         log.exception("content run %s output %s failed", run["id"], output_id)
         _mark(output_id, "failed", error=str(exc))
