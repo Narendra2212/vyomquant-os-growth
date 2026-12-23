@@ -248,9 +248,10 @@ def instruction(brief: dict[str, Any], fmt: str) -> str:
         "Never imply VyomQuant predicted, caused or prevented the event. No price predictions, "
         "no returns, no urgency or FOMO.")
     if fmt == "video":
-        base += ("\nFor the script: write segments 1-3 only (hook, explanation, transition). "
-                 "Do NOT write your own VyomQuant mention, call to action or risk disclaimer: "
-                 "the approved advertisement, CTA and the spoken ASCI disclosure are added after "
+        base += ("\nFor the script: write segments 1 and 2 only (the hook and the explanation). "
+                 "Do NOT write the transition, a VyomQuant mention, any call to action "
+                 "(including 'follow', 'subscribe' or 'like') or a risk disclaimer: the approved "
+                 "transition, advertisement, CTA and the spoken ASCI disclosure are added after "
                  "your narration automatically, word for word.")
     if fmt == "carousel":
         base += ("\nFor the slides: slide 1 is a `cover` with the hook; then `point`/`list` "
@@ -311,9 +312,10 @@ def enforce_carousel(slides: list[dict[str, Any]], brief: dict[str, Any]) -> lis
     room = MAX_SLIDES - 4                          # cover + source + promo + cta
     news = news[:room]
     pubs = [s["publisher"] for s in brief["sources"] if s.get("publisher")][:4]
+    # Reader-facing: the caveat in the brief is an instruction to writers, never slide copy.
     source = {"kind": "source", "role": "source", "heading": "Sources",
               "items": pubs or ["Source not recorded"],
-              "text": brief["news"]["caveat"] or "Reported facts only; no prediction."}
+              "text": _source_note(brief["story"].get("verification_status") or "")}
     advert = brief["advert"]
     promo = {"kind": "promo", "role": "vyomquant_ad", "kicker": advert["brand"],
              "heading": advert["carousel_heading"], "text": advert["carousel_text"],
@@ -322,6 +324,15 @@ def enforce_carousel(slides: list[dict[str, Any]], brief: dict[str, Any]) -> lis
            "heading": f"Try it on {advert['brand']}",
            "text": _clean(brief["cta"]["line"], 120)}
     return [cover, *news, source, promo, cta]
+
+
+def _source_note(status: str) -> str:
+    """What the audience is told about how settled the story is."""
+    if status == "verified":
+        return "Confirmed in the reporting above. No prediction implied."
+    if status == "corroborated":
+        return "Reported by more than one outlet. Details may still change."
+    return "Based on early reports. Not yet confirmed."
 
 
 def _kicker(brief: dict[str, Any]) -> str:

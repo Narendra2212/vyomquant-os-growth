@@ -295,6 +295,8 @@ class TestCarouselStructure:
         slides = creative_brief.enforce_carousel(model, brief)
         assert [s["role"] for s in slides] == ["hook", "news", "source", "vyomquant_ad", "cta"]
         assert slides[2]["items"] == ["CoinDesk", "The Block"]
+        # The source slide speaks to the reader, never repeats the writers' instruction.
+        assert "say what is reported" not in slides[2]["text"]
         assert "algorithmic crypto trading platform" in slides[3]["text"]
         assert all("rocks" not in json.dumps(s) for s in slides)
         assert creative_brief.carousel_order_problems(slides) == []
@@ -488,6 +490,17 @@ class TestVideoStructure:
         storyboard.update_scene(sid, narration=promo["ad_line"].replace("where you can",
                                                                         "and you can"),
                                 template="promo", props={"headline": "Backtest first"})
+
+    def test_a_model_written_transition_or_social_cta_is_not_spoken_twice(self):
+        """Seen in production: the model wrote the transition (and 'Follow for more') itself,
+        so the film said it twice."""
+        from types import SimpleNamespace
+        promo = _promo()
+        project = SimpleNamespace(artefacts={"brand_promotion": promo})
+        out = video._with_brand_line(
+            project, NEWS + " " + promo["transition_line"] + " Follow for more market breakdowns.")
+        assert out.count(promo["transition_line"]) == 1
+        assert "Follow" not in out and out.endswith(promo["segment"])
 
     def test_the_script_stage_places_the_segment_after_the_news_once(self):
         from types import SimpleNamespace
