@@ -43,7 +43,7 @@ log = logging.getLogger(__name__)
 
 #: Bumped whenever a template, hook or CTA below changes. Recorded on every output so a published
 #: asset can be traced to the exact policy that produced it.
-POLICY_VERSION = "2026-12-22.1"
+POLICY_VERSION = "2026-12-23.1"
 
 _FACTS_PATH = Path(__file__).parent / "data" / "product_facts.json"
 
@@ -449,7 +449,7 @@ CAPABILITY_ACTIONS: dict[str, tuple[str, str, tuple[str, ...]]] = {
                  "Test before you route an order",
                  ("Binance, Bybit, Coinbase, Kraken, OKX, KuCoin", "Trading-only API keys",
                   "Paper trade first")),
-    "security": ("connect exchanges with trading-only API keys, encrypted at rest, with "
+    "security": ("connect exchanges with trading-only API keys, encrypted before storage, with "
                  "withdrawal permission never needed",
                  "Trading-only keys, no withdrawals",
                  ("Keys encrypted before storage", "Withdrawal permission never needed",

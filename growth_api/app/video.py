@@ -797,6 +797,13 @@ JSON keys:
     return {"script": data, "estimated_minutes": round(words / WORDS_PER_MINUTE, 1)}, {}
 
 
+_SOCIAL_CTA = re.compile(r"\b(follow|subscribe|like and share|hit the bell|smash)\b", re.I)
+
+
+def _norm_sentence(text) -> str:
+    return re.sub(r"[^a-z0-9 ]", "", " ".join(str(text or "").lower().split()))
+
+
 def _with_brand_line(project: Project, narration: str) -> str:
     """Place the approved advertisement segment after the news narration.
 
@@ -819,7 +826,11 @@ def _with_brand_line(project: Project, narration: str) -> str:
     site = brand_promotion.site_label().lower()
     text = (narration or "").replace(segment, " ")
     sentences = re.split(r"(?<=[.!?])\s+", " ".join(text.split()))
-    kept = [x for x in sentences if x and name not in x.lower() and site not in x.lower()]
+    # The approved transition and CTA are part of the segment; a copy the model wrote anyway
+    # (seen in production: the transition spoken twice) is removed, as is a social CTA.
+    approved = {_norm_sentence(promo.get(k)) for k in ("transition_line", "cta_line")}
+    kept = [x for x in sentences if x and name not in x.lower() and site not in x.lower()
+            and _norm_sentence(x) not in approved and not _SOCIAL_CTA.search(x)]
     return (" ".join(kept).rstrip() + " " + segment).strip()
 
 
