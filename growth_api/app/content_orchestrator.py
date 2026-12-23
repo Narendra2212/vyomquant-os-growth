@@ -1072,7 +1072,7 @@ def reconcile_run(run_id: int) -> int:
 
 
 def _reconcile_plan(output: dict[str, Any]) -> int:
-    run_row = one("""SELECT status, detail, item_id FROM autopilot_runs
+    run_row = one("""SELECT status, detail, item_id, video_project_id FROM autopilot_runs
                       WHERE plan_id = %s AND org_id = %s
                       ORDER BY created_at DESC LIMIT 1""",
                   (output["generated_asset_id"], output["org_id"]))
@@ -1085,6 +1085,16 @@ def _reconcile_plan(output: dict[str, Any]) -> int:
         _mark(output["id"], "failed",
               error=str(run_row["detail"] or "The destination could not be used.")[:2000])
         return 1
+    if run_row.get("video_project_id"):
+        # A video that went through autopilot (runs created before Content Studio made videos
+        # itself): its artefact is the video project, which `_reconcile_video` knows how to
+        # read. Without this the output said "generating" for good, though the video was made
+        # and its cuts filed (seen in production: runs 4 and 7).
+        q("""UPDATE content_run_outputs SET generated_asset_type = 'video_project',
+                    generated_asset_id = %s, updated_at = now() WHERE id = %s""",
+          (run_row["video_project_id"], output["id"]))
+        return _reconcile_video({**output, "generated_asset_type": "video_project",
+                                 "generated_asset_id": run_row["video_project_id"]})
     if not run_row["item_id"]:
         return 0
     # The item is the reviewable artefact; re-point the output at it so the Review inbox and this

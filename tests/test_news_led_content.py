@@ -771,3 +771,33 @@ def test_a_busy_worker_keeps_reporting_in(monkeypatch):
     finally:
         worker._stop = True
     assert len(beats) >= 3
+
+
+def test_an_autopilot_video_output_follows_its_video_project(world):
+    """Seen in production: video outputs routed through autopilot stayed 'generating' after the
+    video was made and filed, because the reconciler only looked for a post item."""
+    plan = one("""INSERT INTO autopilot_plans (org_id, name, enabled, destination_ids, format,
+                                                one_off, created_by)
+                  VALUES (%s,'old video',false,'{}','video',true,%s) RETURNING id""",
+               (world["org"], world["admin"]["id"]))
+    vid = one("""INSERT INTO video_projects (org_id, topic, pillar, created_by, stage, status,
+                                              artefacts)
+                 VALUES (%s,'t','educational',%s,'review','awaiting_review','{}'::jsonb)
+                 RETURNING id""", (world["org"], world["admin"]["id"]))["id"]
+    q("""INSERT INTO autopilot_runs (org_id, plan_id, topic, angle, status, detail,
+                                     video_project_id)
+         VALUES (%s,%s,'t','educational','drafted','Short filed.',%s)""",
+      (world["org"], plan["id"], vid))
+    run = one("""INSERT INTO content_runs (org_id, created_by, source_type, topic, angle,
+                                           editorial_brief, status, requested_outputs)
+                 VALUES (%s,%s,'manual','t','educational','{}'::jsonb,'running',1)
+                 RETURNING id""", (world["org"], world["admin"]["id"]))["id"]
+    out = one("""INSERT INTO content_run_outputs (org_id, run_id, format, channel, status,
+                                                  generated_asset_type, generated_asset_id)
+                 VALUES (%s,%s,'video','','generating','autopilot_plan',%s) RETURNING id""",
+              (world["org"], run, plan["id"]))["id"]
+    assert orch.reconcile_run(run) == 1
+    row = one("SELECT status, generated_asset_type, generated_asset_id FROM content_run_outputs "
+              "WHERE id = %s", (out,))
+    assert (row["status"], row["generated_asset_type"], row["generated_asset_id"]) == \
+        ("needs_review", "video_project", vid)
