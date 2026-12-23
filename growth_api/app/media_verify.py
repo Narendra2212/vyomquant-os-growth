@@ -184,13 +184,23 @@ def transcribe(video: Path, start: float, end: float, workdir: Path) -> str | No
         from faster_whisper import WhisperModel  # type: ignore
     except ImportError:
         return None
-    clip = workdir / f"asr-{int(start * 1000)}.wav"
-    subprocess.run([_ffmpeg(), "-y", "-loglevel", "error", "-ss", f"{max(0.0, start):.3f}",
-                    "-to", f"{end:.3f}", "-i", str(video), "-ac", "1", "-ar", "16000",
-                    str(clip)], check=True, capture_output=True, timeout=120)
+    # Decoded here with FFmpeg to 16 kHz mono float samples, and handed to the model as an
+    # array: faster-whisper's own file decoder needs a newer PyAV than the worker image has
+    # (seen in production: "open() got an unexpected keyword argument 'metadata_errors'").
+    # `-t` (a length), not `-to`: after an input seek `-to` is read as a length too, which made
+    # the window run far past the advertisement.
+    import numpy as np  # type: ignore
+
+    raw = subprocess.run([_ffmpeg(), "-loglevel", "error", "-ss", f"{max(0.0, start):.3f}",
+                          "-t", f"{max(0.1, end - start):.3f}", "-i", str(video), "-ac", "1",
+                          "-ar", "16000", "-f", "f32le", "-"],
+                         check=True, capture_output=True, timeout=120).stdout
+    samples = np.frombuffer(raw, dtype=np.float32)
+    if samples.size == 0:
+        return ""
     model = WhisperModel(os.getenv("MEDIA_VERIFY_ASR_MODEL", "base.en"), device="cpu",
                          compute_type="int8")
-    segments, _ = model.transcribe(str(clip), language="en", beam_size=1)
+    segments, _ = model.transcribe(samples, language="en", beam_size=1)
     return " ".join(s.text.strip() for s in segments)
 
 

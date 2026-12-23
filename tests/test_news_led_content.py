@@ -266,6 +266,21 @@ class TestText:
             compliance.ASCI_FULL.split(" and")[0] in body
         assert row["brand_check"]["ok"] is True
 
+    def test_a_passing_brand_check_clears_an_earlier_brand_message(self, world):
+        """Seen in production: a video that passed kept 'Brand promotion incomplete: the video
+        has not reached its review stage yet' in its detail column."""
+        sid = make_story(world["org"])
+        detail = orch.create_content_run(org_id=world["org"], user=world["admin"],
+                                         source_type="crypto_news", source_id=sid,
+                                         formats=["article"])
+        oid = detail["outputs"][0]["id"]
+        orch._record_brand(oid, bp.BrandCheck(ok=False, missing=("not yet",)), None)
+        assert "not yet" in one("SELECT error_message FROM content_run_outputs WHERE id = %s",
+                                (oid,))["error_message"]
+        orch._record_brand(oid, bp.BrandCheck(ok=True), None)
+        assert one("SELECT error_message FROM content_run_outputs WHERE id = %s",
+                   (oid,))["error_message"] is None
+
     def test_the_article_has_a_promotion_section_after_the_reporting(self, world):
         sid = make_story(world["org"])
         detail = orch.create_content_run(org_id=world["org"], user=world["admin"],
@@ -355,6 +370,33 @@ class TestMediaVerify:
         out = media_verify.verify_slide(tmp_path / "bad.png", 1, renderer="html",
                                         size=(1080, 1350))
         assert not out["ok"] and "does not decode" in out["detail"]
+
+    @pytest.mark.skipif(not FFMPEG, reason="needs ffmpeg")
+    def test_the_ad_window_is_decoded_by_ffmpeg_and_only_that_window(self, tmp_path,
+                                                                     monkeypatch):
+        """Seen in production: faster-whisper's own decoder failed on the worker's PyAV, and
+        the window used `-to` after a seek, so it ran past the advertisement."""
+        import sys
+        import types
+        seen = {}
+
+        class Model:
+            def __init__(self, *a, **k):
+                pass
+
+            def transcribe(self, audio, **k):
+                seen["audio"] = audio
+                return [types.SimpleNamespace(text=" VyomQuant is ")], None
+
+        monkeypatch.setitem(sys.modules, "faster_whisper",
+                            types.SimpleNamespace(WhisperModel=Model))
+        clip = tmp_path / "v.mp4"
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i",
+                        "sine=f=300:d=30", str(clip)], check=True)
+        text = media_verify.transcribe(clip, 20.0, 24.0, tmp_path)
+        assert text == "VyomQuant is"
+        assert not isinstance(seen["audio"], (str, Path))          # samples, not a file path
+        assert abs(len(seen["audio"]) / 16000 - 4.0) < 0.2           # 4 s, not 24 s
 
     def test_the_spoken_brand_survives_recogniser_spelling(self):
         assert media_verify.spoken_brand("Vyom Quant is an algorithmic", "VyomQuant")

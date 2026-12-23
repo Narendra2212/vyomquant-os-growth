@@ -146,3 +146,33 @@ The two failures that also fail on `main`:
 ## 8. Evidence files
 
 `docs/crypto-news/evidence/`: `video-frames.png` (hook, news, ad, end card from the rendered video), `video-verification.json`, `carousel-slides.png`, `carousel-manifest.json`, `ui-create-*.png`, `ui-runs-*.png` (desktop and mobile).
+
+## 9. Production run (2026-12-23, after the PR #27 deploy)
+
+Deploy checks on the media worker:
+- migration 046 columns present;
+- new code loaded;
+- OpenCV 5.1 installed;
+- `huggingface.co` reachable.
+
+**Run 8**: story #1181, "Crypto exchange Paribu halts withdrawals after hot wallet incident". Breaking, corroborated; Cointelegraph and The Defiant.
+
+| Output | Result |
+|---|---|
+| X | needs review, brand ok. Attributed news, then "VyomQuant: Set up trading-only keys at vyomquant.in", then the disclaimer. |
+| LinkedIn | needs review, brand ok. Hook, attributed facts with a "reported, not proven" caveat, trader context, transition, ad, CTA, disclaimer. |
+| Article | needs review, brand ok |
+| Carousel | needs review, brand ok. 10 slides: hook, 6 news, sources, VyomQuant ad, CTA with QR; every image verified. |
+| Video #50 | needs review, brand ok. 1080×1920, 94.9 s, VoxCPM voice. Scenes: hook, news ×6, transition, `vyomquant_ad`, disclaimer ×2. Ad visible at 62–78 s (match 0.97). QR decoded exactly (`…utm_campaign=v50`). Disclosure 5.5 s. Subtitles carry the brand. |
+
+Defects this run found, all fixed in the follow-up commits, with regression tests:
+
+1. The sources slide showed the writers' instruction ("say what is reported, not what is proven"). It now shows a reader-facing note.
+2. The ad said "encrypted at rest"; the facts say "encrypted before storage".
+3. The video spoke the transition twice, and the model added "Follow for…". The model now writes only the hook and explanation, and copies of the transition, CTA or a social CTA are removed.
+4. The spoken-ad check crashed. faster-whisper's file decoder does not work with the worker's PyAV, and the window used `-to` after a seek, so it ran too long. Audio is now decoded by FFmpeg and passed to the model as samples, with `-t`. **Verified on the production worker** against video #50's real ad window: heard "VyomQuant is an algorithmic crypto trading platform where you can connect exchanges with trading only API keys … Start free at vyomquant.in".
+5. A passing brand check left an earlier "brand promotion incomplete" message on the output. A pass now clears it.
+
+Still open:
+- No music on this video: the ACE-Step bed returned none. This is a separate GPU-music issue, not part of this engine.
+- One "long silence" quality warning.

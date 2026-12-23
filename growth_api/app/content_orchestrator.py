@@ -596,7 +596,7 @@ def _record_brand(output_id: int, check: Any, promo: Any) -> None:
                 brand_cta_url = %s,
                 brand_claim = %s,
                 brand_placement = %s,
-                error_message = CASE WHEN %s THEN error_message ELSE %s END,
+                error_message = CASE WHEN %s THEN NULL ELSE %s END,
                 updated_at = now()
           WHERE id = %s""",
       (json.dumps(check.as_dict()), brand_promotion.POLICY_VERSION,
