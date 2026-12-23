@@ -88,6 +88,34 @@ def _handle_signal(signum, _frame):
     log.info("worker: signal %s received, finishing the current tick", signum)
 
 
+def _start_heartbeat_thread(kinds_label: str) -> None:
+    """Keep reporting in while a long job runs.
+
+    The loop below only beats between jobs, so a 20-minute render made a busy worker look
+    offline after WORKER_STALE_SECONDS: the setup page said "worker offline" and, before
+    `jobs._exclusions` stopped it, the web host picked up heavy jobs it could only fail. The
+    capabilities are computed once here; the loop's own beat keeps refreshing them.
+    """
+    import threading
+
+    from . import settings
+
+    try:
+        caps = settings.worker_capabilities()
+    except Exception:  # noqa: BLE001
+        caps = {}
+
+    def beat_forever() -> None:
+        while not _stop:
+            time.sleep(HEARTBEAT_SECONDS)
+            try:
+                settings.beat(jobs.WORKER_ID, kinds_label, caps)
+            except Exception:  # noqa: BLE001 - a missed beat is logged, never fatal
+                log.warning("worker: background heartbeat failed", exc_info=True)
+
+    threading.Thread(target=beat_forever, name="heartbeat", daemon=True).start()
+
+
 def main() -> int:
     logging.basicConfig(
         level=os.getenv("WORKER_LOG_LEVEL", "INFO").upper(),
@@ -123,6 +151,7 @@ def main() -> int:
     last_beat = 0.0
     listener = jobs.Listener()
     kinds_label = ",".join(kinds) if kinds else "all"
+    _start_heartbeat_thread(kinds_label)
     while not _stop:
         # Heartbeat with capabilities, so the setup page can say "video engine online" and the
         # web host routes rendering here. Once a minute, recomputed so a fixed key shows up.

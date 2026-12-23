@@ -752,3 +752,22 @@ class TestProductionFailures:
         assert "news" in roles and roles[-2:] == ["vyomquant_ad", "cta"]
         assert len(dropped) == 2
         assert not creative_brief.carousel_order_problems(kept)
+
+
+def test_a_busy_worker_keeps_reporting_in(monkeypatch):
+    """The heartbeat no longer waits for the current job to end (a long render made the worker
+    look offline, and the web host then took heavy jobs it could not run)."""
+    import time as _time
+
+    from growth_api.app import settings, worker
+    beats = []
+    monkeypatch.setattr(worker, "HEARTBEAT_SECONDS", 0.05)
+    monkeypatch.setattr(settings, "worker_capabilities", lambda: {"ffmpeg": [True, "ok"]})
+    monkeypatch.setattr(settings, "beat", lambda *a, **k: beats.append(_time.monotonic()))
+    worker._stop = False
+    try:
+        worker._start_heartbeat_thread("all")
+        _time.sleep(0.4)                       # "a long job": the main loop never beats
+    finally:
+        worker._stop = True
+    assert len(beats) >= 3
