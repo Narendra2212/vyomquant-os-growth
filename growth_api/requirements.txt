@@ -19,3 +19,6 @@ sentry-sdk==2.*
 # Worth it: the alternative is credentials in plaintext columns, and `crypto.py` refuses to store
 # them at all rather than degrade to that.
 cryptography>=43.0
+# The article preview on the Blog page: Markdown to HTML with raw HTML switched off. Pure Python,
+# about 200 kB. The website renders the real page itself.
+markdown-it-py>=3,<5

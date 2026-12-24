@@ -399,6 +399,7 @@ def _make_buttons(story_id: int, *, big: bool = False) -> str:
         f'<form method=post action="/admin/crypto-news/stories/{sid}/create-content" '
         f'style="display:inline"><input type=hidden name=format value=text>'
         f'<button class="{cls} ghost">Make posts</button></form>'
+        f'<a class="{cls} ghost" href="/admin/pipeline/blog?story={sid}#news">Write an article</a>'
         f'<a class="btn ghost" href="/admin/pipeline/create?source_type=crypto_news'
         f'&amp;source_id={sid}">Customise in Content Studio</a></div>')
 

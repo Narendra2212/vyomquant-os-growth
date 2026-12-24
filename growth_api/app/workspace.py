@@ -62,6 +62,7 @@ STAGES: tuple[Stage, ...] = (
     )),
     Stage("create", "2 · Create", "Posts, carousels, videos", (
         Tab("Generate with AI", "/admin/pipeline/create"),
+        Tab("Blog", "/admin/pipeline/blog"),
         Tab("Schedules", "/admin/autopilot"),
         Tab("Write a post", "/admin/social/compose"),
         Tab("Videos", "/admin/video"),
