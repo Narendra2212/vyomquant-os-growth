@@ -411,10 +411,22 @@ SECTIONS: tuple[Section, ...] = (
         "blog", "VyomQuant blog", "platform",
         "Articles on www.vyomquant.in. No key: the website collects approved articles itself.",
         (_flag("BLOG_ENABLED", "Publish to the website blog",
-               "Turning it off empties the feed at once."),),
+               "Turning it off empties the feed at once."),
+         _flag("BLOG_WEB_RESEARCH", "Search the web before writing",
+               "Finds sources and opens each page to check it. xAI bills every search, on top of the "
+               "writing. Off: articles come from the model's own knowledge and list no sources."),
+         Field("GSC_SERVICE_ACCOUNT_JSON", "Google Search Console key", "json",
+               "Optional. The JSON key of a Google service account. With it the Blog page shows how "
+               "each article does in Google and what to improve. It can only read."),
+         Field("GSC_PROPERTY", "Search Console property", "text",
+               "As Search Console shows it. Leave empty for sc-domain:vyomquant.in.",
+               placeholder="sc-domain:vyomquant.in")),
         ("Turn it on, then add a destination with the place www.vyomquant.in.",
          "In the website repository, set the GitHub Actions variable BLOG_FEED_URL to "
-         "{public}/public/blog-feed.json. docs/website-blog.md has the rest."),
+         "{public}/public/blog-feed.json. docs/website-blog.md has the rest.",
+         "For Google results: in Google Cloud, enable the Search Console API and create a service "
+         "account with a JSON key. In Search Console, open Settings, Users and permissions, and add "
+         "the account's email address as a restricted user."),
         provider="blog", destination="the website",
     ),
     Section(

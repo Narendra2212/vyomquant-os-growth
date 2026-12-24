@@ -199,6 +199,13 @@ class TestWriting:
         assert TITLE in asked[0]
 
 
+FIGURE_REPLY = [{"kind": "decision", "title": f"Is the backtest honest, part {n}", "section": section,
+                 "alt": "Two questions, each with what to do when the answer is no",
+                 "caption": "Stop at the first no and fix it.", "end": "Trust the result a little more",
+                 "rows": [{"label": "Does it read only closed bars?", "text": "Shift the signal"},
+                          {"label": "Are the costs in?", "text": "Add them"}]}
+                for n, section in (("one", "What goes wrong"), ("two", "How to check it"))]
+
 #: The editor's answer for an article it would not change.
 APPROVING = {"scores": dict.fromkeys(blogwriter._SCORES, 9), "changes": []}
 
@@ -207,6 +214,8 @@ def model_reply(prompt, **kw):
     """Every step of writing an article, answered well."""
     if "You are the editor" in prompt:
         return APPROVING
+    if "where a picture explains better" in prompt:
+        return {"figures": FIGURE_REPLY}
     if "slides that stand above" in prompt:
         return {"slides": [{"title": f"Point {n}", "text": "A backtest reads past prices in order."}
                            for n in ("one", "two", "three")]}
@@ -262,14 +271,14 @@ class TestLiveCheck:
 
     def test_a_live_page_leaves_the_feed(self, owner, dest, monkeypatch):
         _, target_id = approve_and_publish(owner, dest)
-        monkeypatch.setattr(blog, "page_is_live", lambda slug: slug == OPTIONS["slug"])
+        monkeypatch.setattr(blog, "page_is_live", lambda slug, revision=1: slug == OPTIONS["slug"])
         assert self.check(target_id)["live"] is True
         assert blog.feed()["articles"] == []
         assert self.check(target_id) == {"skipped": target_id}
 
     def test_a_missing_page_is_reported_once(self, owner, dest, monkeypatch):
         _, target_id = approve_and_publish(owner, dest)
-        monkeypatch.setattr(blog, "page_is_live", lambda slug: False)
+        monkeypatch.setattr(blog, "page_is_live", lambda slug, revision=1: False)
         late = "SELECT count(*) AS n FROM notifications WHERE kind = 'blog_late'"
         self.check(target_id)
         assert one(late)["n"] == 0

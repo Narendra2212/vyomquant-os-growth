@@ -176,7 +176,7 @@ PLATFORM_SPECS: dict[str, PlatformSpec] = {
         renditions={}),
     "blog": PlatformSpec(
         key="blog", label="VyomQuant blog", accepts=(),
-        text_limit=30_000,
+        text_limit=39_000,
         native_draft=False,
         api_note=("Published on www.vyomquant.in/blog. The website collects the approved article, "
                   "checks it again and adds the page itself; nothing is sent from here."),

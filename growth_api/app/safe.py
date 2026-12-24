@@ -275,6 +275,8 @@ FIRST_PARTY_SECRET_ENVS: tuple[str, ...] = (
     # JSON is a Google private key; the Pexels key is a bearer credential.
     "PEXELS_API_KEY",
     "GOOGLE_SERVICE_ACCOUNT_JSON",
+    # The Google service account that reads Search Console for the blog (searchconsole.py).
+    "GSC_SERVICE_ACCOUNT_JSON",
     # Not secrets. Declared anyway because _secret_values() skips any value shorter than
     # _MIN_REDACTABLE = 6, and their real values ("INR", "20") are three and two characters, so
     # neither is redactable at its real value. Membership only bites if a deployment sets
