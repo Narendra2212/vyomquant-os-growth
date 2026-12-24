@@ -284,11 +284,12 @@ def _log_usage(model: str, response) -> None:
 
 def complete(prompt: str, *, fast: bool = False, max_tokens: int = 1200, system_extra: str = "",
              json_object: bool = False, knowledge: str | None = None, channel: str = "",
-             task: str | None = None) -> str:
+             task: str | None = None, tools: list[dict] | None = None) -> str:
     """`knowledge`, when given, is the query (usually the topic) used to pick reference sections
     from knowledge.py; `channel` pulls in that platform's posting rules. The knowledge block goes
     after the brand brief so the brief stays the cached prefix. `task` (text | carousel | video)
-    picks that format's model and reasoning budget; see TASK_MODELS."""
+    picks that format's model and reasoning budget; see TASK_MODELS. `tools` are xAI's own server-side
+    tools, such as web search. xAI bills each use besides the tokens, and it is not in `usage_meter`."""
     effort = None
     if fast:
         model = MODEL_FAST
@@ -306,6 +307,10 @@ def complete(prompt: str, *, fast: bool = False, max_tokens: int = 1200, system_
         # does not parse costs a whole retried call -- the job queue retries `publish`-style work
         # up to four times, and a model call is not cheaper than a network one.
         extra["text"] = {"format": {"type": "json_object"}}
+    if tools:
+        extra["tools"] = tools
+        # Otherwise links are written into the middle of the text, and so into the JSON values.
+        extra["include"] = ["no_inline_citations"]
     if effort:
         extra["reasoning"] = {"effort": effort}
     try:

@@ -158,7 +158,7 @@ def handler(kind: str):
 _HANDLER_MODULES = ("notify", "tasks", "media", "publishing", "video", "crmsync",
                     "creative", "obsdevice", "social.sweeps", "autopilot", "webhooks",
                     "social.inbox", "social.plugs", "crypto_news.jobs",
-                    "content_orchestrator", "blog", "blogwriter")
+                    "content_orchestrator", "blog", "blogwriter", "searchconsole")
 
 #: Recurring work that has no other producer: (module, function) called at the start of every
 #: tick. Named rather than scanned, for the same reason as `_HANDLER_MODULES`.
@@ -191,7 +191,8 @@ _SWEEPS: tuple[tuple[str, str], ...] = (("publishing", "sweep_due"),
                                         # job was queued, and autopilot and the video pipeline
                                         # finish on their own clock.
                                         ("content_orchestrator", "sweep"),
-                                        ("blog", "sweep"))
+                                        ("blog", "sweep"),
+                                        ("searchconsole", "sweep"))
 
 
 def run_sweeps() -> list[str]:

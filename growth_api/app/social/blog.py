@@ -52,9 +52,11 @@ def publish(target: dict, dest: dict | None = None) -> dict:
     found = blog.target_problems(target)
     if found:
         return {"error": " ".join(found), "blocked": True}
-    slug = blog.article_of(target)["slug"]
-    record_post(target, sequence=0, provider_post_id=slug, published_url=blog.url_of(slug))
-    return {"external_post_id": slug, "external_url": blog.url_of(slug)}
+    slug, revision = blog.article_of(target)["slug"], blog.revision_of(target)
+    # One id is one post, so each later version of an article has its own.
+    post_id = slug if revision == 1 else f"{slug}@{revision}"
+    record_post(target, sequence=0, provider_post_id=post_id, published_url=blog.url_of(slug))
+    return {"external_post_id": post_id, "external_url": blog.url_of(slug)}
 
 
 PROVIDER = Provider(key="blog", label="VyomQuant blog", publish=publish, verify=verify,

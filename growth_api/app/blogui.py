@@ -1,24 +1,27 @@
 """The Blog page of the content pipeline: articles for the website, from idea to live page.
 
-    /admin/pipeline/blog         set-up, writing, ideas, news stories, and every article
+    /admin/pipeline/blog         set-up, results, writing, ideas, news stories, and every article
     /admin/pipeline/blog/{id}    one article as readers will see it, what is wrong with it, the
-                                 editor, and approval
+                                 research behind it, the editor, approval, and how it does in Google
 
-This file is pages only. Writing is `blogwriter`, news rules are `blognews`, and approving,
+This file is pages only. Writing is `blogwriter`, advice is `blogadvice`, and approving,
 editing and publishing go through `publishing`, exactly as on the Review page, so nothing here can
 skip the compliance gate or the approval step.
 """
 from __future__ import annotations
 
+import json
 import logging
 import os
+from datetime import datetime, timezone
 from urllib.parse import quote_plus
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 from markdown_it import MarkdownIt
 
-from . import blog, blognews, blogwriter, jobs, pipeline, publishing, social
+from . import (blog, blogadvice, blogfigures, blognews, blogresearch, blogseo, blogwriter, jobs, pipeline,
+               publishing, searchconsole, social)
 from .auth import ROLE_RANK, audit
 from .common import require_admin, require_editor, require_viewer
 from .db import one, q
@@ -52,6 +55,10 @@ CSS = """<style>
 .deck .fig{font-size:30px;font-weight:750;color:var(--accent);line-height:1.15}
 .deck .cols{display:grid;grid-template-columns:1fr 1fr;gap:10px}
 .field{display:block;margin-top:12px}
+.paper figure{margin:20px 0;max-width:560px}.paper figure img{display:block;width:100%;height:auto;border:1px solid var(--line);border-radius:4px}
+.paper figcaption{font-size:14px;color:var(--muted);margin-top:6px}
+.checks{list-style:none;margin:0;padding:0;display:grid;gap:6px}.checks li{display:flex;gap:10px;align-items:baseline}
+.checks .dot{flex:none}
 </style>"""
 
 
@@ -91,6 +98,13 @@ def _articles(org: int) -> list[dict]:
                   JOIN social_content_items i ON i.id = t.item_id
                   LEFT JOIN social_platform_post_data d ON d.target_id = t.id AND d.sequence = 0
                  WHERE t.org_id = %s AND t.platform = 'blog' AND t.status <> 'cancelled'
+                   AND NOT EXISTS (
+                       SELECT 1 FROM social_platform_targets n
+                         JOIN social_platform_post_data nd ON nd.target_id = n.id AND nd.sequence = 0
+                        WHERE n.platform = 'blog' AND n.id > t.id AND n.status = 'published'
+                          AND nd.response_metadata->>'live_at' IS NOT NULL
+                          AND (n.options->>'revises')::bigint
+                              = coalesce((t.options->>'revises')::bigint, t.id))
                  ORDER BY t.updated_at DESC LIMIT %s""", (org, SHOWN))
 
 
@@ -155,8 +169,10 @@ def _write_form(ready: bool, article_type: str = "explainer", topic: str = "") -
   <textarea name=notes id=notes rows=3 maxlength=3000></textarea>
   <p><label class=chk><input type=checkbox name=slides value=1 checked> Slides above the text</label></p>
   <button{"" if ready else " disabled"}>Write the article</button>
-  <p class=muted style="margin-bottom:0">It is drafted, edited against ten-point scores and revised,
-  then waits here for you. You get a notification when it is ready.</p>
+  <p class=muted style="margin-bottom:0">It is researched, written section by section, edited against
+  ten-point scores, revised and illustrated. Then it waits here for you. This takes some minutes and
+  you get a notification. {"It searches the web and checks each source." if blogresearch.web_enabled() else
+  "Web research is off, so it uses general knowledge and lists no sources. An administrator can turn it on in Setup."}</p>
 </form></div>"""
 
 
@@ -205,7 +221,7 @@ def _requests(org: int, user) -> str:
                        for act, word in (("retry", "Try again"), ("dismiss", "Remove")))
     lines = "".join(
         f'<tr><td><b>{esc(r["topic"])}</b><div class=muted>'
-        f'{"New version. " if r["target_id"] else ""}{esc(blogwriter.label_of(r["article_type"]))}'
+        f'{"New version. " if r["target_id"] or r["revises"] else ""}{esc(blogwriter.label_of(r["article_type"]))}'
         f'{". " + esc(r["detail"]) if r["detail"] else ""}</div></td>'
         f'<td><span class="pill {label[r["status"]][1]}">{label[r["status"]][0]}</span></td>'
         f'<td>{actions(r)}</td></tr>' for r in rows)
@@ -243,7 +259,10 @@ def _list(rows: list[dict]) -> str:
         article = blog.article_of(t)
         wrong = blog.target_problems(t) if t["status"] in publishing.REVIEWABLE else []
         extras = [blog.CATEGORIES.get(article["category"], "No category")]
+        extras += [f"{blogseo.word_count(article['body']):,} words"]
+        extras += [f"{len(article['figures'])} pictures"] if "figures" in article else []
         extras += [f"{len(article['slides'])} slides"] if "slides" in article else []
+        extras += [f"version {article['revision']}"] if "revision" in article else []
         extras += [f"{len(wrong)} to fix"] if wrong else []
         lines.append(f"""<tr><td><a href="{HOME}/{t['id']}"><b>{esc(t['title'] or 'Untitled')}</b></a>
 <div class=muted>{esc(" · ".join(extras))}</div></td><td>{_score(t)}</td>
@@ -253,6 +272,68 @@ def _list(rows: list[dict]) -> str:
         return '<div class=empty>No articles yet. Write the first one above.</div>'
     return ('<div class="card tablewrap"><table class=bloglist><tr><th>Article</th><th>Editor\u2019s '
             f'score</th><th>Status</th><th class=when>Changed</th></tr>{"".join(lines)}</table></div>')
+
+
+def _improve_buttons(row: dict, user) -> str:
+    if not _can(user, "editor"):
+        return ""
+    waiting = blogwriter.open_version(blog.root_of(row["target"]))
+    if waiting:
+        return f'<a class="btn ghost" href="{HOME}/{waiting["id"]}">Open the new version</a>'
+    action = row["advice"]["action"]
+    if not action:
+        return ""
+    word = "Improve the title" if action == "snippet" else "Improve the article"
+    return (f'<form method=post action="{HOME}/{row["target"]["id"]}/improve"><button class=ghost name=action '
+            f'value="{action}">{word}</button></form>')
+
+
+def _change(before: int) -> str:
+    return f'<div class=muted style="white-space:nowrap">was {before:,}</div>' if before else ""
+
+
+def _results(org: int, user) -> str:
+    """How the live articles do in Google, and what to do about it."""
+    rows = blogadvice.results(org)
+    state = searchconsole.state()
+    if not searchconsole.enabled():
+        note = ('<div class=empty>Connect Google Search Console to see which articles people find, for which '
+                'searches, and what to improve. ' + ('<a href="/admin/pipeline/setup">Open Setup</a>'
+                if _can(user, "admin") else "Ask an administrator.") + "</div>")
+        return f'<div class=card id=results><h2 style="margin-top:0">Results in Google</h2>{note}</div>'
+    read = (f"Read {pipeline._when(state['synced_at'])}. Google\u2019s figures are about three days late."
+            if state["synced_at"] else "Not read yet.")
+    button = (f'<form method=post action="{HOME}/results/read"><button class=ghost>Read now</button></form>'
+              if _can(user, "editor") else "")
+    lines = "".join(
+        f"""<tr><td><a href="{HOME}/{r['target']['id']}"><b>{esc(r['target']['title'])}</b></a>
+<div class=muted><b>{esc(r['advice']['title'])}.</b> {esc(r['advice']['why'])}</div></td>
+<td>{r['seen']['clicks']:,}{_change(r['seen']['clicks_before'])}</td>
+<td>{r['seen']['shown']:,}{_change(r['seen']['shown_before'])}</td>
+<td>{f"{r['seen']['position']:.1f}" if r['seen']['position'] else "\u2013"}</td>
+<td>{_improve_buttons(r, user)}</td></tr>""" for r in rows)
+    table = (f'<div class=tablewrap><table class=bloglist><tr><th>Article</th><th>Visits</th><th>Shown</th>'
+             f'<th>Position</th><th></th></tr>{lines}</table></div>' if rows else
+             '<div class=empty>No article is on the website yet.</div>')
+    error = f'<div class=badbox>{esc(state["error"])}</div>' if state["error"] else ""
+    return (f'<div class=card id=results><div class=sec style="margin-top:0"><h2>Results in Google</h2>{button}</div>'
+            f'<p class=muted>The last 28 days against the 28 before. {esc(read)}</p>{error}{table}</div>')
+
+
+def _rules(org: int, user) -> str:
+    editor = _can(user, "editor")
+    rows = "".join(
+        f'<li><span>{esc(r["rule"])}</span>'
+        + (f'<form method=post action="{HOME}/rules/{r["id"]}/remove"><button class=ghost>Remove</button></form>'
+           if editor else "") + "</li>" for r in blogwriter.rules(org))
+    form = (f'<form method=post action="{HOME}/rules"><label class=field for=rule>Add a rule</label>'
+            '<input name=rule id=rule required minlength=8 maxlength=300 '
+            'placeholder="Explain funding rates with an 8-hour example"><p><button class=ghost>Add</button></p></form>'
+            if editor else "")
+    return ('<div class=card id=rules><h2 style="margin-top:0">Rules for the writer</h2>'
+            '<p class=muted>The writer and the editor get these with every article. Add one when you '
+            'correct the same thing twice.</p>'
+            + (f"<ul class=blogset>{rows}</ul>" if rows else "<div class=empty>No rules yet.</div>") + form + "</div>")
 
 
 def _what_to_post() -> str:
@@ -286,12 +367,12 @@ def blog_page(user=Depends(require_viewer), msg: str = "", error: str = "", stor
                f'{_news(org, ready, int(story) if story.isdigit() else None)}</div>'
                if editor else "")
     body = (CSS + pipeline._flash(msg, error)
-            + '<p class=lede>Articles for www.vyomquant.in/blog: slides for the main points, the '
-              'full text below them. Nothing is published before a person approves it, unless the '
+            + '<p class=lede>Articles for www.vyomquant.in/blog: slides for the main points, then the '
+              'full text with pictures. Nothing is published before a person approves it, unless the '
               'owner allowed a schedule to.</p>'
             + setup + f'<div class=kpis>{kpis}</div>' + _requests(org, user)
-            + '<h2 id=articles>Articles</h2>' + _list(rows) + writing + _ideas(org, user, ready)
-            + _what_to_post())
+            + '<h2 id=articles>Articles</h2>' + _list(rows) + _results(org, user) + writing
+            + _ideas(org, user, ready) + _rules(org, user) + _what_to_post())
     return pipeline._page("Blog", "create", body, user, org)
 
 
@@ -349,6 +430,32 @@ def ideas_route(user=Depends(require_editor)):
     return _back(HOME + "#ideas", f"{added} ideas added.")
 
 
+@router.post("/admin/pipeline/blog/results/read")
+def read_results_route(user=Depends(require_editor)):
+    _own_org()
+    if not searchconsole.enabled():
+        return _back(HOME + "#results", error="Google Search Console is not connected.")
+    # One request a minute, however often the button is pressed.
+    searchconsole.request_sync(f"{datetime.now(timezone.utc):%Y%m%d%H%M}")
+    return _back(HOME + "#results", "Google is being asked. Open the page again in a minute.")
+
+
+@router.post("/admin/pipeline/blog/rules")
+async def add_rule_route(request: Request, user=Depends(require_editor)):
+    org = _own_org()
+    problem = blogwriter.add_rule(org, user["id"], str((await request.form()).get("rule") or ""))
+    if not problem:
+        audit("blog_rule_added", "", "")
+    return _back(HOME + "#rules", "" if problem else "Added. It applies from the next article.", problem)
+
+
+@router.post("/admin/pipeline/blog/rules/{rule_id}/remove")
+def remove_rule_route(rule_id: int, user=Depends(require_editor)):
+    q("DELETE FROM blog_rules WHERE id = %s AND org_id = %s", (rule_id, _own_org()))
+    audit("blog_rule_removed", f"#{rule_id}", "")
+    return _back(HOME + "#rules", "Removed.")
+
+
 @router.post("/admin/pipeline/blog/request/{request_id}/{action}")
 def request_route(request_id: int, action: str, user=Depends(require_editor)):
     org = _own_org()
@@ -397,8 +504,93 @@ def preview(article: dict) -> str:
     return (f'<div class="card paper"><div class=muted>{esc(blog.CATEGORIES.get(article["category"], ""))}'
             f'</div><h1>{esc(article["title"])}</h1><p>{esc(article["excerpt"])}</p>'
             + (_deck(article["slides"]) if article.get("slides") else "")
-            + _markdown.render(article["body"])
+            + _with_figures(_markdown.render(article["body"]), article.get("figures"))
             + (f"<h2>Sources</h2><ul>{sources}</ul>" if sources else "") + "</div>")
+
+
+def _with_figures(html: str, figures) -> str:
+    """The rendered text with a frame at each picture's place. The website's own code draws in it."""
+    ready = [f for f in figures or [] if isinstance(f, dict)
+             and not blogfigures.problems([{k: v for k, v in f.items() if k != "source"}], f"[[figure:{f.get('id')}]]")]
+    for f in ready:
+        html = html.replace(f"<p>[[figure:{f['id']}]]</p>",
+                            f'<figure><img data-figure="{esc(f["id"])}" alt="{esc(f["alt"])}">'
+                            f'<figcaption>{esc(f["caption"])}</figcaption></figure>', 1)
+    if not ready:
+        return html
+    data = json.dumps(ready).replace("<", "\\u003c")
+    return html + f"""<script type="application/json" id=figures>{data}</script>
+<script type=module>{blogfigures.script()}
+for (const figure of JSON.parse(document.getElementById('figures').textContent)) {{
+  const place = document.querySelector(`[data-figure="${{figure.id}}"]`);
+  // As an image, so that the styles of this page do not reach into it.
+  if (place) place.src = 'data:image/svg+xml,' + encodeURIComponent(drawFigure(figure).svg);
+}}</script>"""
+
+
+def _checks(article: dict, brief: dict | None) -> str:
+    live = {path for path in blog.link_pages() if path.startswith("/blog/")}
+    checks = blogseo.check(article, brief, live - {f"/blog/{article['slug']}"})
+    passed = sum(c["ok"] for c in checks)
+    lines = "".join(f'<li><span class="dot {"ok" if c["ok"] else "bad"}"></span><span>'
+                    f'{"" if c["ok"] else "<b>To improve:</b> "}{esc(c["label"] if c["ok"] else c["fix"])}</span></li>'
+                    for c in sorted(checks, key=lambda c: c["ok"]))
+    return (f'<details class=card id=seo{"" if passed == len(checks) else " open"}><summary><b>Search checklist: '
+            f'{passed} of {len(checks)}</b></summary><ul class=checks style="margin-top:12px">{lines}</ul>'
+            f'<p class=muted style="margin-bottom:0">These make a page easy to find and to understand. '
+            f'They do not decide its rank, and they do not stop an approval.</p></details>')
+
+
+def _research(brief: dict | None) -> str:
+    if not brief or not brief.get("keyword"):
+        return ""
+    rows = [("Search phrase", brief["keyword"]), ("What the reader wants", brief.get("intent")),
+            ("Also searched", ", ".join(brief.get("secondary") or []))]
+    facts = "".join(f'<li>{esc(f["claim"])} <a href="{esc(f["url"])}" target=_blank rel="noopener noreferrer nofollow">'
+                    f'{esc(f["publisher"])}</a><div class=muted>\u201c{esc(f["quote"])}\u201d</div></li>'
+                    for f in brief.get("facts") or [] if blognews.host_of(f.get("url")))
+    lists = "".join(f"<p><b>{name}</b></p><ul>{''.join(f'<li>{esc(x)}</li>' for x in brief[key])}</ul>"
+                    for name, key in (("Questions people ask", "questions"), ("What other articles miss", "gaps"))
+                    if brief.get(key))
+    checked = (f"<p><b>Facts found on their pages</b></p><ul>{facts}</ul>" if facts else
+               "<p class=muted>No outside facts were collected, so read the claims in the text with extra care.</p>")
+    return ('<details class=card id=research><summary><b>Research behind it</b></summary>'
+            + "".join(f"<p><b>{name}:</b> {esc(value)}</p>" for name, value in rows if value)
+            + lists + checked + "</details>")
+
+
+def _performance(target: dict, user) -> str:
+    """How a live article does in Google, with the buttons that start its next version."""
+    if not target["live_at"] or not any(t["id"] == target["id"] for t in blog.live_articles(target["org_id"])):
+        return ""
+    row = {"target": {**target, "live_at": datetime.fromisoformat(target["live_at"])}}
+    slug = blog.article_of(target)["slug"]
+    seen = blogadvice.numbers(slug)
+    advice = blogadvice.advise(row["target"], seen)
+    queries = searchconsole.queries_of(slug, 15)
+    missing = set(blogadvice.unanswered(target, queries))
+    table = "".join(f'<tr><td>{esc(x["query"])}{" <span class=pill>not in the text</span>" if x["query"] in missing else ""}'
+                    f'</td><td>{x["clicks"]:,}</td><td>{x["impressions"]:,}</td><td>{x["position"]:.1f}</td></tr>'
+                    for x in queries)
+    waiting = blogwriter.open_version(blog.root_of(target))
+    if waiting:
+        buttons = f'<a class="btn ghost" href="{HOME}/{waiting["id"]}">Open the new version</a>'
+    elif blog.article_of(target)["category"] == blognews.CATEGORY or not _can(user, "editor"):
+        buttons = ""
+    else:
+        buttons = (f'<form method=post action="{HOME}/{target["id"]}/improve" class=row>'
+                   f'<button class="{"" if advice["action"] == "improve" else "ghost"}" name=action value=improve>'
+                   f'Improve the article</button><button class="{"" if advice["action"] == "snippet" else "ghost"}" '
+                   f'name=action value=snippet>Improve the title</button></form>')
+    figures = (f'{seen["clicks"]:,} visits, shown {seen["shown"]:,} times'
+               + (f', position {seen["position"]:.1f}' if seen["position"] else "") + " in the last 28 days."
+               if searchconsole.enabled() else "Google Search Console is not connected, so there are no figures.")
+    return (f'<div class=card id=results><h2 style="margin-top:0">Results in Google</h2><p>{esc(figures)}</p>'
+            + (f'<p><b>{esc(advice["title"])}.</b> {esc(advice["why"])}</p>' if searchconsole.enabled() else "")
+            + (f'<div class=tablewrap><table><tr><th>Search</th><th>Visits</th><th>Shown</th><th>Position</th></tr>'
+               f'{table}</table></div>' if table else "") + buttons
+            + '<p class=muted style="margin-bottom:0">A new version waits for approval like any article. The page '
+              'on the website stays as it is until then.</p></div>')
 
 
 def _verdict(target: dict) -> str:
@@ -484,7 +676,8 @@ def article_page(target_id: int, user=Depends(require_viewer), msg: str = "", er
                      'them before you approve.</div>')
     if open_:
         parts.append(_decide(target, item, user, wrong))
-    parts += [_verdict(target), "<h2>As readers will see it</h2>", preview(article)]
+    brief = (target["options"] or {}).get("brief")
+    parts += [_performance(target, user), _verdict(target), _checks(article, brief), _research(brief), "<h2>As readers will see it</h2>", preview(article)]
     if open_ and publishing.is_reviewer(user):
         parts.append(f"""<div class=card id=rewrite><h2 style="margin-top:0">Ask for a new version</h2>
 <form method=post action="{here}/rewrite">
@@ -492,6 +685,7 @@ def article_page(target_id: int, user=Depends(require_viewer), msg: str = "", er
 <textarea name=instruction id=instruction rows=3 maxlength=2000
  placeholder="Shorten the first section and add an example with fees"></textarea>
 <p><label class=chk><input type=checkbox name=slides value=1 checked> Slides above the text</label></p>
+<p><label class=chk><input type=checkbox name=remember value=1> Keep to this in every future article</label></p>
 <button class=ghost{" disabled" if writing else ""}>Write a new version</button></form></div>
 <details class=card id=edit><summary><b>Edit it yourself</b></summary>
 <form method=post action="{here}/edit">
@@ -534,11 +728,38 @@ async def rewrite_route(target_id: int, request: Request, user=Depends(require_e
     if one("SELECT 1 FROM blog_requests WHERE target_id = %s AND status IN ('queued','writing')",
            (target_id,)):
         return _back(here, error="A new version is already being written.")
+    remembered = ""
+    if form.get("remember"):
+        problem = blogwriter.add_rule(org, user["id"], str(form.get("instruction") or ""))
+        remembered = f" It was not kept as a rule. {problem}" if problem else " It is kept as a rule."
     options = target["options"] or {}
     blogwriter.request(org, user["id"], str(options.get("article_type") or "explainer"),
                        target["title"] or "Untitled", str(form.get("instruction") or "").strip(),
                        slides=bool(form.get("slides")), story_id=options.get("story_id"),
                        target_id=target_id)
+    return _back(here, "A new version is being written. You get a notification when it is ready." + remembered)
+
+
+@router.post("/admin/pipeline/blog/{target_id}/improve")
+async def improve_route(target_id: int, request: Request, user=Depends(require_editor)):
+    """Ask for the next version of a live article."""
+    org = _own_org()
+    target = _own_article(target_id, org)
+    here, root = f"{HOME}/{target_id}", blog.root_of(target)
+    action = str((await request.form()).get("action") or "")
+    if action not in ("improve", "snippet"):
+        raise HTTPException(400, "Choose what to improve.")
+    if blog.article_of(target)["category"] == blognews.CATEGORY:
+        return _back(here, error="News is not updated. Write a new article when there is more to report.")
+    if not any(t["id"] == target_id for t in blog.live_articles(org)):
+        return _back(here, error="Only the version that is on the website can be improved.")
+    if blogwriter.open_version(root) or one(
+            "SELECT 1 FROM blog_requests WHERE revises = %s AND status IN ('queued','writing')", (root,)):
+        return _back(here, error="A new version is already on its way.")
+    options = target["options"] or {}
+    blogwriter.request(org, user["id"], str(options.get("article_type") or "explainer"), target["title"],
+                       revises=root, only_snippet=action == "snippet")
+    audit("blog_article_requested", f"new version of #{root}", action)
     return _back(here, "A new version is being written. You get a notification when it is ready.")
 
 

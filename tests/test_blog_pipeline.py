@@ -9,7 +9,7 @@ from growth_api.app import (auth, autopilot, blog, blognews, blogslides, blogwri
                             jobs, llm, main, nav, publishing)
 from growth_api.app.db import one, q
 from tests import _news_cleanup
-from tests.test_blog import (APPROVING, BODY, OPTIONS, TITLE, article, dest, file, model_reply,  # noqa: F401
+from tests.test_blog import (APPROVING, BODY, OPTIONS, FIGURE_REPLY, TITLE, article, dest, file, model_reply,  # noqa: F401
                              on, owner, reply)
 from tests.test_news_led_content import make_story
 from tests.test_social_meta import clean, migrated, user  # noqa: F401
@@ -60,6 +60,8 @@ def run_job(kind="blog_write"):
 
 
 def news_reply(prompt, **kw):
+    if "where a picture explains better" in prompt:
+        return {"figures": [{**FIGURE_REPLY[0], "section": "What an automated rule should check"}]}
     if "You are the editor" in prompt or "slides that stand above" in prompt:
         return model_reply(prompt)
     return reply(title="An exchange stopped withdrawals: what to check", body=NEWS_BODY)
@@ -115,7 +117,7 @@ class TestWriting:
             return model_reply(prompt)
         monkeypatch.setattr(llm, "complete_json", model)
         written = blogwriter.write("howto", "How to find look-ahead bias")
-        assert "Too vague. Say why." in prompts[2]
+        assert any("Changes:" in p and "Too vague. Say why." in p for p in prompts)
         assert written["options"]["review"]["score"] == 9 and verdicts == []
         assert len(written["options"]["slides"]) == 3
         assert blog.problems(blog.article_of(written)) == []
@@ -127,7 +129,9 @@ class TestWriting:
         def model(prompt, **kw):
             if "You are the editor" in prompt:
                 return {"scores": dict.fromkeys(blogwriter._SCORES, scores.pop(0)), "changes": []}
-            return model_reply(prompt) if "slides that" in prompt else reply(title=titles.pop(0))
+            if prompt.startswith("Write an article"):
+                return reply(title=titles.pop(0))
+            return model_reply(prompt)
         monkeypatch.setattr(llm, "complete_json", model)
         assert blogwriter.write("howto", "x")["title"].startswith("The first")
 
@@ -223,8 +227,9 @@ class TestNews:
         change(sources)
         assert blognews.source_problems(sources)
 
-    def test_a_guide_has_no_sources(self):
-        assert any("Market News" in p for p in blog.problems(article(sources=SOURCES)))
+    def test_a_guide_may_have_one_source(self):
+        assert blog.problems(article(sources=SOURCES[:1])) == []
+        assert any("address" in p for p in blog.problems(article(sources=[{**SOURCES[0], "url": "x"}])))
 
 
 class TestPage:

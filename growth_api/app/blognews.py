@@ -45,10 +45,13 @@ def units(text: str) -> int:
     return len(text.encode("utf-16-le")) // 2
 
 
-def source_problems(sources) -> list[str]:
-    """What would make the website refuse these sources. Mirrors `sourceProblems` there."""
-    if not isinstance(sources, list) or not 2 <= len(sources) <= 8:
-        return ["A news article needs two to eight sources."]
+def source_problems(sources, news: bool = True) -> list[str]:
+    """What would make the website refuse these sources. Mirrors `sourceProblems` there. A guide may
+    name what it was checked against, and one page is enough for that."""
+    least = 2 if news else 1
+    if not isinstance(sources, list) or not least <= len(sources) <= 8:
+        return ["A news article needs two to eight sources." if news
+                else "An article has one to eight sources, or none."]
     found = []
     for n, source in enumerate(sources, 1):
         line = lambda key, low, high: (  # noqa: E731
@@ -59,8 +62,9 @@ def source_problems(sources) -> list[str]:
                 and ("publishedAt" not in source or _is_date(date))
                 and set(source) <= {"publisher", "title", "url", "publishedAt"}):
             found.append(f"Source {n} is incomplete or has an address that is not allowed.")
-    if len({host_of(s.get("url")) for s in sources} - {""}) < 2:
-        found.append("The sources must come from at least two different sites.")
+    if len({host_of(s.get("url")) for s in sources} - {""}) < least:
+        found.append("The sources must come from at least two different sites." if news
+                     else "The source has an address that is not allowed.")
     return found
 
 
