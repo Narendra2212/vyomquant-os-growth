@@ -163,7 +163,7 @@ PRODUCT_HOOKS: dict[str, tuple[str, str, str]] = {
     "Stablecoins": ("peg and liquidity events are where execution assumptions get tested",
                     "paper", "Paper trading"),
     "DeFi": ("operational risk is part of a strategy's real cost, not a footnote", "risk",
-             "Risk settings"),
+             "Risk limits"),
     "Trading": ("a rule is worth trading only after it has been tested and paper-traded first",
                 "paper", "Paper trading"),
     "Market Analysis": ("an observation becomes a rule only once it is written down and tested",
@@ -184,8 +184,8 @@ CTA_VARIANTS: dict[str, tuple[str, ...]] = {
     "exchange": ("See which venues it can route to at {site}.",
                  "Check exchange connectivity at {site}."),
     "security": ("Set up trading-only keys at {site}.", "Review your key setup at {site}."),
-    "risk": ("Set position caps and stops per strategy at {site}.",
-             "Configure risk rules per strategy at {site}."),
+    "risk": ("Set exposure and daily loss limits across your strategies at {site}.",
+             "Choose your risk limits before you deploy at {site}."),
     "educational": ("Explore the terminal at {site}.", "Have a look at {site}."),
 }
 
@@ -454,10 +454,10 @@ CAPABILITY_ACTIONS: dict[str, tuple[str, str, tuple[str, ...]]] = {
                  "Trading-only keys, no withdrawals",
                  ("Keys encrypted before storage", "Withdrawal permission never needed",
                   "Paper trade first")),
-    "risk": ("set position caps, leverage limits and stop-loss rules per strategy, and test them "
-             "before going live",
+    "risk": ("set limits on order size, total exposure and daily loss, checked before a new entry "
+             "is sent",
              "Risk rules before the order",
-             ("Position caps", "Stop-loss and take-profit", "Leverage limits per strategy")),
+             ("Order size per strategy", "Total exposure limit", "Daily loss limit")),
     "educational": ("turn a market idea into a written rule, backtest it, and paper-trade it first",
                     "Turn an idea into a tested rule",
                     ("Visual strategy builder", "Honest backtests", "Paper trade first")),
@@ -487,6 +487,7 @@ def _verify_actions() -> None:
     needles = {"backtest": "backtest", "paper": "paper trading", "slippage": "slippage",
                "no-code": "no-code", "29 built-in": "29 built-in", "trading-only": "trading-only",
                "position caps": "position caps", "leverage limits": "leverage limits",
+               "stop-loss": "stop-loss", "take-profit": "take-profit",
                "withdrawal": "withdrawal permission", "encrypted": "encrypted",
                "kucoin": "kucoin"}
     for key, (action, headline, points) in CAPABILITY_ACTIONS.items():

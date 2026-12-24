@@ -40,6 +40,7 @@ QUICK_DEFAULTS = {
     "telegram": ("channel", "bot"), "discord": ("channel", "webhook"),
     "reddit": ("subreddit", "api"), "bluesky": ("profile", "api"),
     "mastodon": ("profile", "api"), "devto": ("profile", "api"),
+    "blog": ("profile", "api"),
     "whatsapp": ("channel", "manual"), "tradingview": ("profile", "manual"),
     "tiktok": ("profile", "api"), "pinterest": ("channel", "api"),
 }

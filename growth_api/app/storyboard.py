@@ -167,7 +167,7 @@ Rules:
 - This is a trading platform: picture the market, not generic tech. For price action, signals,
   entries, exits, indicators or strategies use "candles" (pick the pattern and indicator that
   match the words); for how a strategy is built or what happens in order use "flow" with the
-  real block names (e.g. Market feed, RSI(14), RSI < 30, Stop-loss 2%, Paper order). Use one
+  real block names (e.g. Market feed, RSI(14), RSI < 30, Order size 2%, Paper order). Use one
   of these in at least every third scene.
 - Show, don't list: when a scene explains a process, a count or something changing over time,
   prefer a visual that builds while it is said -- "tiles" for a count (days, trades, rules),

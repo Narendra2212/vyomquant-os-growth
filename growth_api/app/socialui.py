@@ -67,7 +67,7 @@ router = APIRouter(tags=["social"])
 #: validator read those limits, and a destination for a platform that has none would be a
 #: destination nothing could validate.
 MANAGED: tuple[str, ...] = ("discord", "telegram", "reddit", "x", "facebook", "instagram",
-                            "threads", "bluesky", "mastodon", "linkedin", "devto", "youtube",
+                            "threads", "bluesky", "mastodon", "linkedin", "devto", "blog", "youtube",
                             "whatsapp", "tradingview", "tiktok", "pinterest")
 
 DESTINATION_TYPES = ("channel", "group", "subreddit", "profile", "webhook", "thread")
@@ -128,6 +128,9 @@ PLACE_HINT = {
     "devto": ("Username",
               "Your Dev.to username. Store the API key from dev.to/settings/extensions in the "
               "secret field."),
+    "blog": ("Website",
+             "Type www.vyomquant.in. No key is needed: the website collects approved articles "
+             "itself."),
 }
 
 STATUS_PILL = {
@@ -1686,7 +1689,7 @@ async def compose_create(request: Request, user=Depends(require_editor)):
 
     entries = []
     for row in destinations:
-        text, heading = body, title
+        text, heading, options = body, title, {}
         if generate:
             drafted, failure = _draft_for(row, body, angle)
             if failure:
@@ -1694,8 +1697,9 @@ async def compose_create(request: Request, user=Depends(require_editor)):
             else:
                 text = drafted.get("body") or body
                 heading = (drafted.get("title") or title)[:300]
+                options = drafted.get("options") or {}
         entries.append({"destination_id": row["id"], "platform": row["platform"],
-                        "title": heading, "body": text})
+                        "title": heading, "body": text, "options": options})
 
     try:
         item = publishing.create_item(
@@ -1749,14 +1753,17 @@ def _draft_for(dest: dict, body: str, angle: str | None) -> tuple[dict, str]:
     brief is used instead; one platform's phrasing is not worth failing a campaign over, and an
     unedited fallback is visible in the approval queue where it will be read anyway.
     """
-    from . import llm
+    from . import blog, llm
 
+    instruction = (f"This is for {dest['destination_name']}. "
+                   + (f"Community guidelines: {dest['guidelines'][:300]}"
+                      if dest.get("guidelines") else "")).strip()
     try:
-        drafted = llm.draft_content(
-            topic=body[:2000], channel=dest["platform"], angle=angle,
-            instruction=(f"This is for {dest['destination_name']}. "
-                         + (f"Community guidelines: {dest['guidelines'][:300]}"
-                            if dest.get("guidelines") else "")).strip())
+        if dest["platform"] == "blog":
+            drafted = blog.draft(body[:2000], angle, instruction)
+        else:
+            drafted = llm.draft_content(topic=body[:2000], channel=dest["platform"], angle=angle,
+                                        instruction=instruction)
     except Exception as exc:
         log.warning("compose: draft failed for destination %s: %s", dest["id"], exc)
         return {}, f"{type(exc).__name__}"

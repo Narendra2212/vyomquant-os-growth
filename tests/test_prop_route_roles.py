@@ -86,6 +86,7 @@ PUBLIC = {
     "/legal/privacy": "public privacy policy for platform app reviews (legal.privacy)",
     "/legal/terms": "public terms of service for platform app reviews (legal.terms)",
     "/legal/data-deletion": "public data-deletion instructions (legal.data_deletion)",
+    "/public/blog-feed.json": "articles approved for the public website (blog.blog_feed)",
 }
 
 

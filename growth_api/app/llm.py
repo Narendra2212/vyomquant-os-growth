@@ -427,7 +427,7 @@ PLATFORM_SPECS = {
     "medium": "an article in markdown (700-1000 words)",
     "hashnode": "a technical article in markdown (700-1000 words)",
     "tradingview": "a TradingView idea/educational post (title + 300-word body) explaining a concept on a chart",
-    "blog": "an outline plus a 600-900 word article in markdown",
+    "blog": "a 600-900 word article in markdown with ## subheadings",
     "gmb": "one Google Business Profile update under 1400 characters: plain, local-business tone, one clear call to action, no hashtags",
     "wordpress": "a blog article in markdown (700-1000 words) with a clear title and subheadings",
     "lemmy": "a value-first community post (title + body under 1500 characters) for a Lemmy finance or programming community; no hard selling",

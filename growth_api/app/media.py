@@ -174,6 +174,13 @@ PLATFORM_SPECS: dict[str, PlatformSpec] = {
                   "tags, canonical_url and draft come from the target options. options.draft "
                   "stages an unpublished draft on Dev.to itself."),
         renditions={}),
+    "blog": PlatformSpec(
+        key="blog", label="VyomQuant blog", accepts=(),
+        text_limit=30_000,
+        native_draft=False,
+        api_note=("Published on www.vyomquant.in/blog. The website collects the approved article, "
+                  "checks it again and adds the page itself; nothing is sent from here."),
+        renditions={}),
     "whatsapp": PlatformSpec(
         key="whatsapp", label="WhatsApp Channel", accepts=("image", "video"),
         text_limit=4096,

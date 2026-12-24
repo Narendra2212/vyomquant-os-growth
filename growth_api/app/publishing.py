@@ -43,7 +43,7 @@ from dataclasses import dataclass
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 
-from . import compliance, jobs, media, notify
+from . import blog, compliance, jobs, media, notify
 from .auth import ROLE_RANK, audit
 from .common import require_admin, require_editor, require_viewer
 from .db import one, q, tone, tq, tx
@@ -380,6 +380,9 @@ def validate_target(item, target) -> list[Problem]:
         problems.append(Problem(
             "too_long",
             f"{spec.label} accepts {spec.text_limit} characters and this is {over} over."))
+
+    if target["platform"] == "blog":
+        problems += [Problem("article", text) for text in blog.target_problems(target)]
 
     if item["asset_id"] is not None and target["variant_id"] is None \
             and target["status"] not in ("conversion_failed", "processing"):
@@ -1398,6 +1401,10 @@ def _target_card(item, target, accounts, reviewer: bool) -> str:
         limit_note = (f'<div class=muted>{used}/{spec.text_limit} characters'
                       f'{" — over the limit" if over else ""}</div>')
 
+    is_article = target["platform"] == "blog"
+    details = blog.details_html(target) if is_article else ""
+    extra_fields = blog.editor_html(target) if is_article else ""
+    tags = blog.tags_of(target) if is_article else target["tags"] or []
     editor = ""
     if reviewer and target["status"] not in ("published", "publishing"):
         editor = f"""<details style="margin-top:10px">
@@ -1405,9 +1412,10 @@ def _target_card(item, target, accounts, reviewer: bool) -> str:
   <form method=post action="/admin/publishing/target/{target["id"]}/edit" style="margin-top:8px">
     <label>Title</label><input name=title value="{esc(target["title"])}">
     <label style="display:block;margin-top:8px">Text for {esc(label)}</label>
-    <textarea name=body rows=6>{esc(target["body"])}</textarea>
+    <textarea name=body rows={24 if is_article else 6}>{esc(target["body"])}</textarea>
+    {extra_fields}
     <label style="display:block;margin-top:8px">Tags, comma separated</label>
-    <input name=tags value="{esc(", ".join(target["tags"] or []))}">
+    <input name=tags value="{esc(", ".join(tags))}">
     <button class=ghost style="margin-top:8px">Save</button>
     <div class=muted style="margin-top:6px">Editing an approved destination withdraws its
       approval: the approval was of particular words.</div>
@@ -1418,7 +1426,7 @@ def _target_card(item, target, accounts, reviewer: bool) -> str:
 <div class=row style="justify-content:space-between;align-items:flex-start">
   <div><b>{esc(label)}</b> {draft_note}{account_line}</div>
   <span class="pill {cls}">{esc(STATUS_LABEL[target["status"]])}</span></div>
-{problem_html}
+{problem_html}{details}
 <div style="white-space:pre-wrap;margin-top:10px">{esc(target["body"])}</div>{limit_note}
 {published_line}{error_line}{editor}{actions}
 <div class=muted style="margin-top:8px">{esc(spec.api_note if spec else "")}</div></div>"""
@@ -1630,9 +1638,13 @@ async def edit_target_route(target_id: int, request: Request, user=Depends(requi
         raise HTTPException(403, f"Your role ({user['role']}) cannot edit a destination.")
     form = await request.form()
     raw_tags = str(form.get("tags") or "")
+    tags = [t.strip() for t in raw_tags.split(",") if t.strip()]
+    before = one("""SELECT platform, options FROM social_platform_targets
+                     WHERE id = %s AND org_id = %s""", (target_id, require_org()))
+    options = (blog.options_from_form(before, form, tags)
+               if before and before["platform"] == "blog" else None)
     result = edit_target(target_id, user, title=str(form.get("title") or ""),
-                         body=str(form.get("body") or ""),
-                         tags=[t.strip() for t in raw_tags.split(",") if t.strip()])
+                         body=str(form.get("body") or ""), tags=tags, options=options)
     target = one("SELECT item_id FROM social_platform_targets WHERE id = %s", (target_id,))
     message = "Saved."
     if result["approval_withdrawn"]:

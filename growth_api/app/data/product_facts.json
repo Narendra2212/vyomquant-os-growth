@@ -13,7 +13,7 @@
   "Paper trading on real market prices with simulated capital, the default deployment mode; never touches an exchange balance",
   "Live trading on your own exchange account (Trader plan and above), using your own API keys; a strategy must be explicitly promoted from paper to live",
   "Order routing to Binance, Bybit, Coinbase, Kraken, OKX and KuCoin; market data and connectivity through CCXT, with each venue's certification level shown in the Exchange Manager",
-  "Risk settings evaluated before an order is sized: position caps, leverage limits and stop-loss/take-profit per strategy",
+  "Risk limits checked before a new entry is sent: order size per strategy, plus total exposure, daily loss and share in one asset across all running strategies. Off until the user sets them; exits are never blocked by them",
   "Signal Trace: see exactly why a strategy took or skipped each trade",
   "Strategy Marketplace: browse on every plan, subscribe from Trader, publish from Pro Quant; creators keep 90% of marketplace subscription revenue (VyomQuant takes 10%); submissions are moderated and need a completed backtest",
   "Parameter optimisation, strategy versioning and strategy comparison (Optimisation from Trader; versioning and comparison from Pro Quant)",
@@ -29,6 +29,7 @@
   "That any exchange integration is 'certified' or 'production certified'",
   "TWAP, VWAP or Iceberg execution algorithms, 'institutional execution', or 'millions of backtests in seconds' (not in the code)",
   "That account drawdown stops protect live accounts (the code computes drawdown from paper equity history; there is no live equity history yet)",
+  "That a stop-loss or take-profit protects a running strategy, paper or live (they apply in backtests only), or that a risk limit closes an open position or caps a loss exactly",
   "Any security certification (SOC 2, ISO 27001 etc.), regulatory approval, licence or registration VyomQuant does not hold",
   "A customer-facing public API (there is no API plan)",
   "Mobile app (the terminal is desktop-width; the desktop app is in beta)"

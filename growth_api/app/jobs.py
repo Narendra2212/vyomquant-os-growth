@@ -158,7 +158,7 @@ def handler(kind: str):
 _HANDLER_MODULES = ("notify", "tasks", "media", "publishing", "video", "crmsync",
                     "creative", "obsdevice", "social.sweeps", "autopilot", "webhooks",
                     "social.inbox", "social.plugs", "crypto_news.jobs",
-                    "content_orchestrator")
+                    "content_orchestrator", "blog")
 
 #: Recurring work that has no other producer: (module, function) called at the start of every
 #: tick. Named rather than scanned, for the same reason as `_HANDLER_MODULES`.
@@ -190,7 +190,8 @@ _SWEEPS: tuple[tuple[str, str], ...] = (("publishing", "sweep_due"),
                                         # state. Content Studio must not report "done" because a
                                         # job was queued, and autopilot and the video pipeline
                                         # finish on their own clock.
-                                        ("content_orchestrator", "sweep"))
+                                        ("content_orchestrator", "sweep"),
+                                        ("blog", "sweep"))
 
 
 def run_sweeps() -> list[str]:
