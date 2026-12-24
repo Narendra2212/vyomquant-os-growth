@@ -43,7 +43,7 @@ from datetime import datetime, timedelta, timezone
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 
-from . import auth, connectors, jobs, llm, media, notify, publishing, social
+from . import auth, blog, connectors, jobs, llm, media, notify, publishing, social
 from .auth import ROLE_RANK, audit
 from .common import require_admin, require_viewer
 from .db import one, q
@@ -151,7 +151,8 @@ def _owner_of(plan: dict) -> dict | None:
 
 def _generate(topic: str, angle: str, platform: str) -> tuple[str, dict | None, str]:
     try:
-        d = llm.draft_content(topic, platform, angle)
+        d = (blog.draft(topic, angle) if platform == "blog"
+             else llm.draft_content(topic, platform, angle))
         if not d or not (d.get("body") or "").strip():
             return platform, None, "the model returned an empty draft"
         return platform, d, ""
@@ -242,7 +243,8 @@ def _draft_all(topic: str, angle: str, dests: list[dict], *, context: str = "",
             if d is None:
                 failed.append(f"{dest['destination_name']}: {err}")
                 continue
-            title, body, options = (d.get("title") or topic), d["body"].strip(), {}
+            title, body, options = (d.get("title") or topic), d["body"].strip(), \
+                d.get("options") or {}
         entries.append({"destination_id": dest["id"], "platform": platform,
                         "title": str(title)[:300], "body": body,
                         "options": {**_destination_options(platform), **options}})
@@ -327,14 +329,21 @@ def run_plan(plan_id: int) -> dict:
         return {"failed": "no creator"}
 
     angle = pick_angle(plan, index)
+    chosen, skipped = _usable_destinations(plan)
+    # An article is evergreen: its links go only to our own pages, so it cannot credit the source a
+    # news story needs, and two articles on one subject compete with each other in search.
+    article_only = bool(chosen) and all(d["platform"] == "blog" for d in chosen)
     try:
-        topic, news_story_id = _pick_topic_with_source(plan, index)
+        topic, news_story_id = ((blog.pick_topic(plan), None) if article_only
+                                else _pick_topic_with_source(plan, index))
     except Exception as exc:  # noqa: BLE001
         _retry_soon(plan_id)
         _record(plan, "failed", f"Could not choose a topic: {exc}", angle=angle)
         return {"failed": "topic"}
 
-    chosen, skipped = _usable_destinations(plan)
+    if news_story_id and any(d["platform"] == "blog" for d in chosen):
+        chosen = [d for d in chosen if d["platform"] != "blog"]
+        skipped.append("VyomQuant blog: news stories are not published as articles")
     if not chosen:
         _record(plan, "skipped", "No usable destination. " + "; ".join(skipped), topic=topic,
                 angle=angle, crypto_news_story_id=news_story_id)

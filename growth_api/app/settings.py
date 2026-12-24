@@ -408,6 +408,16 @@ SECTIONS: tuple[Section, ...] = (
         provider="devto", destination="the account",
     ),
     Section(
+        "blog", "VyomQuant blog", "platform",
+        "Articles on www.vyomquant.in. No key: the website collects approved articles itself.",
+        (_flag("BLOG_ENABLED", "Publish to the website blog",
+               "Turning it off empties the feed at once."),),
+        ("Turn it on, then add a destination with the place www.vyomquant.in.",
+         "In the website repository, set the GitHub Actions variable BLOG_FEED_URL to "
+         "{public}/public/blog-feed.json. docs/website-blog.md has the rest."),
+        provider="blog", destination="the website",
+    ),
+    Section(
         "tiktok", "TikTok", "platform",
         "Video and photo posts through TikTok's own Content Posting API. Free. Posts are private "
         "until TikTok audits your app; then set privacy to public.",

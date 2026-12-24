@@ -173,7 +173,7 @@ TEMPLATES: dict[str, dict] = {
              "fields": {"title": 60, "steps": [6, 22], "note": 90},
              "use": "how a rule-based strategy is wired, the way the VyomQuant builder works: "
                     "2-6 blocks connected in order (e.g. Market feed, RSI(14), RSI < 30, "
-                    "Stop-loss 2%, Paper order) that light up one after another"},
+                    "Order size 2%, Paper order) that light up one after another"},
     "tiles": {"label": "Counter tiles", "visual": "motion",
               "fields": {"title": 60, "emphasis": 60, "count": 3, "highlight": [6, 3],
                          "label": 30, "note": 90},

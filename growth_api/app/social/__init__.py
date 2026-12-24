@@ -181,13 +181,13 @@ def register() -> list[str]:
     than by a comment.
     """
     from .. import publishing
-    from . import (bluesky, devto, discord, facebook, instagram, linkedin, manual, mastodon,
+    from . import (blog, bluesky, devto, discord, facebook, instagram, linkedin, manual, mastodon,
                    pinterest, postiz, reddit, telegram, threads, tiktok, x, youtube)
 
     # Every platform Postiz can reach is wrapped so a destination imported from Postiz -- or a
     # platform whose own API is not configured -- publishes through the relay, while a
     # configured native route keeps working exactly as before. See `social/postiz.py`.
-    natives = (bluesky.PROVIDER, devto.PROVIDER, discord.PROVIDER, facebook.PROVIDER,
+    natives = (blog.PROVIDER, bluesky.PROVIDER, devto.PROVIDER, discord.PROVIDER, facebook.PROVIDER,
                instagram.PROVIDER, linkedin.PROVIDER, mastodon.PROVIDER, reddit.PROVIDER,
                telegram.PROVIDER, threads.PROVIDER, x.PROVIDER, youtube.PROVIDER,
                tiktok.PROVIDER, pinterest.PROVIDER)

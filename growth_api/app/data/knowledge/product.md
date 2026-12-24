@@ -64,9 +64,11 @@ about trading.
 
 ## Risk controls
 tags: risk, stop loss, take profit, position sizing, leverage, drawdown, limits, safety
-Risk rules are evaluated in the execution path before an order is sized, so a breach prevents
-the order instead of showing up in a report: per-trade position caps, leverage limits,
-stop-loss and take-profit per strategy. Trader adds advanced risk; Pro Quant adds portfolio
+Risk limits are checked before a new entry is sent, so a breach refuses the order instead of
+showing up in a report: order size per strategy, plus total exposure, daily loss and the share in
+one asset across all running strategies. They are off until the user sets them, they never block
+an exit, and they do not close a position that is already open. Stop-loss and take-profit apply in
+backtests only: never say they protect a running strategy, paper or live. Trader adds advanced risk; Pro Quant adds portfolio
 risk; Business adds advanced portfolio risk, operational monitoring and audit history. Do not
 claim account drawdown stops protect live accounts.
 
