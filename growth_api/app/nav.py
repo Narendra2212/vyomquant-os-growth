@@ -76,6 +76,8 @@ FIRST_PARTY: tuple[PageEntry, ...] = (
     PageEntry("pipeline", "/admin/pipeline", "Content pipeline", "viewer", "Content", 5),
     PageEntry("setup", "/admin/pipeline/setup", "1 · Setup", "viewer", "Content", 10),
     PageEntry("create", "/admin/pipeline/create", "2 · Create", "viewer", "Content", 20),
+    # Articles for the website, from idea to live page. Also a tab of Create (workspace.py).
+    PageEntry("blog", "/admin/pipeline/blog", "Blog", "viewer", "Content", 25),
     # The one Review inbox: social posts and email/outreach drafts together. Carries the badge.
     PageEntry("review", "/admin/pipeline/review", "3 · Review", "viewer", "Content", 30),
     PageEntry("publish", "/admin/pipeline/publish", "4 · Publish", "viewer", "Content", 40),

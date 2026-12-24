@@ -43,7 +43,7 @@ from datetime import datetime, timedelta, timezone
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 
-from . import auth, blog, connectors, jobs, llm, media, notify, publishing, social
+from . import auth, blognews, blogwriter, connectors, jobs, llm, media, notify, publishing, social
 from .auth import ROLE_RANK, audit
 from .common import require_admin, require_viewer
 from .db import one, q
@@ -151,8 +151,7 @@ def _owner_of(plan: dict) -> dict | None:
 
 def _generate(topic: str, angle: str, platform: str) -> tuple[str, dict | None, str]:
     try:
-        d = (blog.draft(topic, angle) if platform == "blog"
-             else llm.draft_content(topic, platform, angle))
+        d = llm.draft_content(topic, platform, angle)
         if not d or not (d.get("body") or "").strip():
             return platform, None, "the model returned an empty draft"
         return platform, d, ""
@@ -284,6 +283,10 @@ def _brand_entries(entries: list[dict], story_id: int | None, org_id: int) -> li
     if not brand_promotion.required_for("crypto_news", str(meta.get("trend_label") or "")):
         return entries
     for entry in entries:
+        if entry.get("platform") == "blog":
+            # The article has its own passage about VyomQuant, and the website adds another. The
+            # advertisement text carries an address the website would refuse.
+            continue
         try:
             entry["body"], _ = brand_promotion.ensure(
                 entry.get("body") or "", "text", entry.get("platform") or "",
@@ -330,20 +333,24 @@ def run_plan(plan_id: int) -> dict:
 
     angle = pick_angle(plan, index)
     chosen, skipped = _usable_destinations(plan)
-    # An article is evergreen: its links go only to our own pages, so it cannot credit the source a
-    # news story needs, and two articles on one subject compete with each other in search.
+    # Two articles on one subject compete with each other in search, so a plan that only writes
+    # articles never repeats one, and takes news only from stories that qualify as an article.
     article_only = bool(chosen) and all(d["platform"] == "blog" for d in chosen)
+    subject = {"type": "explainer", "notes": "", "request_id": None}
     try:
-        topic, news_story_id = ((blog.pick_topic(plan), None) if article_only
-                                else _pick_topic_with_source(plan, index))
+        if article_only:
+            story = blognews.next_story(plan)
+            if story is None:
+                subject = blogwriter.next_subject(plan)
+            topic, news_story_id = ((story["primary_title"][:280], story["id"]) if story
+                                    else (subject["topic"], None))
+        else:
+            topic, news_story_id = _pick_topic_with_source(plan, index)
     except Exception as exc:  # noqa: BLE001
         _retry_soon(plan_id)
         _record(plan, "failed", f"Could not choose a topic: {exc}", angle=angle)
         return {"failed": "topic"}
 
-    if news_story_id and any(d["platform"] == "blog" for d in chosen):
-        chosen = [d for d in chosen if d["platform"] != "blog"]
-        skipped.append("VyomQuant blog: news stories are not published as articles")
     if not chosen:
         _record(plan, "skipped", "No usable destination. " + "; ".join(skipped), topic=topic,
                 angle=angle, crypto_news_story_id=news_story_id)
@@ -362,16 +369,28 @@ def run_plan(plan_id: int) -> dict:
     # A one-off plan created by Content Studio carries the editorial brief in `direction` (044).
     # A scheduled plan leaves it empty, so `topic + ""` is the prompt it has always built.
     context = f"\n\n{plan['direction']}" if (plan.get("direction") or "").strip() else ""
+    ready = {}
+    if any(d["platform"] == "blog" for d in chosen):
+        try:
+            news = blognews.load(news_story_id, plan["org_id"]) if news_story_id else None
+            article = blogwriter.write(blogwriter.NEWS if news else subject["type"], topic,
+                                       f"{subject['notes']}{context}".strip(), news=news)
+            ready["blog"] = (article["title"] or topic, article["body"], article["options"])
+        except Exception as exc:  # noqa: BLE001 -- the article must not cost the other posts
+            chosen = [d for d in chosen if d["platform"] != "blog"]
+            skipped.append(f"VyomQuant blog: {str(exc)[:200]}")
     if news_story_id:
         context += "\n\n" + _news_brand_instruction(news_story_id, plan["org_id"])
-    entries, failed = _draft_all(topic, angle, chosen, context=context)
+    entries, failed = _draft_all(topic, angle, chosen, context=context, fixed=ready)
     entries = _brand_entries(entries, news_story_id, plan["org_id"])
     if not entries:
+        blogwriter.settle(subject["request_id"], None)
         _retry_soon(plan_id)
-        _record(plan, "failed", "No draft could be generated. " + "; ".join(failed),
+        _record(plan, "failed", "No draft could be generated. " + "; ".join(skipped + failed),
                 topic=topic, angle=angle, crypto_news_story_id=news_story_id)
         return {"failed": "no drafts", "reasons": failed}
     item, status, detail = _file(plan, user, topic, angle, entries, skipped + failed)
+    blogwriter.settle(subject["request_id"], item["id"])
     _record(plan, status, detail, topic=topic, angle=angle, item_id=item["id"],
             crypto_news_story_id=news_story_id)
     return {"item_id": item["id"], "status": status, "destinations": len(entries),
@@ -426,8 +445,16 @@ def _auto_release(plan: dict, user: dict, item: dict, detail: str) -> tuple[str,
     if user["role"] != "owner":
         return "drafted", (detail + " Auto-approve is set but the plan's creator is no longer "
                                     "the organisation owner, so it was not applied.")
+    targets = publishing.targets_of(item["id"])
+    held = {t["id"]: why for t in targets if t["platform"] == "blog"
+            and (why := blogwriter.needs_person(t))}
+    if held:
+        detail += " The article waits for a person: " + " ".join(held.values())
+        if len(held) == len(targets):
+            return "drafted", detail
+        _tell_reviewers(plan, item, "an article waits for your approval")
     result = publishing.approve(
-        item["id"], user, mode="bulk",
+        item["id"], user, mode="bulk", target_ids=[t["id"] for t in targets if t["id"] not in held],
         note=f"Pre-authorised by owner through autopilot plan #{plan['id']} '{plan['name']}'.")
     if not result["approved"]:
         why = "; ".join(f"{r['platform']}: {r['reason']}" for r in result["refused"])
@@ -920,6 +947,7 @@ def autopilot_page(user=Depends(require_viewer), msg: str = "", error: str = "")
   {"<span class='pill ok'>enabled</span>" if p['enabled'] else "<span class=pill>paused</span>"}
   <span class=pill>{esc(p['format'])}</span>
   {"<span class='pill warn'>auto-approve</span>" if p['auto_approve'] else ""}
+  {"<span class=pill>news first</span>" if p['use_crypto_news'] else ""}
   <div class=muted>{p['posts_per_week']}/week · next {p['next_due_at']:%Y-%m-%d %H:%M} UTC ·
   {p['run_count']} run(s) · {p['failures']} failure(s)</div>
   <div class=muted>Destinations: {targets}</div>
@@ -941,6 +969,8 @@ def autopilot_page(user=Depends(require_viewer), msg: str = "", error: str = "")
     angle_opts = "".join(
         f'<label class=chk><input type=checkbox name=angles value="{a}" checked> {a}</label> '
         for a in llm.ANGLES)
+    news_box = ('<label class=chk><input type=checkbox name=use_crypto_news value=1> Take a news '
+                'story first when one qualifies</label><br>')
     approve_box = (
         '<label class=chk><input type=checkbox name=auto_approve value=1> Auto-approve and '
         'schedule (owner only: the item is still checked by the compliance gate)</label>'
@@ -969,7 +999,7 @@ def autopilot_page(user=Depends(require_viewer), msg: str = "", error: str = "")
   <div style="margin-top:8px"><label>Angles</label><br>{angle_opts}</div>
   <div style="margin-top:8px"><label>Topic pool (one per line; empty lets the model propose)</label>
     <textarea name=topics rows=4 style="width:100%"></textarea></div>
-  <div style="margin:8px 0">{approve_box}</div>
+  <div style="margin:8px 0">{news_box}{approve_box}</div>
   <button {"" if is_admin else "disabled"}>Create plan</button>
   {"" if is_admin else "<span class=muted>An administrator creates plans.</span>"}
 </form>"""
@@ -1037,9 +1067,10 @@ async def autopilot_create(request: Request, user=Depends(require_admin)):
         return _redirect(error="Unknown format.")
     row = one("""INSERT INTO autopilot_plans
                    (org_id, name, enabled, destination_ids, topics, angles, posts_per_week,
-                    post_hour_utc, auto_approve, created_by, format)
-                 VALUES (%s,%s,false,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
-              (org_id, name, valid, topics, angles, per_week, hour, auto, user["id"], fmt))
+                    post_hour_utc, auto_approve, created_by, format, use_crypto_news)
+                 VALUES (%s,%s,false,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
+              (org_id, name, valid, topics, angles, per_week, hour, auto, user["id"], fmt,
+               bool(form.get("use_crypto_news"))))
     audit("autopilot_plan_created", f"plan #{row['id']}",
           f"{name}; {fmt}; {per_week}/week; {len(valid)} destination(s); auto_approve={auto}")
     return _redirect(msg="Plan created paused. Enable it when you are ready.")

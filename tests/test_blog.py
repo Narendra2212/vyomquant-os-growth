@@ -6,16 +6,16 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from growth_api.app import (auth, autopilot, blog, compliance, llm, main, publishing,
+from growth_api.app import (auth, autopilot, blog, blogwriter, compliance, llm, main, publishing,
                             social)
 from growth_api.app.db import one, q
 from tests.test_social_meta import clean, make_destination, manager, migrated, user  # noqa: F401
 
-PROSE = ("A backtest reads past prices in order and asks what the rule would have done at each "
-         "step, using only what was known then. ")
-BODY = ("Start with the answer.\n\n## What goes wrong\n\n" + PROSE * 12
+PROSE = "\n\n".join(["A backtest reads past prices in order. It asks what the rule would have done "
+                      "at each step, using only what was known then. " * 3] * 4)
+BODY = ("Start with the answer.\n\n## What goes wrong\n\n" + PROSE
         + "\n\n```python\nx = [i for i in range(3) if i < 2]  # <b>not html</b>\n```\n\n"
-        + "## How to check it\n\n" + PROSE * 12
+        + "## How to check it\n\n" + PROSE
         + "\n\nRead about [backtesting](/features/backtesting) next.\n\n" + compliance.ASCI_FULL)
 OPTIONS = {"slug": "what-look-ahead-bias-does", "category": "backtesting",
            "description": "How look-ahead bias gets into a backtest and the checks that find it.",
@@ -199,6 +199,20 @@ class TestWriting:
         assert TITLE in asked[0]
 
 
+#: The editor's answer for an article it would not change.
+APPROVING = {"scores": dict.fromkeys(blogwriter._SCORES, 9), "changes": []}
+
+
+def model_reply(prompt, **kw):
+    """Every step of writing an article, answered well."""
+    if "You are the editor" in prompt:
+        return APPROVING
+    if "slides that stand above" in prompt:
+        return {"slides": [{"title": f"Point {n}", "text": "A backtest reads past prices in order."}
+                           for n in ("one", "two", "three")]}
+    return reply()
+
+
 class TestAutopilot:
     def plan(self, owner, dest, auto):
         return one("""INSERT INTO autopilot_plans (org_id, name, topics, destination_ids,
@@ -209,7 +223,7 @@ class TestAutopilot:
     @pytest.fixture(autouse=True)
     def model(self, monkeypatch):
         monkeypatch.setenv("AUTOPILOT_ENABLED", "true")
-        monkeypatch.setattr(llm, "complete_json", lambda *a, **k: reply())
+        monkeypatch.setattr(llm, "complete_json", model_reply)
 
     def test_an_article_waits_for_a_person(self, owner, dest):
         run = autopilot.run_plan(self.plan(owner, dest, False)["id"])
@@ -228,7 +242,14 @@ class TestAutopilot:
         monkeypatch.setattr(llm, "complete_json", lambda *a, **k: reply(category="news"))
         assert autopilot.run_plan(self.plan(owner, dest, True)["id"])["status"] == "drafted"
 
-    def test_news_does_not_become_an_article(self, owner, dest, monkeypatch):
+    def test_a_low_score_waits_for_a_person(self, owner, dest, monkeypatch):
+        low = {"scores": dict.fromkeys(blogwriter._SCORES, 6), "changes": []}
+        monkeypatch.setattr(llm, "complete_json", lambda prompt, **k: low
+                            if "You are the editor" in prompt else model_reply(prompt))
+        assert autopilot.run_plan(self.plan(owner, dest, True)["id"])["status"] == "drafted"
+        assert "scored it 6" in one("SELECT detail FROM autopilot_runs")["detail"]
+
+    def test_a_plan_without_news_never_asks_for_a_story(self, owner, dest, monkeypatch):
         def refuse(*a):
             raise AssertionError("asked for a news topic")
         monkeypatch.setattr(autopilot, "_pick_topic_with_source", refuse)

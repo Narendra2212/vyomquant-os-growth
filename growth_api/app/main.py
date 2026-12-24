@@ -19,7 +19,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
 from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse
 from pydantic import BaseModel
 
-from . import (affiliates, autopilot, blog, engageui, knowledge, postizui, publicapi, reviewui, storyboardui, engines, workspaces, legal, pipeline, compliance, creative, dashboard, ingest, integrations, jobs, launch,
+from . import (affiliates, autopilot, blog, blogui, engageui, knowledge, postizui, publicapi, reviewui, storyboardui, engines, workspaces, legal, pipeline, compliance, creative, dashboard, ingest, integrations, jobs, launch,
                llm, linking, mailer, media, notify, obsdevice, portal, products, publishing,
                readiness, referrals, saaslink, socialui, studio, tasks, team,
                videostudio)
@@ -188,6 +188,7 @@ app.include_router(autopilot.router)
 app.include_router(pipeline.router)
 app.include_router(legal.router)
 app.include_router(blog.router)
+app.include_router(blogui.router)
 app.include_router(linking.router)
 app.include_router(saaslink.router)
 # Creative production: the studio pages and the Vizard/Adobe orchestration, then the OBS device

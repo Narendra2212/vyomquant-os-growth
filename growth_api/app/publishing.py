@@ -823,6 +823,45 @@ def edit_target(target_id: int, user, *, title: str | None = None, body: str | N
     return {"target_id": target_id, "approval_withdrawn": revoked}
 
 
+def retry(item_id: int, user, *, target_ids=None) -> int:
+    """Retry failed destinations. Returns how many were queued.
+
+    Returns each to `approved` rather than straight to `publishing`: the approval still stands, and
+    re-entering the publishable set is what lets `publish_target`'s guarded claim do its job. The
+    old idempotency key is cleared so a deliberate retry is not mistaken for a duplicate request.
+    """
+    org_id = require_org_of(user)
+    if not is_reviewer(user):
+        raise HTTPException(403, f"Your role ({user['role']}) cannot retry a publication.")
+    if get_item(item_id, org_id) is None:
+        raise HTTPException(404, "No such item.")
+    wanted = {int(t) for t in target_ids or ()}
+    retried = 0
+    for target in targets_of(item_id):
+        if wanted and target["id"] not in wanted:
+            continue
+        if target["status"] not in RETRYABLE:
+            continue
+        release_publish_key(target["id"])
+        # The WHERE repeats the guard so a status that changed between the read above and this
+        # write cannot be dragged back to `approved`. `= ANY` rather than `= 'failed'` because a
+        # blocked destination is retryable too: the operator has usually just done the thing
+        # that unblocks it, and the gate re-runs before any HTTP call.
+        q("""UPDATE social_platform_targets SET status = 'approved', last_error = NULL,
+                                                updated_at = now()
+              WHERE id = %s AND status = ANY(%s)""", (target["id"], sorted(RETRYABLE)))
+        q("""INSERT INTO social_approvals (org_id, item_id, target_id, decision, mode, actor_id,
+                                           note)
+             VALUES (%s,%s,%s,'retried','individual',%s,'Returned to approved for another attempt.')""",
+          (org_id, item_id, target["id"], user["id"]))
+        jobs.enqueue("publish_target", {"target_id": target["id"]}, org_id=org_id,
+                     idempotency_key=f"publish:{target['id']}", max_attempts=4)
+        retried += 1
+    _sync_item_status(item_id, org_id)
+    audit("publish_retried", f"item #{item_id}", f"{retried} destination(s)")
+    return retried
+
+
 def recheck_compliance(item_id: int, user, *, body: str | None = None) -> dict:
     """Re-run the gate over the shared text, optionally replacing it first.
 
@@ -1593,40 +1632,10 @@ async def publish_route(item_id: int, request: Request, user=Depends(require_vie
 
 @router.post("/admin/publishing/{item_id}/retry")
 async def retry_route(item_id: int, request: Request, user=Depends(require_viewer)):
-    """Retry a failed destination.
-
-    Returns it to `approved` rather than straight to `publishing`: the approval still stands, and
-    re-entering the publishable set is what lets `publish_target`'s guarded claim do its job. The
-    old idempotency key is cleared so a deliberate retry is not mistaken for a duplicate request.
-    """
-    org_id = require_org()
-    if not is_reviewer(user):
-        raise HTTPException(403, f"Your role ({user['role']}) cannot retry a publication.")
+    require_org()
     form = await request.form()
-    wanted = {int(t) for t in form.getlist("target") if str(t).isdigit()}
-    retried = 0
-    for target in targets_of(item_id):
-        if wanted and target["id"] not in wanted:
-            continue
-        if target["status"] not in RETRYABLE:
-            continue
-        release_publish_key(target["id"])
-        # The WHERE repeats the guard so a status that changed between the read above and this
-        # write cannot be dragged back to `approved`. `= ANY` rather than `= 'failed'` because a
-        # blocked destination is retryable too: the operator has usually just done the thing
-        # that unblocks it, and the gate re-runs before any HTTP call.
-        q("""UPDATE social_platform_targets SET status = 'approved', last_error = NULL,
-                                                updated_at = now()
-              WHERE id = %s AND status = ANY(%s)""", (target["id"], sorted(RETRYABLE)))
-        q("""INSERT INTO social_approvals (org_id, item_id, target_id, decision, mode, actor_id,
-                                           note)
-             VALUES (%s,%s,%s,'retried','individual',%s,'Returned to approved for another attempt.')""",
-          (org_id, item_id, target["id"], user["id"]))
-        jobs.enqueue("publish_target", {"target_id": target["id"]}, org_id=org_id,
-                     idempotency_key=f"publish:{target['id']}", max_attempts=4)
-        retried += 1
-    _sync_item_status(item_id, org_id)
-    audit("publish_retried", f"item #{item_id}", f"{retried} destination(s)")
+    retried = retry(item_id, user,
+                    target_ids=[t for t in form.getlist("target") if str(t).isdigit()] or None)
     return RedirectResponse(f"/admin/publishing/{item_id}?msg=Retrying+{retried}.",
                             status_code=303)
 
