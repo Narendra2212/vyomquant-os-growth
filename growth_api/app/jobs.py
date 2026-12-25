@@ -192,7 +192,11 @@ _SWEEPS: tuple[tuple[str, str], ...] = (("publishing", "sweep_due"),
                                         # finish on their own clock.
                                         ("content_orchestrator", "sweep"),
                                         ("blog", "sweep"),
-                                        ("searchconsole", "sweep"))
+                                        ("searchconsole", "sweep"),
+                                        # Scores published posts per platform and rewrites
+                                        # the playbooks the generators learn from. Throttled
+                                        # inside to once an hour.
+                                        ("feedback", "sweep"))
 
 
 def run_sweeps() -> list[str]:

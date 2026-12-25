@@ -353,7 +353,9 @@ def create_content_run(*, org_id: int, user: dict[str, Any], source_type: str = 
                            "event_type": str(resolved.get("event_type") or ""),
                            "trend_label": str(resolved.get("trend_label") or ""),
                            "auto_approve": bool(auto_approve),
-                           "creative_brief": creative}), len(slots),
+                           "creative_brief": creative,
+                           "playbooks": _playbooks_for(org_id, slots, destinations)}),
+               len(slots),
                brand_required,
                brand_promotion.POLICY_VERSION if brand_required else ""))
 
@@ -409,6 +411,33 @@ def create_content_run(*, org_id: int, user: dict[str, Any], source_type: str = 
               f"{s['format']}/{s['channel'] or '-'}" for s in slots), user=user)
     _recount(run["id"])
     return run_detail(run["id"], org_id) or {"run": run, "outputs": [], "sources": []}
+
+
+def _learned(org_id: int, platforms) -> str:
+    """What the feedback loop learned for these platforms, as prompt text ('' when nothing)."""
+    try:
+        from . import feedback
+        return feedback.guidance(org_id, list(platforms))[0]
+    except Exception:  # noqa: BLE001 - learning is an improvement, never a dependency
+        log.warning("feedback guidance unavailable", exc_info=True)
+        return ""
+
+
+def _playbooks_for(org_id: int, slots: list[dict], destinations: list[dict]) -> dict:
+    """The playbook version per platform this run is generated with, for measuring learning."""
+    from . import feedback
+    platforms: list[str] = [d["platform"] for d in destinations]
+    for slot in slots:
+        if slot["channel"]:
+            platforms.append(slot["channel"])
+        elif slot["format"] == "carousel":
+            platforms.extend(feedback.CAROUSEL_PLATFORMS)
+        elif slot["format"] == "video":
+            platforms.extend(feedback.VIDEO_PLATFORMS)
+    try:
+        return feedback.guidance(org_id, platforms)[1]
+    except Exception:  # noqa: BLE001
+        return {}
 
 
 def _starts_fast(output: dict[str, Any]) -> bool:
@@ -513,7 +542,8 @@ def _generate_draft(run: dict[str, Any], output: dict[str, Any]) -> tuple[str, i
 
     channel = output["channel"] or "blog"
     topic = run["topic"] or ""
-    direction = _direction_for(run)
+    direction = "\n\n".join(p for p in (_direction_for(run),
+                                          _learned(run["org_id"], [channel])) if p)
     title, body = topic[:240], ""
     try:
         if output["format"] == "article" or channel == "blog":
@@ -673,13 +703,19 @@ def _generate_destination_post(run: dict[str, Any],
         look=str(cfg.get("theme") or ""),
         voice=str(cfg.get("voice") or ""),
         ai_style=str(cfg.get("ai_style") or ""),
-        direction=_direction_for(run),
+        direction="\n\n".join(p for p in (_direction_for(run),
+                                           _learned(run["org_id"], _dest_platforms(run))) if p),
     )
     # `run_once` returns the plan row, but a caller that has substituted its own generator may
     # return anything. Without an id the output is still correctly 'generating' -- it just has no
     # artefact for `reconcile_run` to follow, which is the right outcome for a stand-in.
     plan_id = plan.get("id") if isinstance(plan, dict) else None
     return "generating", (int(plan_id) if plan_id else None)
+
+
+def _dest_platforms(run: dict[str, Any]) -> list[str]:
+    names = (run.get("editorial_brief") or {}).get("destination_names") or []
+    return [str(n).split(" · ", 1)[0] for n in names if n]
 
 
 def _source_of(run: dict[str, Any]) -> dict[str, Any] | None:
@@ -750,6 +786,10 @@ def _generate_video(run: dict[str, Any], output: dict[str, Any]) -> tuple[str, i
             direction = (direction + "\n\n" + brand_promotion.instruction_for(
                 "video", category=str(brief.get("category") or ""))).strip()[:8000]
 
+    from . import feedback
+    learned = _learned(run["org_id"], [*_dest_platforms(run), *feedback.VIDEO_PLATFORMS])
+    if learned:
+        direction = (direction + "\n\n" + learned).strip()[:8000]
     project = video.create_project(
         org_id=run["org_id"],
         topic=(run["topic"] or "")[:300],
@@ -794,6 +834,11 @@ def _generate_carousel(run: dict[str, Any], output: dict[str, Any]) -> tuple[str
     if creative:
         from .crypto_news import creative_brief
         context += "\n\n" + creative_brief.instruction(creative, "carousel")
+    from . import feedback
+    learned = _learned(run["org_id"], [*(d for d in _dest_platforms(run)),
+                                       *feedback.CAROUSEL_PLATFORMS])
+    if learned:
+        context += "\n\n" + learned
     copy: dict[str, Any] = {}
     attempts = 0
     while attempts < 2 and not copy:

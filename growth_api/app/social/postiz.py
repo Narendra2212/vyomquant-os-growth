@@ -489,6 +489,71 @@ def publish(target: dict, dest: dict | None = None) -> dict:
                       "re-checked automatically; nothing will be posted twice.")}
 
 
+def _postiz_post_id(target: dict) -> str:
+    """The Postiz post id a target was published as, from its publish record."""
+    for row in posts_of(target["id"]):
+        rid = str(row.get("provider_request_id") or "")
+        if rid.startswith("postiz:"):
+            return rid.split(":", 1)[1]
+    ext = str(target.get("external_post_id") or "")
+    return ext.split(":", 1)[1] if ext.startswith("postiz:") else ""
+
+
+#: Postiz metric labels -> the vocabulary `feedback` reads. Unknown labels are kept, lower-cased.
+_LABELS = {"impressions": "impressions", "views": "views", "video views": "views",
+           "reach": "reach", "likes": "likes", "reactions": "reactions",
+           "comments": "comments", "replies": "comments", "shares": "shares",
+           "reposts": "reposts", "retweets": "reposts", "saves": "saves",
+           "bookmarks": "saves", "clicks": "clicks", "link clicks": "clicks",
+           "engagement": "engagement", "engagements": "engagement"}
+
+
+def post_metrics(target: dict, dest: dict | None = None):
+    """Engagement for a post that was published through Postiz, from Postiz's own analytics.
+
+    Postiz answers `GET /public/v1/analytics/post/{id}` with one series per metric (label plus
+    daily data points), or `{"missing": true}` when the platform has not reported a post id yet.
+    The largest value of each series is taken: the points are running totals for most
+    platforms, and the largest is the latest for those that are not.
+    """
+    from . import Metrics
+
+    post_id = _postiz_post_id(target)
+    if not post_id:
+        return Metrics(False, "No Postiz post id is recorded for this destination.")
+    if not enabled():
+        return Metrics(False, "Postiz is not configured (POSTIZ_API_KEY / POSTIZ_API_URL).")
+    try:
+        body = _call(f"/public/v1/analytics/post/{post_id}?date=30", timeout=20).body
+    except connectors.ConnectorError as exc:
+        return Metrics(False, f"Postiz analytics: {exc}")
+    if isinstance(body, dict) and body.get("missing"):
+        return Metrics(False, "Postiz has no platform post id for this post yet; its analytics "
+                              "start once the platform reports one.")
+    series = body if isinstance(body, list) else (body.get("data") if isinstance(body, dict)
+                                                  else None)
+    values: dict[str, int] = {}
+    for row in series or []:
+        if not isinstance(row, dict):
+            continue
+        label = str(row.get("label") or row.get("name") or "").strip().lower()
+        if not label:
+            continue
+        points = [p.get("total") if isinstance(p, dict) else p for p in (row.get("data") or [])]
+        nums = []
+        for p in points:
+            try:
+                nums.append(int(float(p)))
+            except (TypeError, ValueError):
+                continue
+        if nums:
+            values[_LABELS.get(label, label.replace(" ", "_"))] = max(nums)
+    if not values:
+        return Metrics(False, "Postiz returned no analytics for this post (the platform may not "
+                              "expose post-level figures through Postiz).")
+    return Metrics(True, "", values)
+
+
 def route(native: Provider) -> Provider:
     """Wrap a native provider so Postiz destinations, and unconfigured platforms, use Postiz."""
     from dataclasses import replace
@@ -522,14 +587,22 @@ def route(native: Provider) -> Provider:
     def _metrics(target: dict, dest: dict | None = None):
         from . import Metrics
         dest = dest if dest is not None else destination_of(target)
-        if is_postiz_destination(dest) or str(target.get("external_post_id") or "").startswith(
-                "postiz:"):
-            return Metrics(False, "Engagement for posts sent through Postiz is in Postiz's "
-                                  "analytics.")
+        if is_postiz_destination(dest) or _postiz_post_id(target):
+            # Sent through Postiz: Postiz's analytics first, then the platform's own API when
+            # the post has a native id and this application holds its own credentials.
+            got = post_metrics(target, dest)
+            if got.available or not native.metrics:
+                return got
+            ext = str(target.get("external_post_id") or "")
+            if ext and not ext.startswith("postiz:"):
+                own = native.metrics(target, dest)
+                if own.available:
+                    return own
+            return got
         return native.metrics(target, dest) if native.metrics else Metrics(False, "")
 
     return replace(native, publish=_publish, verify=_verify, readiness=_readiness,
-                   metrics=_metrics if native.metrics else None,
+                   metrics=_metrics,
                    modes=tuple(dict.fromkeys(native.modes + ("postiz",))))
 
 
@@ -540,7 +613,8 @@ def route(native: Provider) -> Provider:
 def postiz_only_providers() -> list[Provider]:
     """A provider for each platform this application reaches only through Postiz."""
     return [Provider(key=key, label=label, publish=publish, verify=verify,
-                     readiness=(lambda k=key: readiness(k)), modes=("postiz",))
+                     readiness=(lambda k=key: readiness(k)), modes=("postiz",),
+                     metrics=post_metrics)
             for key, (_idents, label) in POSTIZ_ONLY.items()]
 
 
