@@ -1614,5 +1614,9 @@ def pipeline_results(user=Depends(require_viewer)):
 {f"<div class=tl>{''.join(events)}</div>" if events else '<div class=empty>No posts yet.</div>'}</div>
 </div>
 <p class=muted>Engagement and clicks per post are on the
-<a href="/admin/social/analytics">Analytics</a> tab.</p>"""
+<a href="/admin/social/analytics">Analytics</a> tab.</p>
+<div class=card style="margin-top:12px"><b>What the AI learned</b>
+<p class=muted style="margin:4px 0 8px">Real results from every platform become a playbook the
+generators follow for the next posts.</p>
+<a class=btn href="/admin/pipeline/results/learning">See what it learned &rarr;</a></div>"""
     return _page("Results", "results", body, user, org_id)

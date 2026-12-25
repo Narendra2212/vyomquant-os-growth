@@ -217,6 +217,19 @@ def _usable_destinations(plan: dict) -> tuple[list[dict], list[str]]:
     return chosen, skipped
 
 
+def _learned_for(dests: list[dict], platform: str) -> str:
+    """The feedback loop's playbook for this platform ('' when nothing is learned yet)."""
+    org_id = next((int(d["org_id"]) for d in dests if d.get("org_id")), 0)
+    if not org_id:
+        return ""
+    try:
+        from . import feedback
+        text = feedback.guidance(org_id, platform)[0]
+        return f"\n\n{text}" if text else ""
+    except Exception:  # noqa: BLE001 - learning never blocks a draft
+        return ""
+
+
 def _draft_all(topic: str, angle: str, dests: list[dict], *, context: str = "",
                fixed: dict | None = None) -> tuple[list[dict], list[str]]:
     """One draft per platform, fanned out to every destination on it.
@@ -231,7 +244,8 @@ def _draft_all(topic: str, angle: str, dests: list[dict], *, context: str = "",
     if platforms:
         with ThreadPoolExecutor(max_workers=min(6, len(platforms))) as pool:
             drafts = {p: (d, err) for p, d, err in pool.map(
-                lambda p: _generate(topic + context, angle, p), platforms)}
+                lambda p: _generate(topic + context + _learned_for(dests, p), angle, p),
+                platforms)}
     entries, failed = [], []
     for dest in dests:
         platform = dest["platform"]
@@ -584,6 +598,11 @@ def autopilot_carousel_job(job: dict) -> dict:
             context = news["context"] + ("\n\n" + context if context else "")
         # Only an evidence-bearing run passes context, so an evergreen plan calls the writer
         # exactly as it always has.
+        from . import feedback
+        learned = feedback.guidance(plan["org_id"], [*(d["platform"] for d in chosen),
+                                                     *feedback.CAROUSEL_PLATFORMS])[0]
+        if learned:
+            context = (context + "\n\n" + learned).strip()
         copy = (carousel_copy(run["topic"], run["angle"], context=context) if context
                 else carousel_copy(run["topic"], run["angle"]))
         slides = copy["slides"]
@@ -658,6 +677,10 @@ def _start_video(plan: dict, user: dict, topic: str, angle: str, skipped: list[s
             return {"failed": "news story unusable", "reason": str(exc)[:300]}
         direction = (news["context"] + ("\n\n" + direction if direction else ""))[:8000]
         extra = news["artefacts"]
+    from . import feedback
+    learned = feedback.guidance(plan["org_id"], list(feedback.VIDEO_PLATFORMS))[0]
+    if learned:
+        direction = (direction + "\n\n" + learned).strip()[:8000]
     project = video.create_project(org_id=plan["org_id"], topic=topic, pillar=angle,
                                    created_by=user["id"],
                                    approve_script=bool(plan.get("approve_script")),

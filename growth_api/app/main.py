@@ -19,7 +19,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
 from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse
 from pydantic import BaseModel
 
-from . import (affiliates, autopilot, blog, blogui, engageui, knowledge, postizui, publicapi, reviewui, storyboardui, engines, workspaces, legal, pipeline, compliance, creative, dashboard, ingest, integrations, jobs, launch,
+from . import (affiliates, feedbackui, autopilot, blog, blogui, engageui, knowledge, postizui, publicapi, reviewui, storyboardui, engines, workspaces, legal, pipeline, compliance, creative, dashboard, ingest, integrations, jobs, launch,
                llm, linking, mailer, media, notify, obsdevice, portal, products, publishing,
                readiness, referrals, saaslink, socialui, studio, tasks, team,
                videostudio)
@@ -186,6 +186,8 @@ app.include_router(publishing.router)
 app.include_router(socialui.router)
 app.include_router(autopilot.router)
 app.include_router(pipeline.router)
+# Results -> What the AI learned: the feedback loop from post results to the generators.
+app.include_router(feedbackui.router)
 app.include_router(legal.router)
 app.include_router(blog.router)
 app.include_router(blogui.router)

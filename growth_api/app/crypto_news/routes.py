@@ -766,7 +766,7 @@ def crypto_news_sources_page(msg: str = "", error: str = "", user=Depends(requir
     if is_admin:
         add_form = """<div class=card>
   <h2>Add New Source</h2>
-  <form method=post action="/admin/crypto-news/sources">
+  <form method=post action="/admin/crypto-news/sources/new">
     <div class=row>
       <div style="flex:1;min-width:180px"><label>Name</label><input name=name required placeholder="Example Crypto News"></div>
       <div style="flex:2;min-width:240px"><label>Feed URL (HTTP/HTTPS)</label><input name=feed_url required placeholder="https://example.com/rss"></div>
@@ -815,7 +815,7 @@ def ui_ingest_all(user=Depends(require_admin)):
     return RedirectResponse(f"/admin/crypto-news?msg={quote_plus(msg)}", status_code=303)
 
 
-@router.post("/admin/crypto-news/sources")
+@router.post("/admin/crypto-news/sources/new")
 def ui_add_source(
     name: str = Form(...),
     feed_url: str = Form(...),
