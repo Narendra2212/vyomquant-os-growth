@@ -38,14 +38,15 @@ setting was changed during the audit itself.
 
 - **Media worker:** removed the security group's internet-open 80/443 rules (`sg-033c1b891765c8654`, attached only to the worker). It now has no inbound rules. Verified afterwards: the worker still reaches the database and its heartbeat is fresh.
 - **Lightsail web host:** port 22 is now limited to the `lightsail-connect` range (browser SSH). 80/443 are unchanged, and 5432 still allows the VPC only. Verified afterwards: `/health` 200, `/login` 200, SSM commands still work.
+- **CloudTrail:** trail `vyomquant-account-trail`, multi-region with global service events and log-file validation (tampering is detectable). It writes to `vyomquant-cloudtrail-273709947018`: private, encrypted, versioned, https only, writable by this trail alone, logs kept 365 days.
+- **GuardDuty:** enabled in ap-south-1 and us-east-1, publishing findings every 15 minutes. Covers CloudTrail, DNS, VPC flow logs, S3 data events and EBS malware scanning. Findings appear in the GuardDuty console; email alerting is not set up yet.
 - **Dependencies:** FastAPI 0.115 → 0.168 (Starlette 0.46.2 → 1.11), which closes all 14 Starlette advisories. Approved, although `growth_api/requirements.txt` is normally on the do-not-modify list.
 
 ## Still needs your approval (production or account-wide changes)
 
 | # | Risk | Change |
 |---|---|---|
-| 3 | **No CloudTrail**: no record of who did what in the account | One multi-region trail to an encrypted, private bucket (management events; the first trail is free, plus small S3 storage) |
-| 4 | **No GuardDuty**: no detection of stolen keys, crypto-mining or port scans | Enable in ap-south-1 and us-east-1 (30-day free trial, then a few dollars a month at this size) |
+| 4b | GuardDuty findings alert nobody | An EventBridge rule sending medium and high findings to an SNS email topic (needs the address to notify) |
 | 5 | No **account-level S3 public-access block** | Turn it on (every bucket already blocks; this stops a future mistake) |
 | 6 | **EBS default encryption off** | Turn it on in both regions (affects new volumes only) |
 | 8 | Two IAM users with **AdministratorAccess and long-lived keys, no MFA**: `vq-deployer` (last used 5 Dec) and `vyomquant-migration` (8 Dec) | Deactivate `vyomquant-migration` if the migration is finished; scope `vq-deployer` down, or move it to a role. Add MFA to people's users |
