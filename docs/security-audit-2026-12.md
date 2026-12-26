@@ -1,0 +1,54 @@
+# Security audit, December 2026
+
+Scope: the Growth OS app (code and dependencies), the Lightsail web host, the media worker, the
+Postiz host, and AWS account `273709947018`. Each check was run against the live systems. No
+setting was changed during the audit itself.
+
+## Already sound (verified)
+
+| Area | Finding |
+|---|---|
+| Passwords | scrypt with a per-user salt |
+| Login | failed attempts throttled (15-minute window); audit log |
+| Session cookie | `HttpOnly`, `Secure` over https, `SameSite=Lax` (blocks most cross-site form forgery) |
+| SQL | every flagged f-string checked: whitelisted sort orders and field names, constants, or env; user values always `%s` parameters |
+| API key | compared in constant time |
+| Webhooks | https only; hosts resolving to private, loopback or link-local addresses refused (SSRF) |
+| RSS | feeds with `DOCTYPE`/`ENTITY` rejected before parsing (XXE, billion laughs) |
+| Social tokens | encrypted at rest (Fernet), never rendered |
+| Web host | Postgres bound only to the private address and reachable only from the VPC; n8n, listmonk and Uptime Kuma bound to localhost; only the Growth OS site is proxied |
+| SSH (web host) | keys only, no passwords; fail2ban on sshd; automatic security updates enabled |
+| Postiz host | only 80/443 reachable; registration disabled; databases not exposed |
+| EC2 metadata | IMDSv2 required on the worker and Postiz instances |
+| S3 | every bucket blocks public access and is encrypted |
+| Root account | MFA on, no access keys |
+
+## Fixed in code (this change)
+
+- **Security headers on every response** (`main.SECURITY_HEADERS`):
+  - `X-Frame-Options: DENY` and CSP `frame-ancestors 'none'` (clickjacking);
+  - `nosniff`, a strict referrer policy, a permissions policy, and COOP;
+  - a CSP that allows scripts, styles and connections only from this site;
+  - HSTS for a year over https.
+
+  Routes that set their own value keep it.
+- **Caddy:** no `Server` banner. On the Postiz host: HSTS, nosniff, `SAMEORIGIN` framing and the referrer policy.
+
+## Needs your approval (production or account-wide changes)
+
+| # | Risk | Change |
+|---|---|---|
+| 1 | The media worker's security group allows **80/443 from the whole internet**, but the worker serves no traffic | Remove those two inbound rules (outbound, SSM and the VPC database link are unaffected) |
+| 2 | Lightsail **SSH open to the internet** (deploys use SSM) | Restrict port 22 to the Lightsail browser-SSH range |
+| 3 | **No CloudTrail**: no record of who did what in the account | One multi-region trail to an encrypted, private bucket (management events; the first trail is free, plus small S3 storage) |
+| 4 | **No GuardDuty**: no detection of stolen keys, crypto-mining or port scans | Enable in ap-south-1 and us-east-1 (30-day free trial, then a few dollars a month at this size) |
+| 5 | No **account-level S3 public-access block** | Turn it on (every bucket already blocks; this stops a future mistake) |
+| 6 | **EBS default encryption off** | Turn it on in both regions (affects new volumes only) |
+| 7 | **Starlette 0.46.2 has 14 published advisories** (fixed in newer releases) | Upgrade FastAPI/Starlette in `growth_api/requirements.txt`, which is on the do-not-modify list |
+| 8 | Two IAM users with **AdministratorAccess and long-lived keys, no MFA**: `vq-deployer` (last used 5 Dec) and `vyomquant-migration` (8 Dec) | Deactivate `vyomquant-migration` if the migration is finished; scope `vq-deployer` down, or move it to a role. Add MFA to people's users |
+| 9 | `github-actions` has two active keys. Deploys use the keyless OIDC role, but one key was used 15 Dec for CloudFront | Find which pipeline uses the CloudFront key, move it to OIDC, then delete both keys |
+| 10 | Both container images **run as root** | Add a non-root user to the Dockerfiles, after a staging test of file permissions |
+
+**Outside this platform** (other projects in the account, not changed): four `launch-wizard` and
+`unity` security groups with SSH open to the world, and one us-east-1 instance with IMDSv1
+allowed (`AeroraADP24-IsaacSim-Worker`).

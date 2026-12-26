@@ -1,5 +1,14 @@
 {$POSTIZ_DOMAIN} {
 	encode gzip
+	# Hardening headers for the Postiz UI: HTTPS only for a year, no MIME sniffing, no
+	# framing by other sites, no referrer leak to other origins, and no Server banner.
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "SAMEORIGIN"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		-Server
+	}
 	request_body {
 		max_size 1GB
 	}

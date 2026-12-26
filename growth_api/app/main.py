@@ -23,7 +23,7 @@ from . import (affiliates, feedbackui, autopilot, blog, blogui, engageui, knowle
                llm, linking, mailer, media, notify, obsdevice, portal, products, publishing,
                readiness, referrals, saaslink, socialui, studio, tasks, team,
                videostudio)
-from .auth import audit, bootstrap_owner, current_user
+from .auth import audit, bootstrap_owner, current_user, is_https
 from .ui import admin_page
 from .common import (APP_URL, AUTO_APPROVE_ACTIVATION, DAILY_SEND_CAP, EVENT_SECRET,
                      MIN_CREATOR_SCORE, require_editor, require_key, save_draft)
@@ -141,6 +141,38 @@ app = FastAPI(
     redoc_url="/redoc" if _EXPOSE_DOCS else None,
     openapi_url="/openapi.json" if _EXPOSE_DOCS else None,
 )
+
+
+#: Sent on every response. The pages load nothing from other origins (no CDN scripts, fonts or
+#: styles), so scripts, styles and connections are limited to this site; inline script and
+#: style stay allowed because the server-rendered pages use them. Images and media may come from
+#: https (presigned S3 links, platform thumbnails). Nothing may frame the app (clickjacking).
+SECURITY_HEADERS = {
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+    "Referrer-Policy": "strict-origin-when-cross-origin",
+    "Permissions-Policy": "camera=(), microphone=(), geolocation=(), payment=(), usb=()",
+    "Cross-Origin-Opener-Policy": "same-origin",
+    "Content-Security-Policy": (
+        "default-src 'self'; script-src 'self' 'unsafe-inline'; "
+        "style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; "
+        "media-src 'self' blob: https:; font-src 'self' data:; connect-src 'self'; "
+        "object-src 'none'; base-uri 'self'; frame-ancestors 'none'"),
+}
+
+
+@app.middleware("http")
+async def _security_headers(request: Request, call_next):
+    """Hardening headers on every response, without overriding a route that set its own."""
+    response = await call_next(request)
+    for name, value in SECURITY_HEADERS.items():
+        response.headers.setdefault(name, value)
+    if is_https(request):
+        # Browsers then refuse plain http for this host for a year, so a network attacker
+        # cannot strip TLS on a later visit.
+        response.headers.setdefault("Strict-Transport-Security",
+                                    "max-age=31536000; includeSubDomains")
+    return response
 
 
 @app.middleware("http")
