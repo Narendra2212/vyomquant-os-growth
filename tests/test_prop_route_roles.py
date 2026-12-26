@@ -45,6 +45,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 from growth_api.app import auth, main, migrate  # noqa: E402
 from growth_api.app.auth import ROLE_RANK  # noqa: E402
 from growth_api.app.db import one, q  # noqa: E402
+from tests._routes import flat_routes  # noqa: E402
 
 _RUN = secrets.token_hex(4)
 
@@ -149,7 +150,7 @@ def _needs_device_token(route):
     return False
 
 
-ROUTES = [r for r in main.app.routes if getattr(r, "path", None) and hasattr(r, "methods")]
+ROUTES = [r for r in flat_routes(main.app) if getattr(r, "path", None) and hasattr(r, "methods")]
 
 
 def _classify(route):

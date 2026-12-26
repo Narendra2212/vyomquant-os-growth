@@ -47,6 +47,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 
 from growth_api.app import auth, jobs, main, migrate, nav, video, videostudio  # noqa: E402
 from growth_api.app.db import one, q  # noqa: E402
+from tests._routes import flat_routes  # noqa: E402
 
 _RUN = secrets.token_hex(4)
 
@@ -112,7 +113,7 @@ class TestReachability:
     def test_the_router_is_mounted(self):
         """Stated against the live route table rather than the import, because an import that
         is never passed to `include_router` is exactly the failure that existed."""
-        paths = {r.path for r in main.app.routes if getattr(r, "path", None)}
+        paths = {r.path for r in flat_routes(main.app) if getattr(r, "path", None)}
         assert "/admin/video" in paths
         assert "/admin/video/new" in paths
         assert "/admin/video/{project_id}" in paths
@@ -245,7 +246,7 @@ class TestAuthorisation:
         from growth_api.app.auth import ROLE_RANK
 
         def declared(path, method):
-            for route in main.app.routes:
+            for route in flat_routes(main.app):
                 if getattr(route, "path", None) == path and method in (route.methods or set()):
                     for dep in _all_deps(route):
                         call = getattr(dep, "call", None)
