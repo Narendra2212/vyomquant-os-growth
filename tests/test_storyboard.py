@@ -17,6 +17,7 @@ from tests.test_social_meta import clean, migrated, user  # noqa: F401
 from growth_api.app import (gpumedia, hyperframes, jobs, llm, storage,  # noqa: E402
                             storyboard, storyboardui, video, voxcpm)
 from growth_api.app.db import one, q  # noqa: E402
+from tests._routes import flat_routes  # noqa: E402
 
 FFMPEG = shutil.which("ffmpeg") is not None
 
@@ -470,7 +471,7 @@ def test_voxcpm_speaks_through_the_openai_style_endpoint(monkeypatch, tmp_path, 
 def test_storyboard_ui_module_is_routed_before_project_pages():
     from growth_api.app import main
 
-    paths = [getattr(r, "path", "") for r in main.app.routes]
+    paths = [getattr(r, "path", "") for r in flat_routes(main.app)]
     assert paths.index("/admin/video/scene/{scene_id}/{what}") < paths.index(
         "/admin/video/{project_id}")
     assert storyboardui.router

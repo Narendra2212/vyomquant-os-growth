@@ -33,6 +33,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 from growth_api.app import main, nav, registry  # noqa: E402
 from growth_api.app.auth import ROLE_RANK  # noqa: E402
 from growth_api.app.db import q  # noqa: E402
+from tests._routes import flat_routes  # noqa: E402
 
 from nav_strategies import ROLES, entries  # noqa: E402
 
@@ -72,7 +73,7 @@ def registries(min_size=1, max_size=5):
 
 GET_ROUTES = tuple(
     route
-    for route in main.app.routes
+    for route in flat_routes(main.app)
     if hasattr(route, "path_regex") and "GET" in (getattr(route, "methods", None) or set())
 )
 

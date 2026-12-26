@@ -1,5 +1,10 @@
 # Automatic HTTPS (Let's Encrypt). Point both DNS A records at this server first.
 {$GROWTH_DOMAIN} {
+	header {
+		# The app sets the security headers itself (main.SECURITY_HEADERS); this only stops the
+		# proxy advertising what it is.
+		-Server
+	}
 	reverse_proxy growth-api:8080
 }
 
