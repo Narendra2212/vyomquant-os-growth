@@ -13,6 +13,13 @@ were approved and published here and are not on the website yet. The website tre
 text: it refuses HTML, linked images, scripts, and links in the text to anything but its own public
 pages.
 
+## Approving hands the article over
+
+Approving a blog article sends it to the website, on the Blog page (*Approve and publish*) and on the
+Review page alike. "Published" here means it is on the feed. The website collects one article an
+hour (at :41), checks it, builds and tests the site, and deploys; the page appears after that, and
+the Blog page shows *The page is on the website* once Growth OS has seen it there.
+
 ## The Blog page
 
 **Content pipeline -> Create -> Blog** (`/admin/pipeline/blog`) is where articles are made:
