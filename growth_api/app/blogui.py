@@ -781,7 +781,7 @@ def approve_route(target_id: int, user=Depends(require_viewer)):
         return _back(here, error=why)
     if not result["auto_published"]:
         _publish(target, org)
-    return _back(here, "Approved. The website collects it on its next hourly run.")
+    return _back(here, "Approved and handed to the website. Its next collection run picks it up, checks, builds and deploys it.")
 
 
 @router.post("/admin/pipeline/blog/{target_id}/publish")
@@ -797,7 +797,7 @@ def publish_route(target_id: int, user=Depends(require_viewer)):
         _publish(target, org)
     else:
         return _back(here, error="This article is not approved.")
-    return _back(here, "The website collects it on its next hourly run.")
+    return _back(here, "Handed to the website. Its next collection run picks it up, checks, builds and deploys it.")
 
 
 @router.post("/admin/pipeline/blog/{target_id}/cancel")

@@ -500,7 +500,7 @@ def details_html(target: dict) -> str:
         live = ((post or {}).get("response_metadata") or {}).get("live_at")
         state = ('<div class=muted style="margin-top:8px">The page is on the website.</div>' if live
                  else '<div class=warnbox style="margin-top:8px">Handed to the website. The page '
-                      'appears after the website\u2019s own checks, usually within two hours.</div>')
+                      'appears after the website\u2019s next collection run, its checks and its deploy. You are notified when it is there.</div>')
     rows += [("Slides", f"{len(article['slides'])} above the text")] if "slides" in article else []
     rows += [("Pictures", ", ".join(f["title"] for f in article["figures"]))] \
         if "figures" in article else []

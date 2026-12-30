@@ -13,6 +13,14 @@ were approved and published here and are not on the website yet. The website tre
 text: it refuses HTML, linked images, scripts, and links in the text to anything but its own public
 pages.
 
+## Approving hands the article over
+
+Approving a blog article sends it to the website, on the Blog page (*Approve and publish*) and on the
+Review page alike. "Published" here means it is on the feed. The website collects one article per
+run of its *16 Publish Article* workflow (scheduled hourly at :41, but GitHub often runs it only every
+few hours), checks it, builds and tests the site, and deploys; the page appears after that, and
+the Blog page shows *The page is on the website* once Growth OS has seen it there.
+
 ## The Blog page
 
 **Content pipeline -> Create -> Blog** (`/admin/pipeline/blog`) is where articles are made:
@@ -157,7 +165,7 @@ question in the title, does the code run?
 policy, approval alone is enough. Plans with auto-approve schedule the article themselves.
 
 "Published" here means handed to the website. The page follows after the website's own build and
-tests, usually within two hours. Reviewers are notified when it is there, and once if it is still
+tests. Reviewers are notified when it is there, and once if it is still
 missing after 12 hours; the website's *Publish article* workflow then says why.
 
 ## What the generator does

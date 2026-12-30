@@ -484,11 +484,32 @@ def review_approve(item_id: int, user=Depends(require_viewer)):
     result = publishing.approve(item_id, user, mode="bulk", note="Approved on the review page.")
     if not result["approved"] and result["refused"]:
         return _back(item_id, error=result["refused"][0]["reason"])
-    msg = f"Approved {len(result['approved'])} destination(s). Connected platforms post now."
+    blog_queued = _send_blog_articles(item_id, result.get("auto_published") or [])
+    msg = f"Approved {len(result['approved'])} destination(s)."
+    if blog_queued:
+        msg += " The website blog collects the article on its next run."
     if result["refused"]:
         msg += f" {len(result['refused'])} could not be approved: " + \
                "; ".join(r["reason"] for r in result["refused"][:2])
     return _back(item_id, msg=msg)
+
+
+def _send_blog_articles(item_id: int, already: list[int]) -> int:
+    """Queue the blog articles this approval just approved, as the Blog page's button does.
+
+    For the blog, publishing only puts the article on the feed the website collects; the website
+    checks, builds and tests it before a page exists. Approving here used to stop at "approved",
+    so the article never reached the website.
+    """
+    from . import blogui  # the Blog page owns how an article is handed over
+    rows = q("""SELECT * FROM social_platform_targets
+                 WHERE item_id = %s AND platform = 'blog' AND status = 'approved'""", (item_id,))
+    sent = 0
+    for target in rows:
+        if target["id"] not in already:
+            blogui._publish(target, target["org_id"])
+        sent += 1
+    return sent
 
 
 @router.post("/admin/review/{item_id}/changes")
