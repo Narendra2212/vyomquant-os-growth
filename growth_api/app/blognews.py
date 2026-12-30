@@ -132,6 +132,13 @@ def story_problem(story: dict | None) -> str:
     return ""
 
 
+def publish_by(story: dict | None):
+    """When this story stops qualifying for its age, or None."""
+    if not story or not story.get("latest_seen_at"):
+        return None
+    return story["latest_seen_at"] + timedelta(hours=MAX_AGE_HOURS)
+
+
 def load(story_id: int, org_id: int) -> dict:
     """The story, its sources and the text the writer may use. Raises ValueError with a reason."""
     from .crypto_news import clustering
