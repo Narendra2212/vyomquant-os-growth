@@ -97,7 +97,10 @@ below 8, any finding of the script, or an edit after the review keeps an article
 automatically. None of it stops a person from approving.
 
 The search checklist (`blogseo`) covers what a search engine needs to place a page: the phrase in the
-title, opening and headings, lengths, internal links, common questions, pictures. It makes an article
+title, opening and headings, lengths, internal links, common questions, pictures. It also covers what answer engines (Google's AI Overviews, ChatGPT, Perplexity) quote: an opening
+paragraph of 40 to 80 words before the first heading that answers on its own, at least one heading
+phrased as a reader's question, and, for news, a title in our own words rather than a report's
+headline. It makes an article
 eligible to rank. It does not make it rank, and nothing here can promise a position.
 
 ## Feedback
@@ -119,6 +122,8 @@ eligible to rank. It does not make it rank, and nothing here can promise a posit
   does not name its publishers, and sentences copied from a report.
 - Sources come from the news database, never from the model, and are linked under the article.
 - **A person always approves news.** No plan can do it, whatever its settings.
+  The article's page shows the approval deadline: three days after the latest report. After it, the
+  article can no longer be published.
 - One story makes one article.
 
 ## Set-up

@@ -27,6 +27,12 @@ def has(text: str, phrase: str) -> bool:
     return bool(wanted) and wanted <= _stems(text)
 
 
+def headline_like(title: str, headline: str) -> bool:
+    """Whether a title is most of a report's headline: four in five of its words, in any form."""
+    mine, theirs = _stems(title), _stems(headline)
+    return len(mine) >= 3 and len(mine & theirs) >= 0.8 * len(mine)
+
+
 def word_count(body: str) -> int:
     text = re.sub(r"^ {0,3}(`{3,}|~{3,}).*?^ {0,3}\1", "", body.replace(compliance.ASCI_FULL, ""), flags=re.S | re.M)
     return sum(1 for w in blogfigures.strip(text).split() if re.search(r"\w", w))
@@ -70,6 +76,21 @@ def check(article: dict, brief: dict | None, others: set[str] | None = None) -> 
         section = body.split(f"## {QUESTIONS}", 1)
         add(len(section) == 2 and len(re.findall(r"^### ", section[-1], re.M)) >= 3, "It answers common questions",
             f"Add a section \u201c## {QUESTIONS}\u201d with at least three ### questions and short answers.")
+    opening = blogfigures.strip(body.split("\n## ", 1)[0] if not body.lstrip().startswith("## ") else "")
+    lead = sum(1 for w in opening.split() if re.search(r"\w", w))
+    add(30 <= lead <= 140, "It opens with a direct answer",
+        f"Open with one paragraph of 40 to 80 words before the first heading that answers the "
+        f"{'news' if news else 'question'} on its own. Search engines and AI assistants quote it."
+        + (f" The opening now has {lead} words." if lead else ""))
+    asked = [h for h in re.findall(r"^#{2,3} (.+)$", body, re.M) if h.rstrip().endswith("?")]
+    add(asked, "A heading asks a reader's question",
+        "Word at least one ## heading as the question a reader would ask.")
+    if news:
+        copied = [x.get("title") or "" for x in article.get("sources") or [] if headline_like(
+            article["title"], x.get("title") or "")]
+        add(not copied, "The title is ours, not a report's headline",
+            f"Write the title in our own words. It repeats the headline \u201c{copied[0]}\u201d."
+            if copied else "")
     pictures = len(article.get("figures") or [])
     add(pictures >= (1 if news else 2), f"It has pictures ({pictures})", "Add pictures that explain something.")
     add(article.get("slides"), "It has slides", "Add slides with the main points.")
