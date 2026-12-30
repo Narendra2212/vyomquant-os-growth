@@ -487,7 +487,7 @@ def review_approve(item_id: int, user=Depends(require_viewer)):
     blog_queued = _send_blog_articles(item_id, result.get("auto_published") or [])
     msg = f"Approved {len(result['approved'])} destination(s)."
     if blog_queued:
-        msg += " The website blog collects the article on its next hourly run."
+        msg += " The website blog collects the article on its next run."
     if result["refused"]:
         msg += f" {len(result['refused'])} could not be approved: " + \
                "; ".join(r["reason"] for r in result["refused"][:2])
