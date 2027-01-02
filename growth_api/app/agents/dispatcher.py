@@ -42,7 +42,8 @@ def choose(org_id: int, *, text: str, task_type: str = "", agent_key: str = "") 
     if not ranked:
         return Choice(router, "intake", "No rule matched the request.")
     best = ranked[0]
-    if best[0] < 2 or (len(ranked) > 1 and ranked[1][0] == best[0]):
+    # One shared word is enough only when no other agent shares any.
+    if (best[0] < 2 and len(ranked) > 1) or (len(ranked) > 1 and ranked[1][0] == best[0]):
         return Choice(router, "intake", "The request matched no agent clearly.")
     if not _usable(org_id, best[1]):
         return Choice(router, "intake", f"{best[1]} fits best but is not active.")

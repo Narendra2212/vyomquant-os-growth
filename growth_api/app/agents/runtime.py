@@ -446,7 +446,9 @@ class _Worker:
             if outcome["status"] == "partial":
                 self.finish("succeeded", "partially_completed", "Some criteria were not met.",
                             output=outcome, verification=found)
-            self.finish("succeeded", "completed", f"Checked by {found['evaluator']}.", output=outcome,
+            who = "rules in code" if found["evaluator"] == "deterministic" else \
+                found["evaluator"].replace("_", " ")
+            self.finish("succeeded", "completed", f"Checked by {who}.", output=outcome,
                         verification=found)
         if found["verdict"] == "fail" and self.task["execution_mode"] == "model" \
                 and self.state["revisions"] < MAX_REVISIONS:

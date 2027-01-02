@@ -236,6 +236,7 @@ def saas(path: str, **params: Any) -> dict[str, Any]:
     except ToolFailure as exc:
         out = {"data": None, "as_of": "", "gaps": [str(exc)]}
         if exc.code == "not_configured":
+            out["gaps"] = [f"{exc} It needs {' and '.join(saas_client.REQUIRES)}."]
             return out
     with _lock:
         _cache[key] = (time.monotonic() + 60, out)

@@ -76,6 +76,7 @@ WORKFLOWS: tuple[Workflow, ...] = (
               after=("triage", "root_cause"), when="always")),
         inputs={"ticket_id": "Support ticket id", "report": "What the customer reported",
                 "repository": "owner/name of the code"},
+        one_of=("ticket_id", "report"),
         triggers=("command", "event"), data_class="customer_sensitive", priority="high",
         gates=("Each GitHub write", "Merge and release", "Sending the reply")),
     Workflow(
@@ -247,7 +248,7 @@ WORKFLOWS: tuple[Workflow, ...] = (
          Step("work", "chief_of_staff", "work status", "Collect open and late work in code.",
               ("Late and waiting work is listed",), handler="work_status"),
          Step("platform", "incident_reliability_engineer", "platform status",
-              "Collect platform health in code.", ("Health is read, or reported as not available",),
+              "Collect platform health in code.", ("Product health is read",),
               handler="platform_status"),
          Step("brief", "chief_of_staff", "briefing",
               "Write today's one-page briefing from the collected figures. Show a missing figure as "

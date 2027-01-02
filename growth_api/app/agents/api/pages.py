@@ -12,7 +12,7 @@ from ...db import one, q
 from ...orgs import require_org
 from ...ui import esc
 from .. import (approvals, config, definitions, feed, lifecycle, memory, model_router, observability,
-                orchestrator, policy_engine, registry, service, task_instances, tool_registry,
+                orchestrator, policy_engine, providers, registry, service, task_instances, tool_registry,
                 workflows)
 from ..tools import finance, metrics, ops
 from . import widgets as w
@@ -84,7 +84,7 @@ def overview(user=Depends(require_viewer), msg: str = "", error: str = ""):
     figures = w.metrics_table(found["metrics"]) if found["metrics"] is not None else \
         "<div class=empty>Company figures are visible to managers and above.</div>"
     rows, _ = service.tasks(org, state="waiting", size=8)
-    return w.page("AI Company", "overview", f"""{_off()}{stops}{problems}<div class=grid>{cards}</div>
+    return w.page("AI Company", "overview", f"""{_off()}{stops}{problems}<div class=six>{cards}</div>
 <h2>Latest briefing</h2><div class=card>{said}</div>
 <h2>Needs attention</h2><div class=card>{w.task_rows(rows)}</div>
 <h2>Company figures</h2><div class=card>{figures}</div>""", msg=msg, error=error)
@@ -189,7 +189,7 @@ def approval(approval_id: int, user=Depends(require_manager), error: str = ""):
     by = one("SELECT name FROM users WHERE id = %s", (row["decided_by"],)) if row["decided_by"] else None
     ok, why = policy_engine.may_approve(user, row)
     body = "".join(f"<h3>{esc(w.label(k))}</h3><pre class=code>{esc(v)}</pre>" if isinstance(v, str)
-                   else f"<h3>{esc(w.label(k))}</h3>{w.data(v)}" for k, v in row["args"].items())
+                   else f"<h3>{esc(w.label(k))}</h3>{w.data(v)}" for k, v in sorted(row["args"].items(), key=lambda kv: len(str(kv[1]))))
     if row["status"] != "pending":
         act = w.facts([("Decision", w.pill(row["status"])), ("By", esc(by["name"] if by else "nobody")),
                        ("When", w.when(row["decided_at"])), ("Comment", esc(row["comment"] or "none"))])
@@ -278,7 +278,7 @@ def _proof(task: dict, found: dict) -> str:
         [esc(a), '<span class=muted>not checked yet</span>', ""] for a in task["acceptance"]],
         "No criteria.")]
     if check:
-        parts.append(f"<p>Verdict {w.pill(check['verdict'])} by {esc(w.label(check['evaluator']))}"
+        parts.append(f"<p>Verdict {w.pill(check['verdict'])} by {esc(w.EVALUATORS.get(check['evaluator'], w.label(check['evaluator'])))}"
                      + (f", {esc(check['by'])}" if check.get("by") else "") + "</p>")
         problems = "".join(f"<li>{esc(p)}</li>" for p in check.get("problems", []))
         parts.append(f"<ul>{problems}</ul>" if problems else "")
@@ -289,7 +289,7 @@ def _proof(task: dict, found: dict) -> str:
     if found["evaluations"]:
         parts.append("<details><summary>All checks</summary>" + w.table(
             ["Checked by", "Verdict", "Note", "When"],
-            [[esc(w.label(e["evaluator"])), w.pill(e["verdict"]), esc(e["note"][:300]),
+            [[esc(w.EVALUATORS.get(e["evaluator"], w.label(e["evaluator"]))), w.pill(e["verdict"]), esc(e["note"][:300]),
               w.when(e["created_at"])] for e in found["evaluations"]], "") + "</details>")
     return "".join(parts)
 
@@ -514,7 +514,7 @@ def _flow_card(flow: workflows.Workflow, user: dict) -> str:
         if _can(user, "editor") else ""
     gates = f'<p class=muted>People decide: {esc("; ".join(flow.gates))}</p>' if flow.gates else ""
     return f"""<div class=card><h3>{esc(flow.name)}</h3><p>{esc(flow.purpose)}</p>
-<p class=muted>{esc(when)}</p>{gates}<details><summary>{len(flow.steps)} steps</summary><ol>{steps}</ol></details>
+<p class=muted>{esc(when)}</p>{gates}<details><summary>{len(flow.steps)} step{"" if len(flow.steps) == 1 else "s"}</summary><ol>{steps}</ol></details>
 <details><summary>Start it</summary>{act or "<p class=muted>Editors and above can start it.</p>"}</details></div>"""
 
 
@@ -529,6 +529,11 @@ async def start_workflow(key: str, request: Request, user=Depends(require_editor
 
 
 # ----------------------------------------------------------------------------- 2. agents
+
+_LIMITS = {"usd": "US dollars a run", "daily_usd": "US dollars a day", "steps": "Model turns a run",
+           "tool_calls": "Tool calls a run", "concurrency": "Running at once",
+           "output_tokens": "Output tokens a turn", "timeout_seconds": "Seconds a model call"}
+
 
 @router.get(f"{ROOT}/agents", response_class=HTML)
 def workforce(user=Depends(require_viewer), department: str = "", status: str = "",
@@ -573,7 +578,7 @@ def agent_page(key: str, user=Depends(require_viewer), msg: str = "", error: str
         boxes = "".join(
             f'<label class=chk><input type=checkbox name=tools value="{esc(k)}"'
             f'{" checked" if k in conf["tools"] else ""}>{esc(k)}</label>' for k in tool_registry.all_tools())
-        nums = "".join(w.text(f"limit_{k}", w.label(k).capitalize(), str(v), limit=12)
+        nums = "".join(w.text(f"limit_{k}", _LIMITS.get(k, w.label(k).capitalize()), str(v), limit=12)
                        for k, v in conf["limits"].items())
         edit = f"""<h2>Change this agent</h2><div class=card>
 <form method=post action="{ROOT}/agents/{esc(key)}"><input type=hidden name=expected_version value={row["version"]}>
@@ -590,7 +595,7 @@ def agent_page(key: str, user=Depends(require_viewer), msg: str = "", error: str
         ("Status", w.pill(row["status"])), ("Version", f"{row['version']}"
          + (", changed here" if row["customised"] else ", as shipped")),
         ("Takes tasks of type", esc(", ".join(w.label(t) for t in conf["task_types"]))),
-        ("Needs", esc("; ".join(conf["context"]))), ("Done when", esc("; ".join(conf["success"]))),
+        ("Needs", esc("; ".join(conf["required_context"]))), ("Done when", esc("; ".join(conf["success_criteria"]))),
         ("Hands over when", esc("; ".join(conf["escalation"]))),
         ("Reviewed by another agent", "always" if conf["independent_review"] else "for high-risk tasks"),
         ("Model", esc(f"{policy['tier']} tier; {', then '.join(policy['providers'])}"))])}</div>
@@ -743,10 +748,12 @@ def engineering_page(user=Depends(require_viewer), msg: str = ""):
     org = require_org()
     health = ops.health()
     jobs = ", ".join(f"{n} {s}" for s, n in health["jobs"].items()) or "none"
+    names = {"anthropic": "Anthropic Claude", "xai": "xAI Grok"}
     circuits = w.table(["Provider", "State", "Last success", "Last error"], [
-        [esc(p), w.pill("failing" if h["open"] else "available"), w.when(h.get("last_ok_at")),
+        [esc(names[p]), w.pill("not_configured" if not providers.get(p).configured() else
+                            "failing" if h["open"] else "available"), w.when(h.get("last_ok_at")),
          esc(w.label(h.get("last_error") or "none"))]
-        for p in ("anthropic", "xai") if (h := model_router.health(p))], "")
+        for p in names if (h := model_router.health(p))], "")
     found = ""
     if _can(user, "manager"):
         rows = w.table(["Finding", "Severity", "Recommended change", "Task"], [
@@ -907,7 +914,7 @@ def knowledge_page(user=Depends(require_viewer), status: str = "", search: str =
 <button>Add</button></form></div>""" if _can(user, "admin") else ""
     nav = "".join(f'<a class="btn ghost" href="{ROOT}/knowledge?status={esc(status)}&search={quote(search)}&page={n}">{t}</a>'
                   for n, t, on in ((page - 1, "Previous", page > 1), (page + 1, "Next", more)) if on)
-    return w.page("Knowledge", "knowledge", f"""<p class=muted>What agents propose waits here until a person
+    return w.page("Knowledge", "knowledge", """<p class=muted>What agents propose waits here until a person
 accepts it. Brand rules and product facts are in <a href="/admin/knowledge">Brand knowledge</a>.</p>""" + w.filters(
         f"{ROOT}/knowledge", w.text("search", "Words", search, limit=200),
         w.select("status", "Status", states, status))

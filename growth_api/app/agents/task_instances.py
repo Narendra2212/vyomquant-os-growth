@@ -91,9 +91,12 @@ def create(c, *, org_id: int, title: str, objective: str, agent_key: str = "", t
     for other in depends_on or []:
         tq(c, """INSERT INTO task_dependencies (task_id, depends_on_id, created_by)
                  VALUES (%s,%s,%s) ON CONFLICT DO NOTHING""", (task_id, other, creator_id))
+    reason = choice.reason
+    if step_key and choice.agent_key == agent_key:
+        reason = f"Owns {'the workflow' if step_key == 'root' else 'this step of the plan'}."
     lifecycle.move(task_id, "classified", reason=f"Type {choice.task_type}.", c=c)
-    _assign(c, row, choice.agent_key, choice.reason, None)
-    lifecycle.move(task_id, "assigned", reason=f"{choice.agent_key}: {choice.reason}", c=c)
+    _assign(c, row, choice.agent_key, reason, None)
+    lifecycle.move(task_id, "assigned", reason=f"{choice.agent_key}: {reason}", c=c)
     if hold:
         row = lifecycle.move(task_id, "blocked", reason=hold, c=c)
     elif depends_on:

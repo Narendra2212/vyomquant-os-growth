@@ -24,7 +24,7 @@ services:
     expose: ["8080"]
 
   n8n:
-    image: n8nio/n8n:latest
+    image: n8nio/n8n:2.44.7
     restart: unless-stopped
     env_file: .env
     environment:

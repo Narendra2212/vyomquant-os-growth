@@ -4,6 +4,9 @@ psycopg[binary]==3.2.*
 # xAI Grok, through its OpenAI-compatible endpoint. `llm.py` points this client at
 # https://api.x.ai/v1; no OpenAI service is called and no OPENAI_API_KEY is read.
 openai>=1.60
+# Claude, for the AI Company agents (app/agents/providers/anthropic.py). The official SDK, used only
+# on the server and only when ANTHROPIC_API_KEY is set.
+anthropic>=2.25,<3
 python-multipart==0.0.*
 pydantic>=2.7
 sentry-sdk==2.*

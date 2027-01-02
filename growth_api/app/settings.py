@@ -135,6 +135,28 @@ SECTIONS: tuple[Section, ...] = (
                "Comma-separated, up to four.", placeholder="trading,python,crypto,algotrading")),
     ),
     Section(
+        "ai_company", "AI Company agents", "foundation",
+        "Agents that take on company tasks. Everything outside Growth OS needs a person's approval, "
+        "and no agent can move money, trade, deploy or change an account.",
+        (_flag("AGENT_RUNTIME_ENABLED", "Accept agent tasks"),
+         _flag("AGENT_EXECUTION_ENABLED", "Let agents run",
+               "While this is off, tasks wait in the queue."),
+         _flag("AGENT_SCHEDULES_ENABLED", "Start scheduled workflows and read the SaaS event feed"),
+         Field("ANTHROPIC_API_KEY", "Anthropic API key", "secret",
+               "From platform.claude.com, API keys. Claude Opus 5.6 needs an organisation with "
+               "30-day data retention."),
+         Field("AGENT_DAILY_BUDGET_USD", "Daily limit (US dollars)", "number", "Default 5."),
+         Field("AGENT_MONTHLY_BUDGET_USD", "Monthly limit (US dollars)", "number", "Default 50."),
+         Field("AGENT_MAX_CONCURRENCY", "Agents running at once", "number", "1-32. Default 4."),
+         Field("SAAS_API_BASE_URL", "VyomQuant SaaS address", "text",
+               "The https address of the product's API. Read-only."),
+         Field("SAAS_API_READ_SECRET", "SaaS read secret", "secret",
+               "The same value as GROWTH_API_READ_SECRET in the SaaS.")),
+        ("Add the API key and save.", "Turn on accepting tasks, then create one in AI Company.",
+         "Turn on running when you are happy with the limits."),
+        links=(("AI Company", "/admin/company"), ("Configuration", "/admin/company/configuration")),
+    ),
+    Section(
         "crypto_news", "Crypto News Intelligence", "foundation",
         "Automated RSS/Atom discovery, deduplication, clustering, trending & VyomQuant relevance scoring.",
         (_flag("CRYPTO_NEWS_ENABLED", "Enable Crypto News ingestion & scoring", on=True),

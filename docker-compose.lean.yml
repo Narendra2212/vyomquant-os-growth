@@ -111,7 +111,7 @@ services:
   # loaded, 84% of the old cap, so importing the seventeen would have been OOM-killed.
   # The Node heap stays below the container limit to leave room for non-heap memory.
   n8n:
-    image: n8nio/n8n:latest
+    image: n8nio/n8n:2.44.7
     restart: unless-stopped
     mem_limit: 800m
     environment:

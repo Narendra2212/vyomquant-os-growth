@@ -32,10 +32,12 @@ STYLE = """<style>
  padding:8px 0;border-bottom:1px solid var(--line)}.tl li:last-child{border:0}
 pre.code{white-space:pre-wrap;overflow-wrap:anywhere;background:var(--bg);border:1px solid var(--line);
  border-radius:10px;padding:12px;font-size:13px;max-height:420px;overflow:auto;margin:8px 0}
-.prose{white-space:pre-wrap;overflow-wrap:anywhere}td{overflow-wrap:anywhere}td.n,th.n{text-align:right;font-variant-numeric:tabular-nums}
+.scroll .pill,.scroll time,.scroll code{white-space:nowrap}.scroll td{overflow-wrap:break-word}.scroll table{min-width:560px}
+.prose{white-space:pre-wrap;overflow-wrap:anywhere}td.n,th.n{text-align:right;font-variant-numeric:tabular-nums}
 dl.facts{display:grid;grid-template-columns:minmax(110px,170px) minmax(0,1fr);gap:6px 14px;margin:0}dl.facts dt{color:var(--muted);font-size:13px}
 dl.facts dd{margin:0;overflow-wrap:anywhere}summary{cursor:pointer}a:focus-visible,summary:focus-visible,button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
-@media (max-width:640px){.tl li{grid-template-columns:minmax(0,1fr);gap:2px}.cotabs{flex-wrap:nowrap;overflow-x:auto}}
+.six{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}
+@media (max-width:640px){.six{grid-template-columns:repeat(2,minmax(0,1fr))}dl.facts{grid-template-columns:96px minmax(0,1fr)}.tl li{grid-template-columns:minmax(0,1fr);gap:2px}.cotabs{flex-wrap:nowrap;overflow-x:auto}}
 </style>"""
 TONE = {"completed": "ok", "succeeded": "ok", "pass": "ok", "active": "ok", "approved": "ok",
         "executed": "ok", "available": "ok", "ok": "ok", "awaiting_approval": "warn",
@@ -44,6 +46,7 @@ TONE = {"completed": "ok", "succeeded": "ok", "pass": "ok", "active": "ok", "app
         "needs_human_review": "warn", "proposed": "warn", "not_configured": "warn", "unknown": "warn",
         "failed": "bad", "expired": "bad", "timed_out": "bad", "fail": "bad", "error": "bad",
         "denied": "bad", "high": "bad", "critical": "bad", "invalidated": "bad"}
+EVALUATORS = {"deterministic": "rules in code", "model": "a second agent", "human": "a person"}
 MESSAGES = {
     "created": "The task was created.", "exists": "The same request is already open, so it was not "
     "created again.", "started": "The workflow started.", "cancelled": "The task was cancelled.",
@@ -120,7 +123,7 @@ def text(name: str, title: str, value: str = "", *, rows: int = 0, required: boo
 
 def filters(action: str, *fields: str) -> str:
     return f'<form class=filters method=get action="{action}" role=search>{"".join(fields)}' \
-           "<div style='flex:0;min-width:0' class=field><button>Filter</button></div></form>"
+           "<div style='flex:none;min-width:0' class=field><button>Filter</button></div></form>"
 
 
 def pager(action: str, number: int, size: int, total: int, **params: str) -> str:

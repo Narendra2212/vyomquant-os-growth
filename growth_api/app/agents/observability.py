@@ -109,8 +109,7 @@ def track_findings(org_id: int, user: dict) -> int:
 def timeline(task_id: int) -> dict[str, list[dict]]:
     return {
         "events": q("""SELECT e.*, u.name AS user_name FROM agent_events e
-                       LEFT JOIN users u ON e.actor_kind = 'user' AND e.actor ~ '^[0-9]+$'
-                                        AND u.id = e.actor::bigint
+                       LEFT JOIN users u ON e.actor_kind = 'user' AND u.id::text = e.actor
                        WHERE task_id = %s ORDER BY id""", (task_id,)),
         "runs": q("SELECT * FROM agent_runs WHERE task_id = %s ORDER BY attempt", (task_id,)),
         "steps": q("""SELECT s.*, r.attempt FROM agent_run_steps s JOIN agent_runs r ON r.id = s.run_id

@@ -194,6 +194,12 @@ def safe_http_exception(
 #: literal list because there is no registry to enumerate them: they predate it.
 FIRST_PARTY_SECRET_ENVS: tuple[str, ...] = (
     "XAI_API_KEY",
+    # The AI Company: the second model provider and the three read or draft credentials its tools use.
+    "ANTHROPIC_API_KEY",
+    "SAAS_API_READ_SECRET",
+    "GITHUB_AGENT_TOKEN",
+    "RAZORPAY_READ_KEY_ID",
+    "RAZORPAY_READ_KEY_SECRET",
     "VOXCPM_API_KEY",
     "GPU_MEDIA_API_KEY",
     "PIXABAY_API_KEY",

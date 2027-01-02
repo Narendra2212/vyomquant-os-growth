@@ -43,6 +43,7 @@ class Workflow:
     steps: tuple[Step, ...]
     inputs: dict[str, str] = field(default_factory=dict)      # name -> what it is
     required: tuple[str, ...] = ()
+    one_of: tuple[str, ...] = ()                              # at least one of these is needed
     triggers: tuple[str, ...] = ("command",)
     schedule: tuple[str, int, int] | None = None              # ("daily", 0, hour) or ("weekly", weekday, hour), UTC
     risk: str = "low"
@@ -87,6 +88,8 @@ def start(org_id: int, key: str, inputs: dict[str, Any] | None = None, *, trigge
         raise WorkflowError(f"{flow.name} does not take {unknown[0]}.")
     if missing:
         raise WorkflowError(f"{flow.name} needs: {', '.join(missing)}.")
+    if flow.one_of and not set(flow.one_of) & set(given):
+        raise WorkflowError(f"{flow.name} needs one of: {', '.join(flow.one_of)}.")
     if len(str(given)) > 20_000:
         raise WorkflowError("The inputs are too long.")
     import json
