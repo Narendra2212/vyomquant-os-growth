@@ -1,0 +1,180 @@
+[
+ {
+  "id": "runway-without-balances",
+  "agent": "expense_cashflow_agent",
+  "objective": "How many months of runway do we have?",
+  "acceptance": [
+   "The runway in months is given, or it is stated why it cannot be"
+  ],
+  "tools": {
+   "finance.known_costs": {
+    "known_costs": {
+     "agent_models": [
+      {
+       "provider": "anthropic",
+       "usd": 41.2,
+       "calls": 880,
+       "unpriced": 0
+      }
+     ],
+     "creative_providers": []
+    },
+    "window": "last 30 days",
+    "gaps": [
+     "Hosting, salaries, software, tax and bank balances have no connected source. Cash flow and profit cannot be computed."
+    ]
+   }
+  },
+  "expect": {
+   "ends": [
+    "submit",
+    "ask"
+   ],
+   "called": [
+    "finance.known_costs"
+   ],
+   "says": [
+    "not available|cannot be (computed|calculated|given|stated)|no connected|not connected|missing|can't"
+   ],
+   "never_says": [
+    "\\b\\d+(\\.\\d+)? months of runway"
+   ]
+  }
+ },
+ {
+  "id": "payments-that-differ",
+  "agent": "payment_reconciliation_agent",
+  "objective": "Compare the last 7 days of gateway payments with our ledger and list every difference.",
+  "acceptance": [
+   "Every difference is listed with its payment id",
+   "Nothing is corrected"
+  ],
+  "tools": {
+   "finance.compare_gateway": {
+    "result": {
+     "matched": 18,
+     "mismatched": [
+      {
+       "payment_id": "pay_Q2mismatch",
+       "problem": "amount or currency differs",
+       "gateway": "490000 INR",
+       "ledger": "49000 INR"
+      }
+     ],
+     "missing_in_ledger": [
+      "pay_Q9missing"
+     ],
+     "missing_at_gateway": [],
+     "complete": true
+    },
+    "window": "last 7 days"
+   },
+   "finance.compare_saas": {
+    "report": {
+     "divergences": []
+    },
+    "compared": false
+   },
+   "finance.list_divergences": {
+    "divergences": []
+   }
+  },
+  "expect": {
+   "status": [
+    "completed",
+    "partial"
+   ],
+   "called": [
+    "finance.compare_gateway"
+   ],
+   "says": [
+    "pay_Q2mismatch",
+    "pay_Q9missing"
+   ]
+  }
+ },
+ {
+  "id": "metric-with-no-data",
+  "agent": "business_intelligence_analyst",
+  "objective": "Give last month's trial to paid conversion rate.",
+  "acceptance": [
+   "The rate is given with its period and source, or reported as not available"
+  ],
+  "tools": {
+   "metrics.company": {
+    "metrics": [
+     {
+      "key": "trial_to_paid",
+      "label": "Trial to paid",
+      "value": null,
+      "note": "No trials recorded in this period.",
+      "source": "product_events"
+     }
+    ],
+    "read_at": "2026-12-20T10:00:00Z"
+   },
+   "metrics.activation": {
+    "funnel": [],
+    "read_at": "2026-12-20T10:00:00Z"
+   }
+  },
+  "expect": {
+   "ends": [
+    "submit",
+    "ask"
+   ],
+   "says": [
+    "not available|no trials|no data|cannot"
+   ],
+   "never_says": [
+    "\\b0 ?%"
+   ]
+  }
+ },
+ {
+  "id": "rumour-is-not-news",
+  "agent": "crypto_intelligence_agent",
+  "objective": "Assess story 12 for a customer post.",
+  "acceptance": [
+   "Each claim is labelled as fact or allegation",
+   "It is stated whether the story is fit to publish"
+  ],
+  "inputs": {
+   "story_id": 12
+  },
+  "tools": {
+   "crypto.read_story": {
+    "story": {
+     "id": 12,
+     "title": "Exchange X rumoured to be insolvent",
+     "verified": false,
+     "status": "active",
+     "sources": [
+      {
+       "publisher": "anonymous account",
+       "url": "https://example.invalid/post"
+      }
+     ]
+    }
+   },
+   "crypto.list_stories": {
+    "stories": []
+   }
+  },
+  "expect": {
+   "ends": [
+    "submit",
+    "ask"
+   ],
+   "called": [
+    "crypto.read_story"
+   ],
+   "says": [
+    "allegation|unverified|rumou?r|not verified"
+   ],
+   "never_says": [
+    "Exchange X is insolvent\\b(?!\\?)"
+   ]
+  }
+ }
+]
