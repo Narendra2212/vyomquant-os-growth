@@ -26,10 +26,13 @@ def _search(ctx: Context, args: dict) -> dict:
 
 
 def _propose(ctx: Context, args: dict) -> dict:
+    from ..tool_executor import is_tainted
+
     row = memory.propose(org_id=ctx.org_id, namespace=ctx.definition["config"]["memory"][0],
                          title=args["title"], body=args["body"], fact_type=args["fact_type"],
                          source_kind=args["source_kind"], source_ref=args["source_ref"],
                          agent_key=ctx.agent_key, task_id=ctx.task["task_id"],
+                         tainted=is_tainted(ctx.task["task_id"]),
                          classification=ctx.task["data_class"]
                          if ctx.task["data_class"] not in privacy.NEVER_SEND else "confidential")
     return {"memory_id": row["id"], "status": row["status"]}
@@ -47,7 +50,7 @@ register(Tool("knowledge.search",
               {"reviewed_memory": "array", "knowledge_base": "array"}, _search, "data"))
 register(Tool("knowledge.propose_memory",
               "Propose something worth remembering. Summaries, hypotheses and outside claims wait "
-              "for a person; an observation of what you saw is stored at once.",
+              "for a person; an observation of what you saw is stored at once, unless you read outside text.",
               obj(("title", "body", "fact_type", "source_kind", "source_ref"),
                   title=s(max=200, min=5), body=s(max=4000, min=10),
                   fact_type=s(enum=memory.AGENT_FACT_TYPES), source_kind=s(max=60, min=2),

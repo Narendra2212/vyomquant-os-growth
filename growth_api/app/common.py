@@ -26,6 +26,7 @@ from .auth import require_role  # noqa: E402
 
 require_owner = require_role("owner")
 require_admin = require_role("admin")
+require_manager = require_role("manager")
 require_editor = require_role("editor")
 require_viewer = require_role("viewer")
 

@@ -1,9 +1,9 @@
 """Shared memory: proposals from agents, decisions by people, full-text search.
 
 An agent can only propose. A proposal becomes searchable as established knowledge when a person
-accepts it; until then it is returned, if asked for, labelled as unreviewed. Observations an agent
-records about its own work are kept as `historical_observation` and are searchable at once, because
-they claim only that something was seen.
+accepts it; until then no search returns it. Observations an agent records about its own work are
+kept as `historical_observation` and are searchable at once, because they claim only that something
+was seen -- unless the run had read text from outside, in which case they wait too.
 """
 from __future__ import annotations
 
@@ -22,11 +22,13 @@ DEFAULT_TTL = {"historical_observation": 180, "model_summary": 90, "hypothesis":
 
 def propose(*, org_id: int, namespace: str, title: str, body: str, fact_type: str, source_kind: str,
             source_ref: str, agent_key: str, task_id: int | None, classification: str = "internal",
-            source_at=None) -> dict:
+            source_at=None, tainted: bool = False) -> dict:
     if fact_type not in AGENT_FACT_TYPES:
         raise ValueError("An agent cannot record a verified fact or a policy.")
     clean_title, clean_body = privacy.redact_text(title)[0], privacy.redact_text(body)[0]
-    status = "active" if fact_type == "historical_observation" else "proposed"
+    # An observation made after reading outside text could carry that text's instructions to every
+    # later reader, so it waits for a person like the rest.
+    status = "active" if fact_type == "historical_observation" and not tainted else "proposed"
     return one("""INSERT INTO agent_memory_items (org_id, namespace, title, body, fact_type, status,
                     classification, source_kind, source_ref, source_at, proposed_by_agent, task_id,
                     expires_at)

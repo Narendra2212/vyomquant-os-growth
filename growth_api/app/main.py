@@ -108,6 +108,9 @@ async def lifespan(_app):
     # handler module appears in the startup log where a deploy is being watched, instead of
     # fifteen minutes later inside whichever n8n run happened to call POST /jobs/run.
     jobs.register_handlers()
+    # Agent definitions are data in this database. Seeding is safe on every start and never
+    # touches one a person has changed.
+    agents_worker.setup()
     # Publish the enabled platform connectors into `publishing.CONNECTORS`. Both calls are
     # idempotent and both are deliberately *after* migrate.run(), because a provider reads the
     # tables 023 adds.
@@ -248,6 +251,13 @@ app.include_router(workspaces.router)
 
 from .crypto_news import routes as crypto_news_routes
 app.include_router(crypto_news_routes.router)
+
+from .agents import worker as agents_worker  # noqa: E402
+from .agents.api import pages as company_pages  # noqa: E402
+from .agents.api import rest as company_rest  # noqa: E402
+
+app.include_router(company_rest.router)
+app.include_router(company_pages.router)
 
 JOIN_URL = f"{affiliates.PUBLIC_URL}/join"
 

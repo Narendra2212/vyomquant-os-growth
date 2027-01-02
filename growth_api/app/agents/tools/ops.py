@@ -31,7 +31,7 @@ def _findings(ctx: Context, args: dict) -> dict:
 def _failures(ctx: Context, args: dict) -> dict:
     rows = q("""SELECT kind, count(*) AS n, max(updated_at) AS latest,
                        left(max(last_error), 300) AS sample FROM jobs
-                WHERE status IN ('failed', 'dead') AND created_at > now() - make_interval(hours => %s)
+                WHERE status = 'failed' AND created_at > now() - make_interval(hours => %s)
                 GROUP BY kind ORDER BY n DESC LIMIT 30""", (args.get("hours", 24),))
     return {"failures": plain(rows)}
 

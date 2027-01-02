@@ -65,10 +65,17 @@ def _bounded(tool: Tool, result: dict[str, Any]) -> dict[str, Any]:
     return clean
 
 
-def is_tainted(run_id: int) -> bool:
-    """Has this run read text written by outsiders?"""
+def is_tainted(task_id: int) -> bool:
+    """May this task's context hold text written by outsiders? Its inputs can come from a ticket or an
+    event, and an earlier step or a child passes on what it read, so those count as well."""
+    if one("SELECT inputs <> '{}'::jsonb AS given FROM agent_tasks WHERE task_id = %s",
+           (task_id,))["given"]:
+        return True
     keys = [r["tool_key"] for r in q("""SELECT DISTINCT tool_key FROM agent_tool_calls
-                                        WHERE run_id = %s AND status = 'ok'""", (run_id,))]
+              WHERE status = 'ok' AND (task_id = %s
+                OR task_id IN (SELECT depends_on_id FROM task_dependencies WHERE task_id = %s)
+                OR task_id IN (SELECT task_id FROM agent_tasks WHERE parent_task_id = %s))""",
+                                     (task_id, task_id, task_id))]
     return any((t := get(k)) is not None and t.untrusted for k in keys)
 
 
@@ -106,7 +113,7 @@ def execute(ctx: Context, call_ref: str, tool_key: str, args: Any) -> Outcome:
         return _refuse(ctx, call_ref, tool.key, args, tool, "invalid", "secret_in_arguments",
                        "The arguments contain something that looks like a credential.")
     decision = policy_engine.decide(ctx.org_id, ctx.definition, ctx.task, tool.key,
-                                    tainted=is_tainted(ctx.run["id"]))
+                                    tainted=is_tainted(ctx.task["task_id"]))
     if decision.verdict == "deny":
         return _refuse(ctx, call_ref, tool.key, args, tool, "denied", decision.code, decision.reason)
     recent = one("""SELECT count(*) AS n FROM agent_tool_calls WHERE org_id = %s AND tool_key = %s
