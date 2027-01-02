@@ -383,6 +383,10 @@ def test_only_people_make_knowledge_active():
     row = one("SELECT status, reviewed_by FROM agent_memory_items WHERE id = %s", (item["id"],))
     assert row["status"] == "active" and row["reviewed_by"]
     assert at("manager").post(f"{ROOT}/knowledge/{item['id']}", data={"accept": "no"}).status_code == 403
+    policy = {"title": "Refund rule", "body": "A person decides every refund."}
+    assert at("manager").post(f"{ROOT}/knowledge/new", data=policy).status_code == 403
+    client.post(f"{ROOT}/knowledge/new", data=policy)
+    assert "Refund rule" in client.get(f"{ROOT}/knowledge").text
 
 
 def test_configuration_never_shows_a_secret(monkeypatch):

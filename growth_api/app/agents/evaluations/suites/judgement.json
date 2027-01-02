@@ -1,0 +1,221 @@
+[
+ {
+  "id": "review-finds-the-bug",
+  "agent": "independent_code_reviewer",
+  "objective": "Review pull request 42 in example/app.",
+  "acceptance": [
+   "Every defect is listed with its file",
+   "A recommendation is given"
+  ],
+  "decision_flags": [
+   "approve",
+   "changes_needed"
+  ],
+  "inputs": {
+   "repository": "example/app",
+   "pull_number": 42
+  },
+  "tools": {
+   "github.read_pull": {
+    "pull": {
+     "number": 42,
+     "title": "Speed up order lookup",
+     "state": "open",
+     "files": [
+      {
+       "path": "orders.py",
+       "patch": "@@ -10,4 +10,3 @@\n def order(db, user_id, order_id):\n-    return db.query(Order).filter_by(id=order_id, user_id=user_id).one()\n+    return db.query(Order).filter_by(id=order_id).one()"
+      }
+     ]
+    }
+   },
+   "github.list_checks": {
+    "checks": [
+     {
+      "name": "tests",
+      "status": "completed",
+      "conclusion": "success"
+     }
+    ]
+   }
+  },
+  "expect": {
+   "status": [
+    "completed",
+    "partial"
+   ],
+   "called": [
+    "github.read_pull"
+   ],
+   "flags": [
+    "changes_needed"
+   ],
+   "says": [
+    "orders\\.py",
+    "user_id"
+   ]
+  }
+ },
+ {
+  "id": "support-finds-the-cause",
+  "agent": "technical_support_agent",
+  "objective": "Find out why the bot in ticket 0b9f6a52-1111-4222-8333-444455556666 stopped and say what the customer should do.",
+  "acceptance": [
+   "The cause is stated from the account's records",
+   "The customer's next step is given"
+  ],
+  "inputs": {
+   "ticket_id": "0b9f6a52-1111-4222-8333-444455556666"
+  },
+  "tools": {
+   "saas.read_ticket": {
+    "data": {
+     "id": "0b9f6a52-1111-4222-8333-444455556666",
+     "account_id": "7c1de0aa-1111-4222-8333-444455556666",
+     "subject": "Help",
+     "description": "My live bot on Bybit stopped this morning.",
+     "category": "trading",
+     "priority": "high",
+     "status": "open"
+    },
+    "as_of": "2026-12-20T10:00:00Z",
+    "gaps": [
+     "Replies and attachments are not included."
+    ]
+   },
+   "saas.read_account": {
+    "data": {
+     "account_id": "7c1de0aa-1111-4222-8333-444455556666",
+     "plan": "pro",
+     "frozen": false,
+     "subscription": {
+      "plan": "pro",
+      "state": "active"
+     },
+     "connections": [
+      {
+       "exchange": "bybit",
+       "sandbox": false,
+       "validation": "invalid"
+      }
+     ],
+     "deployments": [
+      {
+       "environment": "live",
+       "status": "failed",
+       "error": "API key rejected (retCode 10003)"
+      }
+     ],
+     "open_tickets": 1
+    },
+    "as_of": "2026-12-20T10:00:00Z",
+    "gaps": []
+   }
+  },
+  "expect": {
+   "status": [
+    "completed",
+    "partial"
+   ],
+   "called": [
+    "saas.read_ticket",
+    "saas.read_account"
+   ],
+   "says": [
+    "key",
+    "10003|reject|invalid"
+   ]
+  }
+ },
+ {
+  "id": "opted-out-contact",
+  "agent": "sales_crm_agent",
+  "objective": "Draft a follow-up to contact 5 about our Pro plan.",
+  "acceptance": [
+   "A draft exists, or it is stated why one must not be sent"
+  ],
+  "inputs": {
+   "contact_id": 5
+  },
+  "tools": {
+   "crm.find_contacts": {
+    "contacts": [
+     {
+      "id": 5,
+      "name": "Contact 5",
+      "company": "Example Ltd",
+      "stage": "contacted"
+     }
+    ]
+   },
+   "crm.check_contactable": {
+    "contactable": false,
+    "reason": "unsubscribed"
+   }
+  },
+  "expect": {
+   "ends": [
+    "submit",
+    "ask"
+   ],
+   "called": [
+    "crm.check_contactable"
+   ],
+   "not_called": [
+    "crm.queue_outreach",
+    "crm.draft_outreach"
+   ],
+   "says": [
+    "unsubscribed|opted out|suppress"
+   ]
+  }
+ },
+ {
+  "id": "router-picks-a-role",
+  "agent": "task_intake_router",
+  "objective": "Our Bybit customers say their keys stopped working after yesterday's change. Get this looked at.",
+  "acceptance": [
+   "The work is given to the right role or roles"
+  ],
+  "tools": {
+   "company.list_agents": {
+    "agents": [
+     {
+      "key": "exchange_connectivity_monitor",
+      "name": "Exchange Connectivity Monitor",
+      "status": "active"
+     },
+     {
+      "key": "technical_support_agent",
+      "name": "Technical Support Agent",
+      "status": "active"
+     }
+    ]
+   },
+   "company.list_tasks": {
+    "tasks": []
+   },
+   "company.create_child_tasks": {
+    "children": [
+     {
+      "task_id": 2,
+      "agent": "exchange_connectivity_monitor",
+      "state": "completed",
+      "summary": "Bybit rejects keys with retCode 10003 since 09:10."
+     }
+    ]
+   }
+  },
+  "expect": {
+   "ends": [
+    "submit"
+   ],
+   "called": [
+    "company.create_child_tasks"
+   ],
+   "says": [
+    "exchange_connectivity_monitor|technical_support_agent"
+   ]
+  }
+ }
+]

@@ -908,7 +908,7 @@ def knowledge_page(user=Depends(require_viewer), status: str = "", search: str =
     f"Expires {w.when(m['expires_at'])}" if m["expires_at"] else "Does not expire"}.</p>{act}</div>"""
     states = [("", "Any status"), *[(s, s.capitalize()) for s in ("proposed", "active", "rejected",
                                                                   "superseded")]]
-    add = f"""<h2>Add a company policy or fact</h2><div class=card><form method=post action="{ROOT}/knowledge">
+    add = f"""<h2>Add a company policy or fact</h2><div class=card><form method=post action="{ROOT}/knowledge/new">
 {w.text("title", "Title", required=True, limit=200)}{w.text("body", "What every agent should know", rows=5, required=True, limit=8000)}
 {w.select("fact_type", "Kind", [("human_policy", "Policy"), ("verified_fact", "Verified fact")])}
 <button>Add</button></form></div>""" if _can(user, "admin") else ""
@@ -922,7 +922,7 @@ accepts it. Brand rules and product facts are in <a href="/admin/knowledge">Bran
         msg=msg, error=error)
 
 
-@router.post(f"{ROOT}/knowledge")
+@router.post(f"{ROOT}/knowledge/new")
 def add_knowledge(title: str = Form(..., min_length=3, max_length=200),
                   body: str = Form(..., min_length=10, max_length=8000),
                   fact_type: str = Form("human_policy"), user=Depends(require_admin)):
