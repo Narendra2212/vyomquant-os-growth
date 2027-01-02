@@ -19,6 +19,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from growth_api.app import registry  # noqa: E402
+from growth_api.app.agents import config as agents  # noqa: E402
 
 MARKER = "# ---- product connectors (generated from growth_api/app/registry.py) ----"
 
@@ -72,6 +73,34 @@ EXTRAS: dict[str, tuple[str, str]] = {
     "CRYPTO_NEWS_AUTOPILOT_ENABLED": ("false", "allow autopilot to select approved crypto news stories"),
 }
 
+#: The AI Company. Defaults come from agents/config.py, so this file cannot drift from the code.
+AGENTS: tuple[tuple[str, str, str], ...] = (
+    *((name, str(value).lower(), why) for name, value, why in (
+        (n, agents.FLAGS[n], w) for n, w in (
+            ("AGENT_RUNTIME_ENABLED", "accept agent tasks"),
+            ("AGENT_EXECUTION_ENABLED", "let agents run; while false, tasks wait"),
+            ("AGENT_SCHEDULES_ENABLED", "start scheduled workflows and read the SaaS event feed"),
+            ("AGENT_REQUIRE_APPROVAL_FOR_EXTERNAL_ACTIONS", "ask a person before any outside change"),
+            ("AGENT_ALLOW_STAGING_DEPLOY", "reserved; no deploy tool exists"),
+            ("AGENT_ALLOW_PRODUCTION_DEPLOY", "reserved; no deploy tool exists"),
+            ("AGENT_ALLOW_FINANCIAL_MUTATIONS", "reserved; no tool can move money"),
+            ("AGENT_ALLOW_TRADING_MUTATIONS", "reserved; no tool can trade"),
+            ("AGENT_MOCK_PROVIDER", "answer with a scripted model; tests and local work only")))),
+    *((name, str(default), f"{low} to {high}") for name, (default, low, high) in agents.INTS.items()),
+    *((name, value, "US dollars") for name, value in agents.MONEY.items()),
+    *((name, value, "data classes this provider may receive, after redaction")
+      for name, value in agents.DATA_CLASSES.items()),
+    ("ANTHROPIC_API_KEY", "", "Claude; server-side only"),
+    *((name, value, "model for this tier") for name, value in agents.MODELS.items()),
+    ("SAAS_API_BASE_URL", "", "https address of the SaaS API; read-only contract"),
+    ("SAAS_API_READ_SECRET", "", "same value as GROWTH_API_READ_SECRET in the SaaS"),
+    ("GITHUB_AGENT_TOKEN", "", "fine-grained token: contents, issues and pull requests only"),
+    ("GITHUB_AGENT_REPOSITORIES", "", "comma-separated owner/name list agents may use"),
+    ("RAZORPAY_READ_KEY_ID", "", "a Razorpay key used only for GET requests"),
+    ("RAZORPAY_READ_KEY_SECRET", "", "its secret"),
+    ("AGENT_WEB_ALLOWED_HOSTS", "", "comma-separated hosts agents may read"),
+)
+
 
 def block() -> str:
     lines = [
@@ -99,6 +128,9 @@ def block() -> str:
     lines.append("# Each value below is a safe default or empty; never put a real one here.")
     for name, (value, why) in sorted(EXTRAS.items()):
         lines.append(name + "=" + value + "    # " + why)
+    lines.append("")
+    lines.append("# AI Company agents. Off by default. See docs/ai-company-os/PROVIDER_CONFIGURATION.md.")
+    lines.extend(f"{name}={value}    # {why}" for name, value, why in AGENTS)
     lines.append("")
     declared = sorted(registry.declared_env_names())
     lines.append("# " + str(len(declared)) + " variables declared by the registry.")
