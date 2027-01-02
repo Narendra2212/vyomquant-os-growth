@@ -68,9 +68,15 @@ def charged(provider: str, model: str, usage: Usage) -> Decimal:
     return value if value is not None else _at(CLAUDE_RATES["claude-fable-5-2"], usage)
 
 
+#: A row's cost for the daily and monthly limits: an unpriced call counts at the highest known rate.
+_COUNTED = """CASE WHEN cost_basis = 'unknown'
+                   THEN (input_tokens * 8.0 + output_tokens * 40.0) / 1e6
+                   ELSE COALESCE(cost_usd, 0) END"""
+
+
 def spent(org_id: int) -> dict[str, Decimal]:
-    row = one("""SELECT COALESCE(sum(cost_usd) FILTER (WHERE created_at >= date_trunc('day', now())), 0) AS day,
-                        COALESCE(sum(cost_usd), 0) AS month
+    row = one(f"""SELECT COALESCE(sum({_COUNTED}) FILTER (WHERE created_at >= date_trunc('day', now())), 0) AS day,
+                        COALESCE(sum({_COUNTED}), 0) AS month
                  FROM agent_provider_usage
                  WHERE org_id = %s AND created_at >= date_trunc('month', now())
                    AND cost_basis <> 'mock'""", (org_id,))
@@ -84,9 +90,9 @@ def check(*, org_id: int, run: dict, task: dict, definition: dict) -> None:
         raise BudgetExceeded("run")
     if task["budget_usd"] > 0 and task["spent_usd"] >= task["budget_usd"]:
         raise BudgetExceeded("task")
-    row = one("""SELECT
-          COALESCE(sum(cost_usd) FILTER (WHERE agent_key = %s), 0) AS agent,
-          COALESCE(sum(cost_usd) FILTER (WHERE department = %s), 0) AS department
+    row = one(f"""SELECT
+          COALESCE(sum({_COUNTED}) FILTER (WHERE agent_key = %s), 0) AS agent,
+          COALESCE(sum({_COUNTED}) FILTER (WHERE department = %s), 0) AS department
         FROM agent_provider_usage WHERE org_id = %s AND created_at >= date_trunc('day', now())""",
               (definition["agent_key"], definition["department"], org_id))
     if row["agent"] >= Decimal(str(limits["daily_usd"])):

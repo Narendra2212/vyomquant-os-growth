@@ -61,8 +61,18 @@ class AnthropicProvider(Provider):
         import anthropic
 
         client = self._client(request.timeout_seconds)
+        kwargs = self.build(request)
         try:
-            message = client.beta.messages.create(**self.build(request))
+            try:
+                message = client.beta.messages.create(**kwargs)
+            except anthropic.BadRequestError as exc:
+                if "too complex" not in str(exc).lower() or not request.tools:
+                    raise
+                # The combined schemas passed the API's compile limit. Strict mode is a help to the
+                # model, not our check: tool_executor validates every argument either way.
+                kwargs["tools"] = [{k: v for k, v in t.items() if k != "strict"}
+                                   for t in kwargs["tools"]]
+                message = client.beta.messages.create(**kwargs)
         except anthropic.RateLimitError as exc:
             raise _error("rate_limited", "Claude rate-limited the request.", exc) from None
         except (anthropic.AuthenticationError, anthropic.PermissionDeniedError) as exc:
