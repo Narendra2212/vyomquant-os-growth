@@ -210,7 +210,7 @@ def test_a_form_on_another_site_changes_nothing(waiting):
     for path, data in ((f"{ROOT}/approvals/{approval['id']}", {"decision": "approved"}),
                        (f"{ROOT}/activity/{task['task_id']}/cancel", {"reason": "x"}),
                        (f"{ROOT}/switches", {"what": "all:*", "active": "yes", "reason": "no"}),
-                       (f"{ROOT}/console", {"text": "Write a note"})):
+                       (f"{ROOT}/console/start", {"text": "Write a note"})):
         assert client.post(path, data=data, headers=away).status_code == 403, path
     assert approvals.current(approval["id"])["status"] == "pending"
 
@@ -323,7 +323,7 @@ def test_the_console_previews_then_starts():
     shown = client.get(f"{ROOT}/console", params={"q": "Write a guide for connecting an exchange"}).text
     assert "This is what will happen" in shown and "Create task" in shown
     assert one("SELECT count(*) AS n FROM agent_tasks")["n"] == 0
-    went = client.post(f"{ROOT}/console", data={"text": "Write a guide for connecting an exchange"})
+    went = client.post(f"{ROOT}/console/start", data={"text": "Write a guide for connecting an exchange"})
     assert went.status_code == 303 and "/activity/" in went.headers["location"]
     assert "can start work" in at("viewer").get(f"{ROOT}/console?q=Write a guide for fees").text
     got = client.post("/api/company/command", json={"text": "How much have we spent?"}).json()

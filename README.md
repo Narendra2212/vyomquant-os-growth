@@ -138,6 +138,18 @@ base URLs.
 <!-- END GENERATED PRODUCTS -->
 
 
+## AI company
+
+52 AI agents in 15 departments work on tasks from the board, under **AI Company** in the admin. Each task has its own
+agent. Results are checked before a task completes, and a person approves each change outside this system. No agent can
+trade, move money, deploy or read secrets.
+
+**It is off by default.** To turn it on, follow [ROLLOUT_AND_ROLLBACK.md](docs/ai-company-os/ROLLOUT_AND_ROLLBACK.md).
+What is and is not finished is in
+[IMPLEMENTATION_CHECKLIST.md](docs/ai-company-os/IMPLEMENTATION_CHECKLIST.md). Start reading at
+[ARCHITECTURE.md](docs/ai-company-os/ARCHITECTURE.md); for daily use, see the
+[runbook](docs/ai-company-os/OPERATIONS_RUNBOOK.md).
+
 ## Live deployment (AWS Lightsail)
 
 Growth OS runs on one Lightsail instance in `ap-south-1`, serving `growth.vyomquant.in` over

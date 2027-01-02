@@ -125,7 +125,7 @@ def console(user=Depends(require_viewer), q_: str = Query("", alias="q", max_len
                                 ("Does", esc(plan["mission"])), ("Why", esc(plan["reason"]))])
                 button = "Create task"
             note = f'<div class=warnbox>{esc(plan["note"])}</div>' if plan["note"] else ""
-            act = (f'<form method=post action="{ROOT}/console"><input type=hidden name=text '
+            act = (f'<form method=post action="{ROOT}/console/start"><input type=hidden name=text '
                    f'value="{esc(q_)}"><button>{button}</button></form>') if _can(user, "editor") else \
                 "<p class=muted>Editors and above can start work.</p>"
             shown = f"<div class=card role=status><h2>This is what will happen</h2>{what}{note}" \
@@ -137,7 +137,7 @@ def console(user=Depends(require_viewer), q_: str = Query("", alias="q", max_len
 <button>Continue</button></form><p style="margin-bottom:0">{chips}</p></div>{shown}""", error=error)
 
 
-@router.post(f"{ROOT}/console")
+@router.post(f"{ROOT}/console/start")
 def run_command(text: str = Form(..., min_length=3, max_length=3000), user=Depends(require_editor)):
     try:
         done = service.command(require_org(), user, text)
